@@ -197,3 +197,104 @@ void ATA_IdentPrint(const struct AtaIdent *id, AtaEmitFn emit, void *ctx)
         emit(ctx, line);
     }
 }
+
+/* ------------------------------------------------------------------ */
+/* SMART attribute names, shared by the GUI table and CLI SMART.       */
+/* Up to 22 characters (the GUI column).  1-13 and 183-254 are the     */
+/* usual disk meanings; 160-182 are what flash controllers (CF cards,  */
+/* DOMs, SSDs) commonly report there.  Vendors do reuse numbers, so a  */
+/* name is the common meaning, not a guarantee.                        */
+/* ------------------------------------------------------------------ */
+static const struct { UBYTE id; const char *name; } ata_smart_names[] = {
+    {   1, "Raw Read Error Rate" },
+    {   2, "Throughput Performance" },
+    {   3, "Spin Up Time" },
+    {   4, "Start/Stop Count" },
+    {   5, "Reallocated Sector Ct" },
+    {   6, "Read Channel Margin" },
+    {   7, "Seek Error Rate" },
+    {   8, "Seek Time Performance" },
+    {   9, "Power On Hours" },
+    {  10, "Spin Retry Count" },
+    {  11, "Calibration Retry Ct" },
+    {  12, "Power Cycle Count" },
+    {  13, "Read Soft Error Rate" },
+    {  22, "Helium Level" },
+    { 160, "Uncorrectable Sectors" },
+    { 161, "Valid Spare Blocks" },
+    { 163, "Initial Bad Blocks" },
+    { 164, "Total Erase Count" },
+    { 165, "Max Erase Count" },
+    { 166, "Min Erase Count" },
+    { 167, "Average Erase Count" },
+    { 168, "Max Erase Ct of Spec" },
+    { 169, "Remaining Life %" },
+    { 170, "Available Reserved Spc" },
+    { 171, "Program Fail Count" },
+    { 172, "Erase Fail Count" },
+    { 173, "Wear Leveling Count" },
+    { 174, "Unexpected Power Loss" },
+    { 175, "Program Fail Ct Chip" },
+    { 176, "Erase Fail Ct Chip" },
+    { 177, "Wear Leveling Count" },
+    { 178, "Used Rsvd Blk Ct Chip" },
+    { 179, "Used Reserved Blk Ct" },
+    { 180, "Unused Reserved Blk Ct" },
+    { 181, "Program Fail Ct Total" },
+    { 182, "Erase Fail Ct Total" },
+    { 183, "Runtime Bad Block" },
+    { 184, "End-to-End Error" },
+    { 187, "Reported Uncorrect" },
+    { 188, "Command Timeout" },
+    { 189, "High Fly Writes" },
+    { 190, "Airflow Temperature" },
+    { 191, "G-Sense Error Rate" },
+    { 192, "Power-Off Retract Ct" },
+    { 193, "Load/Unload Cycle Ct" },
+    { 194, "Temperature Celsius" },
+    { 195, "Hardware ECC Recovered" },
+    { 196, "Reallocation Event Ct" },
+    { 197, "Current Pending Sector" },
+    { 198, "Offline Uncorrectable" },
+    { 199, "UDMA CRC Error Count" },
+    { 200, "Multi Zone Error Rate" },
+    { 201, "Soft Read Error Rate" },
+    { 202, "Data Address Mark Errs" },
+    { 203, "Run Out Cancel" },
+    { 204, "Soft ECC Correction" },
+    { 205, "Thermal Asperity Rate" },
+    { 206, "Flying Height" },
+    { 207, "Spin High Current" },
+    { 208, "Spin Buzz" },
+    { 209, "Offline Seek Perf" },
+    { 220, "Disk Shift" },
+    { 221, "G-Sense Error Rate" },
+    { 222, "Loaded Hours" },
+    { 223, "Load Retry Count" },
+    { 224, "Load Friction" },
+    { 225, "Load Cycle Count" },
+    { 226, "Load-in Time" },
+    { 227, "Torque Amplify Count" },
+    { 228, "Power-Off Retract Ct" },
+    { 230, "Head Amplitude" },
+    { 231, "SSD Life Left" },
+    { 232, "Available Reserved Spc" },
+    { 233, "Media Wearout" },
+    { 240, "Head Flying Hours" },
+    { 241, "Total LBAs Written" },
+    { 242, "Total LBAs Read" },
+    { 249, "NAND Writes (1GiB)" },
+    { 250, "Read Error Retry Rate" },
+    { 251, "Min Spares Remaining" },
+    { 252, "Newly Added Bad Flash" },
+    { 254, "Free Fall Sensor" },
+    {   0, NULL }
+};
+
+const char *ATA_SmartAttrName(UBYTE id)
+{
+    int i;
+    for (i = 0; ata_smart_names[i].name; i++)
+        if (ata_smart_names[i].id == id) return ata_smart_names[i].name;
+    return "Unknown Attribute";
+}

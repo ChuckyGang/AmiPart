@@ -2684,52 +2684,6 @@ hexdump_cleanup:
 }
 
 /* ------------------------------------------------------------------ */
-/* SMART attribute name lookup table                                   */
-/* ------------------------------------------------------------------ */
-
-static const struct { UBYTE id; const char *name; } smart_names[] = {
-    {   1, "Raw Read Error Rate"    },
-    {   3, "Spin Up Time"           },
-    {   4, "Start/Stop Count"       },
-    {   5, "Reallocated Sector Ct"  },
-    {   7, "Seek Error Rate"        },
-    {   9, "Power On Hours"         },
-    {  10, "Spin Retry Count"       },
-    {  11, "Calibration Retry Ct"   },
-    {  12, "Power Cycle Count"      },
-    { 177, "Wear Leveling Count"    },
-    { 179, "Used Reserved Blk Ct"   },
-    { 181, "Program Fail Ct Total"  },
-    { 182, "Erase Fail Ct Total"    },
-    { 183, "Runtime Bad Block"      },
-    { 187, "Reported Uncorrect"     },
-    { 188, "Command Timeout"        },
-    { 189, "High Fly Writes"        },
-    { 190, "Airflow Temperature"    },
-    { 191, "G-Sense Error Rate"     },
-    { 192, "Power-Off Retract Ct"   },
-    { 193, "Load/Unload Cycle Ct"   },
-    { 194, "Temperature Celsius"    },
-    { 195, "Hardware ECC Recovered" },
-    { 196, "Reallocation Event Ct"  },
-    { 197, "Current Pending Sector" },
-    { 198, "Offline Uncorrectable"  },
-    { 199, "UDMA CRC Error Count"   },
-    { 200, "Multi Zone Error Rate"  },
-    { 241, "Total LBAs Written"     },
-    { 242, "Total LBAs Read"        },
-    {   0, NULL                     }
-};
-
-static const char *smart_attr_name(UBYTE id)
-{
-    int i;
-    for (i = 0; smart_names[i].name; i++)
-        if (smart_names[i].id == id) return smart_names[i].name;
-    return "Unknown Attribute";
-}
-
-/* ------------------------------------------------------------------ */
 /* smart_send - issue one SMART sub-command through the driver's ATA   */
 /* pass-through (ATA_Command in atacmd.c).                             */
 /*                                                                     */
@@ -2911,12 +2865,12 @@ void smart_status(struct Window *win, struct BlockDev *bd)
            differs per vendor, so the whole number is meaningless. */
         if ((id == 190 || id == 194) && attr[5] >= 1 && attr[5] <= 150)
             DP_SNPRINTF(line, "  %3d %-22s  %3d  %3d  %3d  %8lu C  %s",
-                    (int)id, smart_attr_name(id),
+                    (int)id, ATA_SmartAttrName(id),
                     (int)cur, (int)wst, (int)thr_val,
                     (unsigned long)attr[5], status);
         else
             DP_SNPRINTF(line, "  %3d %-22s  %3d  %3d  %3d  %10lu  %s",
-                    (int)id, smart_attr_name(id),
+                    (int)id, ATA_SmartAttrName(id),
                     (int)cur, (int)wst, (int)thr_val,
                     (unsigned long)raw32, status);
         vrdb_add(line);

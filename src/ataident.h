@@ -50,4 +50,8 @@ int ATA_Identify(struct BlockDev *bd, struct AtaIdent *id);
 typedef void (*AtaEmitFn)(void *ctx, const char *line);
 void ATA_IdentPrint(const struct AtaIdent *id, AtaEmitFn emit, void *ctx);
 
+/* Name of a SMART attribute id (<= 22 characters), "Unknown Attribute"
+ * when the id has no common meaning. */
+const char *ATA_SmartAttrName(UBYTE id);
+
 #endif /* ATAIDENT_H */

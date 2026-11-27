@@ -669,48 +669,6 @@ static LONG cmd_listdev(BOOL probe_units)
 /* SMART - read ATA SMART attribute data (atacmd.c)                  */
 /* ------------------------------------------------------------------ */
 
-static const struct { UBYTE id; const char *name; } s_smart_names[] = {
-    {  1, "Read Error Rate"          },
-    {  2, "Throughput Performance"   },
-    {  3, "Spin-Up Time"             },
-    {  4, "Start/Stop Count"         },
-    {  5, "Reallocated Sectors"      },
-    {  7, "Seek Error Rate"          },
-    {  8, "Seek Time Performance"    },
-    {  9, "Power-On Hours"           },
-    { 10, "Spin Retry Count"         },
-    { 11, "Calibration Retries"      },
-    { 12, "Power Cycle Count"        },
-    {183, "SATA Downshift Errors"    },
-    {184, "End-to-End Error"         },
-    {187, "Reported Uncorrectable"   },
-    {188, "Command Timeout"          },
-    {189, "High Fly Writes"          },
-    {190, "Airflow Temperature"      },
-    {191, "G-Sense Error Rate"       },
-    {192, "Power-off Retract Count"  },
-    {193, "Load/Unload Cycles"       },
-    {194, "Temperature (C)"          },
-    {195, "Hardware ECC Recovered"   },
-    {196, "Reallocation Events"      },
-    {197, "Current Pending Sectors"  },
-    {198, "Offline Uncorrectable"    },
-    {199, "UDMA CRC Errors"          },
-    {200, "Multi-Zone Error Rate"    },
-    {240, "Head Flying Hours"        },
-    {241, "Total LBAs Written"       },
-    {242, "Total LBAs Read"          },
-    {254, "Free Fall Protection"     },
-    {  0, NULL                       }
-};
-
-static const char *smart_name(UBYTE id)
-{
-    UWORD i;
-    for (i = 0; s_smart_names[i].name; i++)
-        if (s_smart_names[i].id == id) return s_smart_names[i].name;
-    return "Unknown";
-}
 
 static void cli_emit_line(void *ctx, const char *s)
 {
@@ -807,19 +765,19 @@ static LONG cmd_smart(const char *devname, ULONG unit)
            vendor-specific min/max and makes the whole number meaningless. */
         if ((id == 190 || id == 194) && a[5] >= 1 && a[5] <= 150)
             DP_SNPRINTF(outbuf, "%3u %-25s %3u %3u %8lu C%s\n",
-                    (unsigned)id, smart_name(id),
+                    (unsigned)id, ATA_SmartAttrName(id),
                     (unsigned)val, (unsigned)worst,
                     (unsigned long)a[5],
                     (flags & 0x01) ? GS(MSG_CLI_SMART_PREFAIL) : "");
         else if (raw_hi)
             DP_SNPRINTF(outbuf, "%3u %-25s %3u %3u %04lx%08lx%s\n",
-                    (unsigned)id, smart_name(id),
+                    (unsigned)id, ATA_SmartAttrName(id),
                     (unsigned)val, (unsigned)worst,
                     (unsigned long)raw_hi, (unsigned long)raw_lo,
                     (flags & 0x01) ? GS(MSG_CLI_SMART_PREFAIL) : "");
         else
             DP_SNPRINTF(outbuf, "%3u %-25s %3u %3u %10lu%s\n",
-                    (unsigned)id, smart_name(id),
+                    (unsigned)id, ATA_SmartAttrName(id),
                     (unsigned)val, (unsigned)worst,
                     (unsigned long)raw_lo,
                     (flags & 0x01) ? GS(MSG_CLI_SMART_PREFAIL) : "");
