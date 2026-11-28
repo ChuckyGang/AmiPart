@@ -1333,7 +1333,7 @@ BOOL RDB_Read(struct BlockDev *bd, struct RDBInfo *rdb)
     }
 
     /* Find the end of the BADB chain (if any) so RDB_Write can keep the
-       chain covered by rdb_RDBBlocksHi.  Bounded, read-only, best effort. */
+       chain covered by rdb_HighRDSKBlock.  Bounded, read-only, best effort. */
     if (rdb->bad_block_list != RDB_END_MARK) {
         ULONG bb = rdb->bad_block_list, n = 0;
         while (bb != RDB_END_MARK && bb != 0 && n < 64) {
@@ -1812,6 +1812,12 @@ ULONG RDB_IntegrityCheck(struct BlockDev *bd, const struct RDBInfo *rdb,
 /* Set checksum field to 0, compute, store -sum in checksum field.     */
 /* ------------------------------------------------------------------ */
 
+/* RDSK, PART and FSHD are 256-byte structures.  HDToolBox writes
+   SummedLongs = sizeof(struct) / 4 = 64 for all three whatever the block
+   size, and strict readers reject any other value - so do the same.  The
+   rest of the block is zero. */
+#define RDB_STRUCT_LONGS 64UL
+
 static LONG block_checksum(const ULONG *buf, ULONG num_longs)
 {
     ULONG sum = 0, i;
@@ -1982,7 +1988,7 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
     ULONG  part_blk, fshd_blk, lseg_blk;
     ULONG  lseg_starts[MAX_FILESYSTEMS];
     ULONG  last_used_blk;
-    ULONG  hi_blk;              /* rdb_RDBBlocksHi / rdb_HighRDSKBlock */
+    ULONG  hi_blk;              /* rdb_HighRDSKBlock: last block in use */
     ULONG  total_blocks;
 
     if (bd) {
@@ -2110,7 +2116,7 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
         pb  = (struct PartitionBlock *)buf;
 
         BE32W(pb->pb_ID,          IDNAME_PARTITION);
-        BE32W(pb->pb_SummedLongs, bd->block_size / 4);
+        BE32W(pb->pb_SummedLongs, RDB_STRUCT_LONGS);
         BE32W(pb->pb_ChkSum,      0);
         BE32W(pb->pb_HostID,      7);
         BE32W(pb->pb_Next,        next);
@@ -2156,7 +2162,7 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
         BE32W(pb->pb_Environment[DE_CONTROL],      pi->control);
         BE32W(pb->pb_Environment[DE_BOOTBLOCKS],   pi->boot_blocks);
 
-        BE32W(pb->pb_ChkSum, (ULONG)block_checksum(buf, bd->block_size / 4));
+        BE32W(pb->pb_ChkSum, (ULONG)block_checksum(buf, RDB_STRUCT_LONGS));
     }
 
     /* --- Fill FileSysHeaderBlocks --- */
@@ -2171,7 +2177,7 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
         fhb = (struct FileSysHeaderBlock *)buf;
 
         BE32W(fhb->fhb_ID,          IDNAME_FSHEADER);
-        BE32W(fhb->fhb_SummedLongs, 128);
+        BE32W(fhb->fhb_SummedLongs, RDB_STRUCT_LONGS);
         BE32W(fhb->fhb_ChkSum,      0);
         BE32W(fhb->fhb_HostID,      7);
         BE32W(fhb->fhb_Next,        next_fshd);
@@ -2191,7 +2197,7 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
               (ULONG)(fi->global_vec ? fi->global_vec : -1L));
         memcpy(fhb->fhb_FileSysName, fi->fs_name, 84);
 
-        BE32W(fhb->fhb_ChkSum, (ULONG)block_checksum(buf, 128));
+        BE32W(fhb->fhb_ChkSum, (ULONG)block_checksum(buf, RDB_STRUCT_LONGS));
     }
 
     /* --- Fill LoadSegBlock chains (filesystem code) --- */
@@ -2200,6 +2206,10 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
         if (fi->code && fi->code_size > 0 && lseg_starts[i] != RDB_END_MARK) {
             fill_lseg_chain(big_buf, rdb->rdb_block_lo, bd->block_size,
                             fi->code, fi->code_size, lseg_starts[i]);
+            /* keep RDB_LastMetaBlock() right for the layout just built */
+            fi->seg_last_blk = lseg_starts[i] + (fi->code_size + 491UL) / 492UL - 1;
+        } else {
+            fi->seg_last_blk = RDB_END_MARK;
         }
     }
 
@@ -2215,7 +2225,7 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
     hi_blk = last_used_blk;
 
     BE32W(rdsk->rdb_ID,          IDNAME_RIGIDDISK);
-    BE32W(rdsk->rdb_SummedLongs, bd->block_size / 4);
+    BE32W(rdsk->rdb_SummedLongs, RDB_STRUCT_LONGS);
     BE32W(rdsk->rdb_ChkSum,      0);
     BE32W(rdsk->rdb_HostID,      7);
     BE32W(rdsk->rdb_BlockBytes,  bd->block_size);
@@ -2223,7 +2233,7 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
 
     /* Optional block list heads: 0xFFFFFFFF = none.  A BADB chain written by
        the bad-block scan lives OUTSIDE our sequential layout; keep it (and
-       cover it in RDBBlocksHi below) unless this layout now overwrites it. */
+       cover it in HighRDSKBlock below) unless this layout now overwrites it. */
     if (rdb->bad_block_list != RDB_END_MARK && rdb->bad_block_list != 0 &&
         (rdb->bad_block_list < rdb->rdb_block_lo ||
          rdb->bad_block_list > last_used_blk)) {
@@ -2250,28 +2260,42 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
     BE32W(rdsk->rdb_Cylinders,    rdb->cylinders);
     BE32W(rdsk->rdb_Sectors,      rdb->sectors);
     BE32W(rdsk->rdb_Heads,        rdb->heads);
-    BE32W(rdsk->rdb_Interleave,   0);
+    /* Same values HDToolBox writes for a drive without special needs:
+       interleave 1, park / precomp / reduced-write cylinder = cylinder count
+       ("never"), step rate 3. */
+    BE32W(rdsk->rdb_Interleave,   1);
     BE32W(rdsk->rdb_Park,         rdb->cylinders);
-    BE32W(rdsk->rdb_WritePreComp, 0);
-    BE32W(rdsk->rdb_ReducedWrite, 0);
-    BE32W(rdsk->rdb_StepRate,     0);
+    BE32W(rdsk->rdb_WritePreComp, rdb->cylinders);
+    BE32W(rdsk->rdb_ReducedWrite, rdb->cylinders);
+    BE32W(rdsk->rdb_StepRate,     3);
 
     /* Logical drive characteristics */
+    /* rdb_RDBBlocksHi is the END OF THE RESERVED AREA (the last block before
+       the first partitionable cylinder), as HDToolBox writes it - not the
+       last block in use; that is rdb_HighRDSKBlock.  Other tools size the
+       room for more PART/FSHD/LSEG blocks from RDBBlocksHi. */
+    {
+        ULONG area_hi = hi_blk;
+        if (rdb->heads > 0 && rdb->sectors > 0 && rdb->lo_cyl > 0) {
+            ULONG reserved_end = rdb->lo_cyl * rdb->heads * rdb->sectors;
+            if (reserved_end - 1 > area_hi) area_hi = reserved_end - 1;
+        }
+        rdb->rdb_block_hi = area_hi;
+    }
     BE32W(rdsk->rdb_RDBBlocksLo,    rdb->rdb_block_lo);
-    BE32W(rdsk->rdb_RDBBlocksHi,    hi_blk);
+    BE32W(rdsk->rdb_RDBBlocksHi,    rdb->rdb_block_hi);
     BE32W(rdsk->rdb_LoCylinder,     rdb->lo_cyl);
     BE32W(rdsk->rdb_HiCylinder,     rdb->hi_cyl);
     BE32W(rdsk->rdb_CylBlocks,      rdb->heads * rdb->sectors);
     BE32W(rdsk->rdb_AutoParkSeconds, 0);
     BE32W(rdsk->rdb_HighRDSKBlock,  hi_blk);
-    rdb->rdb_block_hi = hi_blk;
 
     /* Drive identification strings (preserve if read earlier) */
     memcpy(rdsk->rdb_DiskVendor,   rdb->disk_vendor,   8);
     memcpy(rdsk->rdb_DiskProduct,  rdb->disk_product,  16);
     memcpy(rdsk->rdb_DiskRevision, rdb->disk_revision, 4);
 
-    BE32W(rdsk->rdb_ChkSum, (ULONG)block_checksum(buf, bd->block_size / 4));
+    BE32W(rdsk->rdb_ChkSum, (ULONG)block_checksum(buf, RDB_STRUCT_LONGS));
 
 #undef BLKPTR
 

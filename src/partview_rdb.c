@@ -2995,7 +2995,9 @@ static BOOL write_badb(struct Window *win, struct BlockDev *bd,
     es.es_Flags      = 0;
     es.es_Title      = (UBYTE *)GS(MSG_RDB_BADBLOCKLIST_TITLE);
 
-    badb_start    = rdb->rdb_block_hi + 1;
+    /* first free block after everything in use (rdb_block_hi is the end of
+       the reserved area, not the last used block) */
+    badb_start    = RDB_LastMetaBlock(rdb) + 1;
     num_badb_blks = (bad_count == 0) ? 1 :
                     (bad_count + entries_per - 1) / entries_per;
 
@@ -3049,7 +3051,8 @@ static BOOL write_badb(struct Window *win, struct BlockDev *bd,
         }
     }
 
-    /* Patch RDSK: update BadBlockList and extend RDBBlocksHi. */
+    /* Patch RDSK: update BadBlockList and HighRDSKBlock.  RDBBlocksHi (end of
+       the reserved area) only moves if the chain somehow ends beyond it. */
     if (!BlockDev_ReadBlock(bd, rdb->block_num, buf)) {
         es.es_TextFormat   = (UBYTE *)GS(MSG_RDB_BADB_READ_RDSK_FAILED);
         es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
@@ -3058,7 +3061,8 @@ static BOOL write_badb(struct Window *win, struct BlockDev *bd,
     }
     rdsk = (struct RigidDiskBlock *)buf;
     BE32W(rdsk->rdb_BadBlockList,  badb_start);
-    BE32W(rdsk->rdb_RDBBlocksHi,   badb_start + num_badb_blks - 1);
+    if (BE32R(rdsk->rdb_RDBBlocksHi) < badb_start + num_badb_blks - 1)
+        BE32W(rdsk->rdb_RDBBlocksHi, badb_start + num_badb_blks - 1);
     BE32W(rdsk->rdb_HighRDSKBlock, badb_start + num_badb_blks - 1);
     BE32W(rdsk->rdb_ChkSum,        0);
     sum = 0;
@@ -3072,7 +3076,8 @@ static BOOL write_badb(struct Window *win, struct BlockDev *bd,
         struct RDBInfo *mrdb = (struct RDBInfo *)rdb;
         mrdb->bad_block_list = badb_start;
         mrdb->bad_block_last = badb_start + num_badb_blks - 1;
-        mrdb->rdb_block_hi   = badb_start + num_badb_blks - 1;
+        if (mrdb->rdb_block_hi < badb_start + num_badb_blks - 1)
+            mrdb->rdb_block_hi = badb_start + num_badb_blks - 1;
     }
 
     if (!BlockDev_WriteBlock(bd, rdb->block_num, buf)) {

@@ -225,7 +225,7 @@ struct RDBInfo {
     ULONG sectors;
     ULONG heads;
     ULONG rdb_block_lo;
-    ULONG rdb_block_hi;
+    ULONG rdb_block_hi;  /* rdb_RDBBlocksHi: END of the reserved area, NOT the last block in use (see RDB_LastMetaBlock) */
     ULONG lo_cyl;
     ULONG hi_cyl;
     char  disk_vendor[9];
@@ -237,7 +237,7 @@ struct RDBInfo {
     ULONG dbg_part_id;     /* pb_ID of first PART block read (debug) */
     BOOL  dbg_part_read;   /* TRUE if BlockDev_ReadBlock(part_list) succeeded */
     ULONG bad_block_list;  /* rdb_BadBlockList as read (RDB_END_MARK = none); RDB_Write keeps it */
-    ULONG bad_block_last;  /* last block of that BADB chain (for RDBBlocksHi), or RDB_END_MARK */
+    ULONG bad_block_last;  /* last block of that BADB chain (for HighRDSKBlock), or RDB_END_MARK */
     /* Chain damage.  RDB_Read stops walking the PART/FSHD list at the first
        block it cannot use (read error, bad ID, bad checksum, loop).  The
        entries behind it are then MISSING from parts[]/filesystems[], and a
