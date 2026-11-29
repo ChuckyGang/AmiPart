@@ -407,7 +407,44 @@ static BOOL prepare_image(const char *path)
     return TRUE;
 }
 
+#ifndef AMIPART_HOST
+/* AmiPart runs on a stack of its own.  The GUI needs about 3.5 KB of frames
+   (main + partview_run + a dialog) before Intuition/GadTools get their share,
+   so the 4 KB a Shell or icon gives by default overflows.  Everything used
+   between the two StackSwap() calls is static: the locals of main() live on
+   the old stack and must not be touched while the new one is active. */
+#define AMIPART_STACK 32768UL
+
+static int amipart_main(void);
+
+static struct StackSwapStruct s_stack;
+static APTR s_stack_mem;
+static int  s_stack_rc;
+
 int main(void)
+{
+    SysBase = *((struct ExecBase **)4UL);
+
+    s_stack_mem = AllocMem(AMIPART_STACK, MEMF_PUBLIC);
+    if (!s_stack_mem)
+        return amipart_main();          /* no memory: run on what we were given */
+
+    s_stack.stk_Lower   = s_stack_mem;
+    s_stack.stk_Upper   = (ULONG)s_stack_mem + AMIPART_STACK;
+    s_stack.stk_Pointer = (APTR)((ULONG)s_stack_mem + AMIPART_STACK);
+
+    StackSwap(&s_stack);
+    s_stack_rc = amipart_main();
+    StackSwap(&s_stack);
+
+    FreeMem(s_stack_mem, AMIPART_STACK);
+    return s_stack_rc;
+}
+
+static __attribute__((noinline)) int amipart_main(void)
+#else
+int main(void)
+#endif
 {
     { const char *volatile keep_ver = amipart_ver; (void)*keep_ver; }
     int result = 0;
