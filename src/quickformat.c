@@ -424,6 +424,9 @@ static BOOL ci_dev_eq(const UBYTE *bstr, const char *cstr)
     UBYTE len, k;
     if (!bstr || !cstr) return FALSE;
     len = bstr[0];
+    /* Kickstart's boot-time mounts store the device name with the NUL counted
+       in the length (17 for "brcm-emmc.device"). */
+    if (len > 0 && bstr[len] == '\0') len--;
     for (k = 0; k < len; k++) {
         char a = (char)bstr[1 + k], b = cstr[k];
         if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
