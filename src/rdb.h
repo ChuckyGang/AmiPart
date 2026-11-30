@@ -297,6 +297,15 @@ BOOL RDB_GrowToDevice(const struct RDBInfo *rdb, const struct BlockDev *bd,
    a backup onto a disk.  A `cur` that is not valid compares TRUE (unknown). */
 BOOL RDB_SameDisk(const UBYTE *blk, const struct RDBInfo *cur);
 
+/* TRUE when writing `rdb` over the table that is on the disk right now cannot
+   cost any data: every partition on the disk is still in `rdb`, at the same
+   place and with the same filesystem layout.  Flags (Last Disk / Last LUN,
+   bootable), names, boot priority, buffers, mask / max transfer, the
+   filesystem list and new partitions in free space do not count.  The disk is
+   re-read for this; anything unclear (no table on the disk, a damaged chain,
+   no memory) answers FALSE so the caller keeps its data-loss warning. */
+BOOL RDB_WriteKeepsData(struct BlockDev *bd, const struct RDBInfo *rdb);
+
 BOOL RDB_Read     (struct BlockDev *bd, struct RDBInfo *rdb);
 BOOL RDB_Write    (struct BlockDev *bd, struct RDBInfo *rdb);
 void RDB_InitFresh(struct RDBInfo *rdb,

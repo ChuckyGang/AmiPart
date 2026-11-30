@@ -1600,6 +1600,55 @@ BOOL RDB_Read(struct BlockDev *bd, struct RDBInfo *rdb)
 
 
 /* ------------------------------------------------------------------ */
+/* RDB_WriteKeepsData - would writing this table leave all data alone? */
+/* ------------------------------------------------------------------ */
+
+BOOL RDB_WriteKeepsData(struct BlockDev *bd, const struct RDBInfo *rdb)
+{
+    struct RDBInfo *disk;
+    BOOL  keeps = FALSE;
+    UWORD i, j;
+
+    if (!bd || !rdb || !rdb->valid || rdb->chain_truncated ||
+        rdb->mbr_init_pending)
+        return FALSE;
+    if (rdb->num_parts > MAX_PARTITIONS)
+        return FALSE;
+
+    disk = (struct RDBInfo *)AllocVec(sizeof(*disk), MEMF_PUBLIC | MEMF_CLEAR);
+    if (!disk)
+        return FALSE;
+
+    if (RDB_Read(bd, disk) && disk->valid && !disk->chain_truncated &&
+        disk->num_parts <= MAX_PARTITIONS &&
+        disk->heads == rdb->heads && disk->sectors == rdb->sectors) {
+        keeps = TRUE;
+        for (i = 0; i < disk->num_parts && keeps; i++) {
+            const struct PartInfo *d = &disk->parts[i];
+
+            for (j = 0; j < rdb->num_parts; j++) {
+                const struct PartInfo *p = &rdb->parts[j];
+
+                if (p->low_cyl == d->low_cyl && p->high_cyl == d->high_cyl &&
+                    p->heads == d->heads && p->sectors == d->sectors &&
+                    p->block_size == d->block_size &&
+                    p->sectors_per_block == d->sectors_per_block &&
+                    p->dos_type == d->dos_type &&
+                    p->reserved_blks == d->reserved_blks &&
+                    p->interleave == d->interleave &&
+                    !p->is_new && !p->want_format)
+                    break;
+            }
+            if (j == rdb->num_parts)
+                keeps = FALSE;      /* gone, moved, resized or reformatted */
+        }
+    }
+    RDB_FreeCode(disk);
+    FreeVec(disk);
+    return keeps;
+}
+
+/* ------------------------------------------------------------------ */
 /* RDB_FreeCode - free all AllocVec'd filesystem code buffers          */
 /* ------------------------------------------------------------------ */
 

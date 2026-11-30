@@ -3312,7 +3312,9 @@ BOOL partview_run(const char *devname, ULONG unit)
                                                            &rdb->parts[sel], old_lo, old_hi);
                                             dirty        = TRUE;
                                             /* Clean FFS grow remounts live; else reboot. */
-                                            if (g != GROW_REMOUNTED && g != GROW_ABORTED) needs_reboot = TRUE;
+                                            /* a partition not written yet is not mounted: no reboot */
+                                            if (g != GROW_REMOUNTED && g != GROW_ABORTED &&
+                                                !rdb->parts[sel].is_new) needs_reboot = TRUE;
                                             if (g != GROW_NONE) refresh_all_gadgets(win, glist);
                                             }
                                             refresh_listview(win, lv_gad, rdb, sel);
@@ -3492,7 +3494,8 @@ BOOL partview_run(const char *devname, ULONG unit)
                                 if (sh != GROW_NONE) {
                                     if (sh != GROW_ABORTED) {
                                         dirty = TRUE;
-                                        if (sh != GROW_REMOUNTED)
+                                        if (sh != GROW_REMOUNTED &&
+                                            !rdb->parts[confirmed_part].is_new)
                                             needs_reboot = TRUE;
                                         refresh_all_gadgets(win, glist);
                                     }
@@ -3535,13 +3538,17 @@ BOOL partview_run(const char *devname, ULONG unit)
                                         if (g == GROW_NONE) g = offer_sfs_grow(win, bd, rdb,
                                                        &rdb->parts[confirmed_part],
                                                        drag_orig_hi);
-                                        /* FFS remount avoids the reboot; else need it. */
-                                        if (g != GROW_REMOUNTED && g != GROW_ABORTED) needs_reboot = TRUE;
+                                        /* FFS remount avoids the reboot; else need it.
+                                           A partition that was never written is not
+                                           mounted: its new size needs no reboot. */
+                                        if (g != GROW_REMOUNTED && g != GROW_ABORTED &&
+                                            !rdb->parts[confirmed_part].is_new) needs_reboot = TRUE;
                                             if (g != GROW_NONE) refresh_all_gadgets(win, glist);
                                     } else {
                                         /* cyl change committed without an FS grow
                                            (is_grow&&r==0, or shrink&&r==1) */
-                                        needs_reboot = TRUE;
+                                        if (!rdb->parts[confirmed_part].is_new)
+                                            needs_reboot = TRUE;
                                     }
                                 }
                                 }   /* end legacy (non-offer_shrink) path */
@@ -3814,7 +3821,9 @@ BOOL partview_run(const char *devname, ULONG unit)
                                     if (g == GROW_NONE) g = offer_shrink(win, bd, rdb,
                                                    &rdb->parts[sel], old_lo, old_hi);
                                     dirty        = TRUE;
-                                    if (g != GROW_REMOUNTED && g != GROW_ABORTED) needs_reboot = TRUE;
+                                    /* a partition not written yet is not mounted: no reboot */
+                                    if (g != GROW_REMOUNTED && g != GROW_ABORTED &&
+                                        !rdb->parts[sel].is_new) needs_reboot = TRUE;
                                     if (g != GROW_NONE) refresh_all_gadgets(win, glist);
                                     }
                                     refresh_listview(win, lv_gad, rdb, sel);
@@ -3930,6 +3939,12 @@ BOOL partview_run(const char *devname, ULONG unit)
                                   choice = init_rdb_dialog(win, msg, TRUE, &add_mbr);
                                 if (choice == 1) {
                                     /* Re-init */
+                                    BOOL  had_parts = FALSE;
+                                    UWORD pk;
+                                    /* partitions that are on the disk (not just
+                                       added this session) may be mounted */
+                                    for (pk = 0; pk < rdb->num_parts && pk < MAX_PARTITIONS; pk++)
+                                        if (!rdb->parts[pk].is_new) had_parts = TRUE;
                                     RDB_InitFresh(rdb, real_cyls, real_heads, real_secs);
                                     { struct TagItem st[]={{GTCB_Checked,0},{TAG_DONE,0}};
                                       if (lastdisk_gad) { st[0].ti_Data=(rdb->flags&RDBFF_LAST)?1:0;    GT_SetGadgetAttrsA(lastdisk_gad,win,NULL,st); }
@@ -3954,8 +3969,9 @@ BOOL partview_run(const char *devname, ULONG unit)
                                     }
                                     sel   = -1;
                                     /* The partitions just dropped may be mounted;
-                                       their handlers keep the old layout. */
-                                    needs_reboot = TRUE;
+                                       their handlers keep the old layout.  An
+                                       empty table drops nothing: no reboot. */
+                                    if (had_parts) needs_reboot = TRUE;
                                     dirty = TRUE;
                                     refresh_listview(win, lv_gad, rdb, sel);
                                     draw_static(win, devname, unit, rdb, (bd ? bd->disk_brand : ""),
@@ -4137,7 +4153,9 @@ BOOL partview_run(const char *devname, ULONG unit)
                                                &rdb->parts[sel], old_lo, old_hi);
                                 dirty        = TRUE;
                                 /* Clean FFS grow remounts live; else reboot. */
-                                if (g != GROW_REMOUNTED && g != GROW_ABORTED) needs_reboot = TRUE;
+                                /* a partition not written yet is not mounted: no reboot */
+                                if (g != GROW_REMOUNTED && g != GROW_ABORTED &&
+                                    !rdb->parts[sel].is_new) needs_reboot = TRUE;
                                             if (g != GROW_NONE) refresh_all_gadgets(win, glist);
                                 }
                                 refresh_listview(win, lv_gad, rdb, sel);
@@ -4253,7 +4271,14 @@ BOOL partview_run(const char *devname, ULONG unit)
                         es.es_StructSize   = sizeof(es);
                         es.es_Flags        = 0;
                         es.es_Title        = (UBYTE *)AMIPART_VERTITLE;
-                        es.es_TextFormat   = (UBYTE *)GS(MSG_PV_WRITE_CONFIRM_BODY);
+                        /* Only warn about data loss when the new table really
+                           differs from the one on the disk in a way that can
+                           cost data - not for a Last Disk / Last LUN toggle,
+                           a rename, a new partition in free space ... */
+                        es.es_TextFormat   = (UBYTE *)GS(
+                            (bd && RDB_WriteKeepsData(bd, rdb))
+                                ? MSG_PV_WRITE_CONFIRM_SAFE_BODY
+                                : MSG_PV_WRITE_CONFIRM_BODY);
                         es.es_GadgetFormat = (UBYTE *)GS(MSG_PV_WRITE_CANCEL);
                         if (EasyRequest(win, &es, NULL) != 1) break;
 

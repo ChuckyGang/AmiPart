@@ -1579,8 +1579,9 @@
 #define MSG_ATA_DIAG_PT_NOCMD        1573
 #define MSG_ATA_DIAG_PT_REFUSED_FMT  1574
 #define MSG_ATA_DIAG_NO_PT           1575
+#define MSG_PV_WRITE_CONFIRM_SAFE_BODY 1576
 
-#define MSG_COUNT 1576
+#define MSG_COUNT 1577
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3168,5 +3169,6 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1573 MSG_ATA_DIAG_PT_NOCMD */ "  The driver has no HD_SCSICMD, so no ATA pass-through.",
     /* 1574 MSG_ATA_DIAG_PT_REFUSED_FMT */ "  Driver refused ATA pass-through (error %ld, status %lu, sense %s).",
     /* 1575 MSG_ATA_DIAG_NO_PT */ "  SMART and drive identification need ATA pass-through in the driver.",
+    /* 1576 MSG_PV_WRITE_CONFIRM_SAFE_BODY */ "Write partition table to disk?\n\nNo existing partition is moved, resized or\nreformatted, so no data will be lost.",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

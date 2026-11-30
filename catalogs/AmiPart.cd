@@ -4873,3 +4873,6 @@ MSG_ATA_DIAG_PT_REFUSED_FMT
 ;
 MSG_ATA_DIAG_NO_PT
   SMART and drive identification need ATA pass-through in the driver.
+;
+MSG_PV_WRITE_CONFIRM_SAFE_BODY
+Write partition table to disk?\n\nNo existing partition is moved, resized or\nreformatted, so no data will be lost.
