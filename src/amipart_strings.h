@@ -1580,8 +1580,10 @@
 #define MSG_ATA_DIAG_PT_REFUSED_FMT  1574
 #define MSG_ATA_DIAG_NO_PT           1575
 #define MSG_PV_WRITE_CONFIRM_SAFE_BODY 1576
+#define MSG_CLI_UNKNOWN_ARG_FMT      1577
+#define MSG_CLI_STRAY_ARG_FMT        1578
 
-#define MSG_COUNT 1577
+#define MSG_COUNT 1579
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3170,5 +3172,7 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1574 MSG_ATA_DIAG_PT_REFUSED_FMT */ "  Driver refused ATA pass-through (error %ld, status %lu, sense %s).",
     /* 1575 MSG_ATA_DIAG_NO_PT */ "  SMART and drive identification need ATA pass-through in the driver.",
     /* 1576 MSG_PV_WRITE_CONFIRM_SAFE_BODY */ "Write partition table to disk?\n\nNo existing partition is moved, resized or\nreformatted, so no data will be lost.",
+    /* 1577 MSG_CLI_UNKNOWN_ARG_FMT */ "Unknown argument \"%s\".\n",
+    /* 1578 MSG_CLI_STRAY_ARG_FMT */ "Unknown argument \"%s\" (GROW needs <drive> <size[KMG]|END>).\n",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

@@ -220,6 +220,8 @@ void Devices_Scan(struct DevNameList *nl)
 
         bstr = (UBYTE *)BADDR(fssm->fssm_Device);
         len  = bstr[0];
+        /* Boot-time mounts count the terminating NUL in the length. */
+        if (len > 0 && bstr[len] == '\0') len--;
         if (len == 0 || len >= (UBYTE)sizeof(devname)) continue;
         memcpy(devname, bstr + 1, len);
         devname[len] = '\0';

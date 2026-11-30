@@ -3654,10 +3654,29 @@ LONG cli_run(void)
          * word on the line ("DEV scsi.device 3", "INIT NEW MBR").  It must
          * hold exactly <drive> <size>. */
         STRPTR *gv = (STRPTR *)args[ARG_GROW];
-        if (gv && !(gv[0] && gv[1] && !gv[2])) {
-            cli_puts(GS(MSG_SCR_GROW_USAGE));
-            FreeArgs(rdargs);
-            return RETURN_WARN;
+        if (gv) {
+            const char *bad = NULL;
+            BOOL  has_eq = FALSE;
+            UWORD n;
+            /* ReadArgs consumes KEY=value for every keyword it knows, so a
+             * stray word with '=' in it is always a mistyped keyword. */
+            for (n = 0; gv[n] && !has_eq; n++) {
+                const char *c = (const char *)gv[n];
+                while (*c && *c != '=') c++;
+                if (*c == '=') { bad = (const char *)gv[n]; has_eq = TRUE; }
+            }
+            if (!has_eq) {
+                for (n = 0; gv[n]; n++) ;
+                if (n == 1) bad = (const char *)gv[0];
+                else if (n > 2) bad = (const char *)gv[2];
+            }
+            if (bad) {
+                DP_SNPRINTF(outbuf, GS(has_eq ? MSG_CLI_UNKNOWN_ARG_FMT
+                                              : MSG_CLI_STRAY_ARG_FMT), bad);
+                cli_puts(outbuf);
+                FreeArgs(rdargs);
+                return RETURN_WARN;
+            }
         }
         /* A backup on the same line would be taken AFTER the wipe. */
         if ((args[ARG_INIT] || args[ARG_CLEARRDB]) &&

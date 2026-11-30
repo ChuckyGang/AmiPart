@@ -4876,3 +4876,9 @@ MSG_ATA_DIAG_NO_PT
 ;
 MSG_PV_WRITE_CONFIRM_SAFE_BODY
 Write partition table to disk?\n\nNo existing partition is moved, resized or\nreformatted, so no data will be lost.
+;
+MSG_CLI_UNKNOWN_ARG_FMT
+Unknown argument "%s".\n
+;
+MSG_CLI_STRAY_ARG_FMT
+Unknown argument "%s" (GROW needs <drive> <size[KMG]|END>).\n
