@@ -38,4 +38,12 @@ BOOL cli_nowarning(void);
 /* cli_lowchip - TRUE if LOWCHIP/S was given (GUI keeps SIMPLE_REFRESH windows). */
 BOOL cli_lowchip(void);
 
+/*
+ * cli_start_target - TRUE if the command line named a device but no
+ * command ("AmiPart scsi.device", "AmiPart scsi.device:0", DEV=...).
+ * The GUI then starts on that driver's unit list, or - when has_unit -
+ * directly in the partition editor for that unit.
+ */
+BOOL cli_start_target(const char **devname, ULONG *unit, BOOL *has_unit);
+
 #endif /* CLI_H */

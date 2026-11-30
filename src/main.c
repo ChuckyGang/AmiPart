@@ -543,6 +543,31 @@ int main(void)
     /* Navigation: driver name -> unit -> partition editor */
     {
         WORD name_idx;
+        const char *start_dev = NULL;
+        ULONG start_unit = 0;
+        BOOL  start_has_unit = FALSE;
+
+        /* Device named on the command line: skip the driver list once and
+           go straight to its units (or its unit's editor).  Backing out
+           lands in the normal driver list below. */
+        if (cli_start_target(&start_dev, &start_unit, &start_has_unit)) {
+            BOOL quit = FALSE;
+            WORD unit_idx = -1;
+            strncpy(manual_devname, start_dev, sizeof(manual_devname) - 1);
+            manual_devname[sizeof(manual_devname) - 1] = '\0';
+
+            if (start_has_unit && partview_run(manual_devname, start_unit))
+                goto cleanup;
+            if (DiskSelect_ProbeUnits(manual_devname, &unit_list)) {
+                while (!quit &&
+                       (unit_idx = DiskSelect_PickUnit(manual_devname, &unit_list)) >= 0) {
+                    if (partview_run(manual_devname, unit_list.entries[unit_idx].unit))
+                        quit = TRUE;
+                }
+                if (quit || unit_idx == DISKSEL_EXIT) goto cleanup;
+            }
+        }
+
         while ((name_idx = DiskSelect_PickDeviceName(&dev_names, manual_devname, TRUE)) != -1 &&
                name_idx != DISKSEL_EXIT) {
             const char *devname;

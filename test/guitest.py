@@ -49,7 +49,7 @@ def cli(img, args):
                           capture_output=True, text=True, errors="replace", timeout=120)
 
 
-def gui(workdir, lines, timeout=120, extra_env=None):
+def gui(workdir, lines, timeout=120, extra_env=None, args=()):
     """Run the GUI with a script; returns (returncode, stdout)."""
     script = os.path.join(workdir, "script.txt")
     with open(script, "w", encoding="latin-1") as f:
@@ -61,7 +61,7 @@ def gui(workdir, lines, timeout=120, extra_env=None):
     env.pop("SUDO_USER", None)
     if extra_env:
         env.update(extra_env)
-    p = subprocess.run([GUI], cwd="/", env=env, stdin=subprocess.DEVNULL,
+    p = subprocess.run([GUI] + list(args), cwd="/", env=env, stdin=subprocess.DEVNULL,
                        capture_output=True, text=True, errors="replace", timeout=timeout)
     return p.returncode, p.stdout + p.stderr
 
@@ -125,6 +125,22 @@ def main():
               rc == 0 and r.returncode == 0 and same(os.path.join(d, "t.hdf"), os.path.join(d, "c.hdf")),
               out[-600:])
 
+        # ---- Write confirmation: data-loss warning only when it is true ----
+        # Toggling Last Disk / Last LUN (gadgets 9 / 10) touches no partition.
+        shutil.copy(base, os.path.join(d, "t.hdf"))
+        rc, out = gui(d, open_image("t.hdf") + [
+            "gadid 9", "gadid 10",
+            "gadid 7", "expect no data will be lost", "gadid 1",
+            "gadid 9", "gadid 10",                      # and back off again
+            "gadid 7", "expect no data will be lost", "gadid 1"])
+        check("write after Last Disk / Last LUN toggle: no data-loss warning",
+              rc == 0 and same(os.path.join(d, "t.hdf"), base), out[-600:])
+        shutil.copy(base, os.path.join(d, "t.hdf"))
+        rc, out = gui(d, open_image("t.hdf") + [
+            "lvrow 1 1", "gadid 5", "expect Delete", "gadid 1",
+            "gadid 7", "expect data may be lost", "gadid 1"])
+        check("write after a delete: data-loss warning stays", rc == 0, out[-600:])
+
         # ---- same through the raw-device backend ---------------------------
         # The shim driver lets a plain file under /dev/shm stand in for a
         # block device (as the CLI job in CI does), so no root is needed.
@@ -142,6 +158,13 @@ def main():
                 check("device backend: unit list shows the RDB", "RDB @ block 0: DH0 DH1" in out, out[-600:])
                 check("device backend: delete + write same image as CLI",
                       rc == 0 and same(dev, os.path.join(d, "c.hdf")), out[-600:])
+                # Device named on the command line: no device selector, straight
+                # into the editor for that unit; closing it gives the unit list.
+                shutil.copy(base, dev)
+                rc, out = gui(d, ["expect WARNING", "gadid 1", "expect unit 0", "dump"],
+                              extra_env={"AMIPART_SHIM_DRIVER": "warpata"}, args=[dev])
+                check("device on the command line: editor opens on it",
+                      rc == 0 and "DH1" in out and same(dev, base), out[-600:])
             finally:
                 os.remove(dev)
 

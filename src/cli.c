@@ -154,6 +154,22 @@ static BOOL s_lowchip = FALSE;
 BOOL cli_nowarning(void) { return s_nowarning; }
 BOOL cli_lowchip(void)   { return s_lowchip; }
 
+/* Start target for the GUI: "AmiPart scsi.device" / "AmiPart scsi.device:0"
+   (or DEV=...) with no command.  Kept static: main() reads it after
+   cli_run() has returned and freed the ReadArgs data. */
+static char  s_start_dev[64];
+static ULONG s_start_unit;
+static BOOL  s_start_has_unit;
+
+BOOL cli_start_target(const char **devname, ULONG *unit, BOOL *has_unit)
+{
+    if (!s_start_dev[0]) return FALSE;
+    *devname  = s_start_dev;
+    *unit     = s_start_unit;
+    *has_unit = s_start_has_unit;
+    return TRUE;
+}
+
 /* ------------------------------------------------------------------ */
 /* Shared statics (too large / too slow to put on stack)              */
 /* ------------------------------------------------------------------ */
@@ -3572,6 +3588,7 @@ LONG cli_run(void)
     SIPTR args[ARG_COUNT];
     struct RDArgs *rdargs;
     LONG rc = RETURN_OK;
+    const char *lone_word = NULL;
 
     memset(args, 0, sizeof(args));
 
@@ -3585,6 +3602,14 @@ LONG cli_run(void)
     s_nowarning = (BOOL)args[ARG_NOWARNING];
     s_lowchip   = (BOOL)args[ARG_LOWCHIP];
 
+    /* A single stray word (it lands in GROW/M, the only multi-word slot)
+     * with no DEV= is a device name for the GUI, not a GROW command. */
+    {
+        STRPTR *gv = (STRPTR *)args[ARG_GROW];
+        if (gv && gv[0] && !gv[1] && !args[ARG_DEV])
+            lone_word = (const char *)gv[0];
+    }
+
     /* No recognised command -> empty command line, caller opens GUI.
      * NOWARNING is not a command on its own, so it falls through too.
      * CREATE counts as a command on its own (creates the image and exits). */
@@ -3594,13 +3619,29 @@ LONG cli_run(void)
         !args[ARG_VERIFY]  && !args[ARG_VERIFYEXT]    &&
         !args[ARG_ADDPART] && !args[ARG_ADDFS] && !args[ARG_DELPART] &&
         !args[ARG_CHECK]   && !args[ARG_CREATE]   &&
-        !args[ARG_IMAGEOUT] && !args[ARG_IMAGEIN] && !args[ARG_GROW] &&
+        !args[ARG_IMAGEOUT] && !args[ARG_IMAGEIN] &&
+        (!args[ARG_GROW] || lone_word) &&
         !args[ARG_ZEROPART] && !args[ARG_ADDMBR] && !args[ARG_DELMBR] &&
         !args[ARG_CLEARRDB] &&
         !args[ARG_SHRINKINFO] && !args[ARG_SHRINK] &&
         !args[ARG_PARTOUT] && !args[ARG_PARTIN] && !args[ARG_PARTCLONE] &&
         !args[ARG_COPYDISK] && !args[ARG_BADBLOCKS] && !args[ARG_MOUNTLIST] &&
         !args[ARG_RESCUE]) {
+        /* "AmiPart scsi.device[:unit]" or "AmiPart DEV=scsi.device[:unit]":
+         * open the GUI straight on that driver (unit list), or on that
+         * unit's partition editor when a unit number is given. */
+        const char *spec = lone_word ? lone_word : (const char *)args[ARG_DEV];
+        if (spec) {
+            const char *c = spec;
+            if (!parse_dev(spec, s_start_dev, &s_start_unit)) {
+                s_start_dev[0] = '\0';
+                cli_puts(GS(MSG_CLI_DEV_FORMAT_BAD));
+                FreeArgs(rdargs);
+                return RETURN_WARN;
+            }
+            while (*c && *c != ':') c++;
+            s_start_has_unit = (BOOL)(*c == ':' || spec[0] == '/');
+        }
         FreeArgs(rdargs);
         return CLI_NO_ARGS;
     }

@@ -90,6 +90,8 @@ Run `AmiPart` from the Shell or double-click from Workbench.
 4. Use the buttons along the bottom to manage partitions and filesystem drivers.
 5. Click **Write** when satisfied to commit changes to disk.
 
+To skip the selectors, name the device on the command line: `AmiPart a314scsi.device` opens straight on that driver's unit list, and `AmiPart scsi.device:0` opens the partition editor for unit 0.
+
 ### Workbench icon tooltypes
 
 When launched by double-clicking its icon, AmiPart reads these tooltypes from the icon (set them via the icon's **Information** window, or `NOWARNING` on the CLI):

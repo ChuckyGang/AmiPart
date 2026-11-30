@@ -3,7 +3,12 @@ AmiPart CLI Reference
 
 USAGE
   AmiPart                        Open GUI (device selector window)
+  AmiPart <device>               Open GUI on that driver's unit list
+  AmiPart <device>:<unit>        Open GUI in the partition editor for that unit
   AmiPart <command> [options]    Run CLI command, no GUI opened
+
+  Examples:  AmiPart a314scsi.device      AmiPart scsi.device:0
+  (DEV=<device>[:<unit>] with no command does the same.)
 
 The same binary is used for both modes.  No arguments = GUI.
 Arguments = CLI (only dos.library is opened; Intuition/GadTools not needed).
