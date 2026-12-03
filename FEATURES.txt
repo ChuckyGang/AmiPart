@@ -187,6 +187,11 @@ scripting interface.
  * Verify an RDB against saved blocks (single block and extended).
  * RDB integrity check: checksums, partition overlaps, filesystem headers and
    block-chain consistency.
+ * Disk size checks: MBR partitions can't end past the end of the disk, an
+   MBR entry that already does is shown (marked PAST END OF DISK) instead of
+   hiding the whole table, and opening a disk / the integrity check warn
+   when the RDB or a partition reaches past the device's end - e.g. an
+   Emu68 0x76 unit made larger than the SD card.
 
 
 --------------------------------------------------------------------------------

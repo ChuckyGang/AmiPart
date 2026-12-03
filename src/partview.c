@@ -2613,6 +2613,77 @@ static BOOL load_window_geom(WORD *x, WORD *y, UWORD *w, UWORD *h)
 /* block position for the selected partition.  Useful post-reboot to   */
 /* verify the grown filesystem structure is intact on disk.            */
 /* ------------------------------------------------------------------ */
+/* Opening a disk: warn when the RDB, an RDB partition or an MBR partition
+   reaches past the end of the device.  Blocks there can't be read or
+   written, so such a partition fails in odd ways.  Typical causes: a layout
+   made for a larger disk, or (Emu68) an MBR type 0x76 entry larger than the
+   card, which becomes a unit of exactly that oversized length. */
+static void warn_past_device_end(struct BlockDev *bd, const struct RDBInfo *rdb,
+                                 const struct MBRInfo *mbr)
+{
+    static char list[640], body[1024];
+    char  line[96], sz[16];
+    UQUAD dev_blocks;
+    ULONG n = 0, len = 0;
+    BOOL  mbr_hit = FALSE;
+    UWORD i;
+
+    if (!bd || bd->total_bytes == 0) return;
+    dev_blocks = bd->total_bytes / 512;
+    list[0] = '\0';
+
+#define PE_ADD() do { ULONG l_ = (ULONG)strlen(line); \
+        if (len + l_ < sizeof(list)) { strcpy(list + len, line); len += l_; } \
+        n++; } while (0)
+
+    if (rdb && rdb->valid && rdb->heads > 0 && rdb->sectors > 0) {
+        if (RDB_DiskEndBlock(rdb) > dev_blocks) {
+            UQUAD cyls = dev_blocks / ((UQUAD)rdb->heads * rdb->sectors);
+            DP_SNPRINTF(line, GS(MSG_PV_PAST_END_RDB_FMT),
+                        (unsigned long)rdb->hi_cyl,
+                        (unsigned long)(cyls > 0 ? cyls - 1 : 0));
+            PE_ADD();
+        }
+        for (i = 0; i < rdb->num_parts; i++) {
+            const struct PartInfo *pi = &rdb->parts[i];
+            UQUAD end = RDB_PartEndBlock(rdb, pi);
+            if (end <= dev_blocks) continue;
+            DP_SNPRINTF(line, GS(MSG_PV_PAST_END_PART_FMT), pi->drive_name,
+                        (unsigned long)pi->low_cyl, (unsigned long)pi->high_cyl,
+                        (unsigned long)(end - 1));
+            PE_ADD();
+        }
+    }
+    if (mbr && mbr->valid) {
+        for (i = 0; i < MBR_MAX_PARTS; i++) {
+            const struct MBRPart *mp = &mbr->parts[i];
+            if (!mp->present || !mp->past_end) continue;
+            DP_SNPRINTF(line, GS(MSG_PV_PAST_END_MBR_FMT), mp->name,
+                        (unsigned long)mp->type,
+                        (unsigned long)mp->lba_start,
+                        (unsigned long)(mp->lba_start + mp->lba_size - 1));
+            PE_ADD();
+            mbr_hit = TRUE;
+        }
+    }
+#undef PE_ADD
+    if (n == 0) return;
+
+    FormatSize(bd->total_bytes, sz);
+    DP_SNPRINTF(body, GS(MSG_PV_PAST_END_BODY_FMT), sz,
+                (unsigned long)(dev_blocks - 1), list,
+                mbr_hit ? GS(MSG_PV_PAST_END_MBR_HINT) : "");
+    {
+        struct EasyStruct es;
+        es.es_StructSize   = sizeof(es);
+        es.es_Flags        = 0;
+        es.es_Title        = (UBYTE *)GS(MSG_PV_PAST_END_TITLE);
+        es.es_TextFormat   = (UBYTE *)"%s";   /* names may contain '%' */
+        es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+        EasyRequest(NULL, &es, NULL, (IPTR)body);
+    }
+}
+
 BOOL partview_run(const char *devname, ULONG unit)
 {
     struct BlockDev  *bd       = NULL;
@@ -2771,6 +2842,7 @@ BOOL partview_run(const char *devname, ULONG unit)
         /* Read MBR (non-fatal - just leaves mbr_store.valid = FALSE). */
         if (MBR_Read(bd, &mbr_store))
             s_mbr = &mbr_store;
+        warn_past_device_end(bd, rdb, s_mbr);
     }
 
     build_part_list(rdb, sel);

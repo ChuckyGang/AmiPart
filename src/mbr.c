@@ -120,10 +120,15 @@ BOOL MBR_Read(struct BlockDev *bd, struct MBRInfo *mbr)
        CODE - the old unvalidated parse showed them as phantom garbage
        partitions.  An entry is sane when the boot flag is 0x00/0x80 and
        its LBA range is non-empty and inside the disk; present entries
-       must also not overlap each other. */
+       must also not overlap each other.
+       An entry that only runs PAST THE END of the disk no longer hides the
+       whole table (unless block 0 also looks like a FAT boot sector): it is
+       kept and marked past_end, so the user sees it and can fix it - e.g.
+       an Emu68 0x76 unit sized for a larger card. */
     {
         UQUAD total_blocks = bd->total_bytes / 512;
         BOOL  sane = TRUE;
+        BOOL  any_past_end = FALSE;
         UWORD npresent = 0;
 
         for (i = 0; i < MBR_MAX_PARTS && sane; i++) {
@@ -137,16 +142,20 @@ BOOL MBR_Read(struct BlockDev *bd, struct MBRInfo *mbr)
                          | ((ULONG)e[10] << 16) | ((ULONG)e[11] << 24);
             p->lba_size  = (ULONG)e[12] | ((ULONG)e[13] << 8)
                          | ((ULONG)e[14] << 16) | ((ULONG)e[15] << 24);
+            p->past_end  = FALSE;
             snprintf(p->name, sizeof(p->name), "MBR%u", i + 1);
 
             if (!p->present) continue;
             npresent++;
             if (e[0] != 0x00 && e[0] != MBR_ACTIVE) { sane = FALSE; break; }
             if (p->lba_start == 0 || p->lba_size == 0) { sane = FALSE; break; }
-            if (total_blocks > 0 &&
-                ((UQUAD)p->lba_start >= total_blocks ||
-                 (UQUAD)p->lba_start + p->lba_size > total_blocks)) {
+            if (total_blocks > 0 && (UQUAD)p->lba_start >= total_blocks) {
                 sane = FALSE; break;
+            }
+            if (total_blocks > 0 &&
+                (UQUAD)p->lba_start + p->lba_size > total_blocks) {
+                p->past_end  = TRUE;
+                any_past_end = TRUE;
             }
             {
                 UWORD j;
@@ -175,7 +184,7 @@ BOOL MBR_Read(struct BlockDev *bd, struct MBRInfo *mbr)
                 if (spc == 0 || (spc & (spc - 1)) != 0)
                     bpb = FALSE;
             }
-            if (sane && npresent > 0) {
+            if (sane && npresent > 0 && !(any_past_end && bpb)) {
                 mbr->valid = TRUE;
             } else if (bpb) {
                 mbr->superfloppy = TRUE;      /* FAT disk, no partition table */
@@ -277,6 +286,23 @@ BOOL MBR_WriteEmpty(struct BlockDev *bd)
 static BOOL mbr_cyls_overlap(ULONG a_lo, ULONG a_hi, ULONG b_lo, ULONG b_hi)
 {
     return (BOOL)(a_lo <= b_hi && b_lo <= a_hi);
+}
+
+BOOL MBR_RangePastEnd(ULONG hi, ULONG heads, ULONG sectors, UQUAD disk_blocks)
+{
+    UQUAD end;   /* first block after the partition */
+    if (heads == 0 || sectors == 0) return FALSE;
+    end = (UQUAD)(hi + 1) * heads * sectors;
+    if (end > 0x100000000ULL) return TRUE;
+    return (BOOL)(disk_blocks > 0 && end > disk_blocks);
+}
+
+ULONG MBR_LastCyl(ULONG heads, ULONG sectors, UQUAD disk_blocks)
+{
+    UQUAD cyls;
+    if (heads == 0 || sectors == 0) return 0;
+    cyls = disk_blocks / ((UQUAD)heads * sectors);
+    return cyls > 0 ? (ULONG)(cyls - 1) : 0;
 }
 
 BOOL MBR_RangeConflicts(ULONG lo, ULONG hi, const struct RDBInfo *rdb,

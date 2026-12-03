@@ -1666,6 +1666,23 @@ void RDB_FreeCode(struct RDBInfo *rdb)
 }
 
 /* ------------------------------------------------------------------ */
+/* Partition / RDB extent in device blocks                             */
+/* ------------------------------------------------------------------ */
+
+UQUAD RDB_PartEndBlock(const struct RDBInfo *rdb, const struct PartInfo *pi)
+{
+    ULONG heads = pi->heads   > 0 ? pi->heads   : rdb->heads;
+    ULONG secs  = pi->sectors > 0 ? pi->sectors : rdb->sectors;
+    ULONG spb   = (pi->block_size >= 1024) ? (pi->block_size / 512) : 1;
+    return (UQUAD)(pi->high_cyl + 1) * heads * secs * spb;
+}
+
+UQUAD RDB_DiskEndBlock(const struct RDBInfo *rdb)
+{
+    return (UQUAD)(rdb->hi_cyl + 1) * rdb->heads * rdb->sectors;
+}
+
+/* ------------------------------------------------------------------ */
 /* RDB_IntegrityCheck                                                   */
 /* ------------------------------------------------------------------ */
 
@@ -1717,6 +1734,15 @@ ULONG RDB_IntegrityCheck(struct BlockDev *bd, const struct RDBInfo *rdb,
         if (rdb->lo_cyl > rdb->hi_cyl)
             IC_ERRLINE(GS(MSG_RDBC_ERR_LOCYL_GT_HICYL),
                        (ULONG)rdb->lo_cyl, (ULONG)rdb->hi_cyl);
+        /* The RDB must fit the device it is on (a layout made for a larger
+           disk - or an oversized Emu68 0x76 unit - leaves its end unusable). */
+        if (bd->total_bytes > 0 && rdb->heads > 0 && rdb->sectors > 0 &&
+            RDB_DiskEndBlock(rdb) > bd->total_bytes / 512) {
+            UQUAD cyls = (bd->total_bytes / 512) /
+                         ((UQUAD)rdb->heads * rdb->sectors);
+            IC_ERRLINE(GS(MSG_RDBC_ERR_HICYL_PAST_DEVICE),
+                       (ULONG)rdb->hi_cyl, (ULONG)(cyls > 0 ? cyls - 1 : 0));
+        }
     }
 
     /* --- PART blocks --- */
@@ -1743,6 +1769,11 @@ ULONG RDB_IntegrityCheck(struct BlockDev *bd, const struct RDBInfo *rdb,
         if (pi->high_cyl > rdb->hi_cyl)
             IC_ERRLINE(GS(MSG_RDBC_WARN_HIGHCYL_GT_DISK),
                        (ULONG)pi->high_cyl, (ULONG)rdb->hi_cyl);
+        if (bd->total_bytes > 0 &&
+            RDB_PartEndBlock(rdb, pi) > bd->total_bytes / 512)
+            IC_ERRLINE(GS(MSG_RDBC_ERR_PART_PAST_DEVICE),
+                       (ULONG)(RDB_PartEndBlock(rdb, pi) - 1),
+                       (ULONG)(bd->total_bytes / 512));
     }
 
     /* Overlap check */

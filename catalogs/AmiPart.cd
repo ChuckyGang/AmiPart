@@ -4882,3 +4882,42 @@ Unknown argument "%s".\n
 ;
 MSG_CLI_STRAY_ARG_FMT
 Unknown argument "%s" (GROW needs <drive> <size[KMG]|END>).\n
+;==========================================================================
+; Disk size checks: MBR / RDB / partitions past the end of the device
+;==========================================================================
+MSG_MBR_PAST_END_FMT
+The partition would end past the end of the disk.\nThe last whole cylinder is %lu.
+;
+MSG_CLI_ADDMBR_PAST_END_FMT
+ADDMBR: partition would end past the end of the disk (last cylinder %lu).\n
+;
+MSG_SCR_ADDMBR_PAST_END_FMT
+ADDMBR: partition would end past the end of the disk (last cylinder %lu).
+;
+MSG_RDBC_ERR_HICYL_PAST_DEVICE
+  ERROR: hi_cyl %lu is past the end of the device (last whole cylinder %lu)
+;
+MSG_RDBC_ERR_PART_PAST_DEVICE
+    ERROR: ends at block %lu, past the end of the device (%lu blocks)
+;
+MSG_PV_PAST_END_TITLE
+Disk size mismatch
+;
+MSG_PV_PAST_END_BODY_FMT
+This device has %s (last block %lu), but\nthese reach past its end:\n\n%s\nBlocks past the end can't be read or written,\nso a partition there won't work properly.\nThe layout may have been made for a larger disk.%s
+;
+MSG_PV_PAST_END_RDB_FMT
+RDB: up to cylinder %lu (last whole cylinder: %lu)\n
+;
+MSG_PV_PAST_END_PART_FMT
+%s: cylinders %lu-%lu (last block %lu)\n
+;
+MSG_PV_PAST_END_MBR_FMT
+%s (type $%02lx): blocks %lu-%lu\n
+;
+MSG_PV_PAST_END_MBR_HINT
+\n\nOn Emu68, an MBR partition of type $76 becomes its\nown unit of exactly that size - shrink the MBR\nentry (double-click it) before using that unit.
+;
+MSG_CLI_INFO_MBR_PAST_END
+PAST END OF DISK
+;

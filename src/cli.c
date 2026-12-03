@@ -488,6 +488,17 @@ static BOOL cli_parse_low(const char *s, struct RDBInfo *rdb, ULONG *out)
     return TRUE;
 }
 
+/* INFO's last MBR column: "Active", plus a loud marker for an entry that
+   runs past the end of the device (see MBR_Read / mbr.h). */
+static const char *mbr_row_flags(const struct MBRPart *mp)
+{
+    static char f[48];
+    DP_SNPRINTF(f, "%s%s%s", mp->active ? "Active" : "",
+                (mp->active && mp->past_end) ? ", " : "",
+                mp->past_end ? GS(MSG_CLI_INFO_MBR_PAST_END) : "");
+    return f;
+}
+
 static BOOL cli_parse_high(const char *s, ULONG low, ULONG hi_cyl,
                            ULONG heads, ULONG sectors, ULONG *out)
 {
@@ -907,7 +918,7 @@ static LONG cmd_info(const char *devname, ULONG unit)
                                            gh, gs);
                         DP_SNPRINTF(outbuf, GS(MSG_CLI_INFO_MBR_ROW_FMT),
                                 mp->name, mlo, mhi, typebuf,
-                                mp->active ? "Active" : "");
+                                mbr_row_flags(mp));
                         cli_puts(outbuf);
                     }
                 }
@@ -989,7 +1000,7 @@ static LONG cmd_info(const char *devname, ULONG unit)
                                     s_rdb->heads, s_rdb->sectors);
                 DP_SNPRINTF(outbuf, GS(MSG_CLI_INFO_MBR_ROW_FMT),
                         mp->name, mlo, mhi, typebuf,
-                        mp->active ? "Active" : "");
+                        mbr_row_flags(mp));
                 cli_puts(outbuf);
             }
         }
@@ -3474,6 +3485,16 @@ static LONG cmd_addmbr(const char *devname, ULONG unit,
         if (!mbr.parts[slot].present) break;
     if (slot >= MBR_MAX_PARTS) {
         cli_puts(GS(MSG_CLI_ADDMBR_FULL));
+        RDB_FreeCode(s_rdb);
+        BlockDev_Close(bd);
+        return RETURN_ERROR;
+    }
+    if (MBR_RangePastEnd(hi_cyl, s_rdb->heads, s_rdb->sectors,
+                         bd->total_bytes / 512)) {
+        DP_SNPRINTF(outbuf, GS(MSG_CLI_ADDMBR_PAST_END_FMT),
+                    (unsigned long)MBR_LastCyl(s_rdb->heads, s_rdb->sectors,
+                                               bd->total_bytes / 512));
+        cli_puts(outbuf);
         RDB_FreeCode(s_rdb);
         BlockDev_Close(bd);
         return RETURN_ERROR;

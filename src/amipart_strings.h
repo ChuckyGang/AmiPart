@@ -1582,8 +1582,20 @@
 #define MSG_PV_WRITE_CONFIRM_SAFE_BODY 1576
 #define MSG_CLI_UNKNOWN_ARG_FMT      1577
 #define MSG_CLI_STRAY_ARG_FMT        1578
+#define MSG_MBR_PAST_END_FMT         1579
+#define MSG_CLI_ADDMBR_PAST_END_FMT  1580
+#define MSG_SCR_ADDMBR_PAST_END_FMT  1581
+#define MSG_RDBC_ERR_HICYL_PAST_DEVICE 1582
+#define MSG_RDBC_ERR_PART_PAST_DEVICE 1583
+#define MSG_PV_PAST_END_TITLE        1584
+#define MSG_PV_PAST_END_BODY_FMT     1585
+#define MSG_PV_PAST_END_RDB_FMT      1586
+#define MSG_PV_PAST_END_PART_FMT     1587
+#define MSG_PV_PAST_END_MBR_FMT      1588
+#define MSG_PV_PAST_END_MBR_HINT     1589
+#define MSG_CLI_INFO_MBR_PAST_END    1590
 
-#define MSG_COUNT 1579
+#define MSG_COUNT 1591
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3174,5 +3186,17 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1576 MSG_PV_WRITE_CONFIRM_SAFE_BODY */ "Write partition table to disk?\n\nNo existing partition is moved, resized or\nreformatted, so no data will be lost.",
     /* 1577 MSG_CLI_UNKNOWN_ARG_FMT */ "Unknown argument \"%s\".\n",
     /* 1578 MSG_CLI_STRAY_ARG_FMT */ "Unknown argument \"%s\" (GROW needs <drive> <size[KMG]|END>).\n",
+    /* 1579 MSG_MBR_PAST_END_FMT */ "The partition would end past the end of the disk.\nThe last whole cylinder is %lu.",
+    /* 1580 MSG_CLI_ADDMBR_PAST_END_FMT */ "ADDMBR: partition would end past the end of the disk (last cylinder %lu).\n",
+    /* 1581 MSG_SCR_ADDMBR_PAST_END_FMT */ "ADDMBR: partition would end past the end of the disk (last cylinder %lu).",
+    /* 1582 MSG_RDBC_ERR_HICYL_PAST_DEVICE */ "  ERROR: hi_cyl %lu is past the end of the device (last whole cylinder %lu)",
+    /* 1583 MSG_RDBC_ERR_PART_PAST_DEVICE */ "    ERROR: ends at block %lu, past the end of the device (%lu blocks)",
+    /* 1584 MSG_PV_PAST_END_TITLE */ "Disk size mismatch",
+    /* 1585 MSG_PV_PAST_END_BODY_FMT */ "This device has %s (last block %lu), but\nthese reach past its end:\n\n%s\nBlocks past the end can't be read or written,\nso a partition there won't work properly.\nThe layout may have been made for a larger disk.%s",
+    /* 1586 MSG_PV_PAST_END_RDB_FMT */ "RDB: up to cylinder %lu (last whole cylinder: %lu)\n",
+    /* 1587 MSG_PV_PAST_END_PART_FMT */ "%s: cylinders %lu-%lu (last block %lu)\n",
+    /* 1588 MSG_PV_PAST_END_MBR_FMT */ "%s (type $%02lx): blocks %lu-%lu\n",
+    /* 1589 MSG_PV_PAST_END_MBR_HINT */ "\n\nOn Emu68, an MBR partition of type $76 becomes its\nown unit of exactly that size - shrink the MBR\nentry (double-click it) before using that unit.",
+    /* 1590 MSG_CLI_INFO_MBR_PAST_END */ "PAST END OF DISK",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

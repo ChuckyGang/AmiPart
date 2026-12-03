@@ -324,6 +324,12 @@ typedef void (*RDB_WriteProgressFn)(void *ud, ULONG done, ULONG total,
 void RDB_SetWriteProgressHook(RDB_WriteProgressFn fn, void *ud);
 
 typedef void (*RDB_CheckFn)(void *ud, const char *line);
+
+/* First 512-byte block after partition pi on the device (its own heads /
+   sectors / block size, falling back to the RDB's). */
+UQUAD RDB_PartEndBlock(const struct RDBInfo *rdb, const struct PartInfo *pi);
+/* First block after the RDB's last usable cylinder (hi_cyl). */
+UQUAD RDB_DiskEndBlock(const struct RDBInfo *rdb);
 /* Returns number of errors found (0 = PASS). */
 ULONG RDB_IntegrityCheck(struct BlockDev *bd, const struct RDBInfo *rdb,
                          RDB_CheckFn fn, void *ud);
