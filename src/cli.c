@@ -79,7 +79,7 @@ extern struct DosLibrary *DOSBase;
     "ADDMBR/S,DELMBR/S,MBRTYPE/K,STARTCYL/K,ENDCYL/K,ACTIVE/S,"    \
     "SHRINKINFO/K,SHRINK/K,PARTOUT/K,PARTIN/K,PARTCLONE/K,TO/K,"   \
     "TODEV/K,DELDIR/K,COPYDISK/S,BADBLOCKS/S,SAFE/S,"                \
-    "RESCUE/S,DEEP/S,WRITE/S"
+    "RESCUE/S,DEEP/S,WRITE/S,FNSIZE/K"
 
 enum {
     ARG_LISTDEV = 0,
@@ -145,6 +145,7 @@ enum {
     ARG_RESCUE,
     ARG_DEEP,
     ARG_WRITE,
+    ARG_FNSIZE,
     ARG_COUNT
 };
 
@@ -952,6 +953,31 @@ static LONG cmd_info(const char *devname, ULONG unit)
                 (ULONG)pi->low_cyl, (ULONG)pi->high_cyl,
                 dtbuf, (long)pi->boot_pri, szbuf);
         cli_puts(outbuf);
+        if (PFS_IsSupportedType(pi->dos_type)) {
+            /* Where the Edit dialog's "Max. name length" comes from, and
+               whether it can be raised from here. */
+            struct PFS3FNState fs;
+            char  num[12], how[160];
+            PFS3_QueryFNSize(bd, s_rdb, pi, &fs);
+            if (fs.disk > 0) DP_SNPRINTF(num, "%ld", (long)fs.disk);
+            else             DP_SNPRINTF(num, "%s", "?");
+            switch (fs.state) {
+            case PFS3FN_LIVE:
+                DP_SNPRINTF(how, GS(MSG_CLI_INFO_PFSFN_LIVE_FMT), fs.name, (long)fs.live);
+                break;
+            case PFS3FN_OTHER:
+                DP_SNPRINTF(how, GS(MSG_CLI_INFO_PFSFN_OTHER_FMT), pi->drive_name, fs.via);
+                break;
+            case PFS3FN_NO_ANSWER:
+                DP_SNPRINTF(how, GS(MSG_CLI_INFO_PFSFN_NO_ANSWER_FMT), fs.name, (long)fs.err);
+                break;
+            default:
+                DP_SNPRINTF(how, "%s", GS(MSG_CLI_INFO_PFSFN_NOT_MOUNTED));
+                break;
+            }
+            DP_SNPRINTF(outbuf, GS(MSG_CLI_INFO_PFSFN_FMT), num, how);
+            cli_puts(outbuf);
+        }
     }
 
     DP_SNPRINTF(outbuf, GS(MSG_CLI_INFO_FILESYSTEMS), (unsigned)s_rdb->num_fs);
@@ -1387,7 +1413,7 @@ static LONG cmd_addpart(const char *devname, ULONG unit, BOOL force,
                         const char *bootpri_s, BOOL bootable,
                         const char *volname_s, BOOL enforcesize,
                         const char *blocksize_s, const char *deldir_s,
-                        BOOL safe)
+                        BOOL safe, const char *fnsize_s)
 {
     struct BlockDev *bd;
     struct PartInfo *pi;
@@ -1398,6 +1424,15 @@ static LONG cmd_addpart(const char *devname, ULONG unit, BOOL force,
     char   name[32];
     UWORD  nlen, i;
     LONG   rc;
+
+    /* FNSIZE: PFS3 maximum filename size for the quick-format (30-107). */
+    if (fnsize_s) {
+        ULONG n = 0;
+        if (!parse_dec_strict(fnsize_s, &n) || n < 30 || n > 107) {
+            cli_puts(GS(MSG_CLI_FNSIZE_RANGE));
+            return RETURN_WARN;
+        }
+    }
 
     if (!name_s || !name_s[0])
         { cli_puts(GS(MSG_CLI_ADDPART_NEED_NAME)); return RETURN_WARN; }
@@ -1555,6 +1590,7 @@ static LONG cmd_addpart(const char *devname, ULONG unit, BOOL force,
             ULONG n = strtoul(deldir_s, NULL, 10);
             pi->deldir_blocks = (UBYTE)(n > 32 ? 32 : n);
         }
+        if (fnsize_s) pi->fnsize = (UBYTE)strtoul(fnsize_s, NULL, 10);
         pi->format_safe = safe ? 1 : 0;
         if (!pi->heads)   pi->heads   = s_rdb->heads;
         if (!pi->sectors) pi->sectors = s_rdb->sectors;
@@ -3816,7 +3852,8 @@ LONG cli_run(void)
                                  (BOOL)args[ARG_ENFORCESIZE],
                                  (const char *)args[ARG_BLOCKSIZE],
                                  (const char *)args[ARG_DELDIR],
-                                 (BOOL)args[ARG_SAFE]);
+                                 (BOOL)args[ARG_SAFE],
+                                 (const char *)args[ARG_FNSIZE]);
 
             if (rc == RETURN_OK && args[ARG_GROW]) {
                 STRPTR *gv = (STRPTR *)args[ARG_GROW];

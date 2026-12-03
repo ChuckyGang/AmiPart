@@ -1594,8 +1594,36 @@
 #define MSG_PV_PAST_END_MBR_FMT      1588
 #define MSG_PV_PAST_END_MBR_HINT     1589
 #define MSG_CLI_INFO_MBR_PAST_END    1590
+#define MSG_DLG_START_CYL            1591
+#define MSG_DLG_END_CYL              1592
+#define MSG_DLG_BLOCKS               1593
+#define MSG_DLG_BLOCKS_FMT           1594
+#define MSG_DLG_FNSIZE               1595
+#define MSG_DLG_CYL_RANGE_FMT        1596
+#define MSG_DLG_CYL_OVERLAP_FMT      1597
+#define MSG_DLG_START_MOVED_BODY     1598
+#define MSG_DLG_START_MOVED_GADGETS  1599
+#define MSG_DLG_FNSIZE_RANGE         1600
+#define MSG_DLG_FNSIZE_LOWER_FMT     1601
+#define MSG_DLG_FNSIZE_CONFIRM_FMT   1602
+#define MSG_DLG_FNSIZE_CONFIRM_GADGETS 1603
+#define MSG_DLG_FNSIZE_FAIL_FMT      1604
+#define MSG_QF_PFS3_FNSIZE_OK_FMT    1605
+#define MSG_QF_PFS3_FNSIZE_KEPT_FMT  1606
+#define MSG_CLI_FNSIZE_RANGE         1607
+#define MSG_SCR_FNSIZE_RANGE         1608
+#define MSG_SCR_FNSIZE_NEEDS_VOLNAME 1609
+#define MSG_PFSFN_VIA_FMT            1610
+#define MSG_DLG_FNSIZE_NOT_MOUNTED_FMT 1611
+#define MSG_DLG_FNSIZE_OTHER_FMT     1612
+#define MSG_DLG_FNSIZE_NO_ANSWER_FMT 1613
+#define MSG_CLI_INFO_PFSFN_FMT       1614
+#define MSG_CLI_INFO_PFSFN_LIVE_FMT  1615
+#define MSG_CLI_INFO_PFSFN_NOT_MOUNTED 1616
+#define MSG_CLI_INFO_PFSFN_OTHER_FMT 1617
+#define MSG_CLI_INFO_PFSFN_NO_ANSWER_FMT 1618
 
-#define MSG_COUNT 1591
+#define MSG_COUNT 1619
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3198,5 +3226,33 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1588 MSG_PV_PAST_END_MBR_FMT */ "%s (type $%02lx): blocks %lu-%lu\n",
     /* 1589 MSG_PV_PAST_END_MBR_HINT */ "\n\nOn Emu68, an MBR partition of type $76 becomes its\nown unit of exactly that size - shrink the MBR\nentry (double-click it) before using that unit.",
     /* 1590 MSG_CLI_INFO_MBR_PAST_END */ "PAST END OF DISK",
+    /* 1591 MSG_DLG_START_CYL */ "Start cylinder",
+    /* 1592 MSG_DLG_END_CYL */ "End cylinder",
+    /* 1593 MSG_DLG_BLOCKS */ "Blocks",
+    /* 1594 MSG_DLG_BLOCKS_FMT */ "%lu - %lu  (%lu)",
+    /* 1595 MSG_DLG_FNSIZE */ "Max. name length",
+    /* 1596 MSG_DLG_CYL_RANGE_FMT */ "The partition must lie within cylinders %lu-%lu,\nand its start can't be after its end.",
+    /* 1597 MSG_DLG_CYL_OVERLAP_FMT */ "Cylinders %lu-%lu overlap partition %s (%lu-%lu).",
+    /* 1598 MSG_DLG_START_MOVED_BODY */ "Moving the start of %s makes the data on it\nunreadable - the filesystem stays where it was.\nUse Move in the main window to move a partition\ntogether with its data.\n\nChange the start anyway?",
+    /* 1599 MSG_DLG_START_MOVED_GADGETS */ "Change start|Cancel",
+    /* 1600 MSG_DLG_FNSIZE_RANGE */ "The max. name length must be between 30 and 107\n(names can be one character shorter than that).",
+    /* 1601 MSG_DLG_FNSIZE_LOWER_FMT */ "PFS3 can't lower the max. name length.\n%s: is at %ld - enter %ld or more.",
+    /* 1602 MSG_DLG_FNSIZE_CONFIRM_FMT */ "Raise the max. name length of %s: from %ld to %ld?\n\nThis changes the mounted volume right away\nand can't be lowered again later.",
+    /* 1603 MSG_DLG_FNSIZE_CONFIRM_GADGETS */ "Raise|Cancel",
+    /* 1604 MSG_DLG_FNSIZE_FAIL_FMT */ "Could not change the max. name length of %s: (error %ld).",
+    /* 1605 MSG_QF_PFS3_FNSIZE_OK_FMT */ "PFS3: long filenames enabled (max %ld)",
+    /* 1606 MSG_QF_PFS3_FNSIZE_KEPT_FMT */ "PFS3: max. filename size %ld (handler default)",
+    /* 1607 MSG_CLI_FNSIZE_RANGE */ "FNSIZE must be between 30 and 107.\n",
+    /* 1608 MSG_SCR_FNSIZE_RANGE */ "ADDPART: FNSIZE must be between 30 and 107.",
+    /* 1609 MSG_SCR_FNSIZE_NEEDS_VOLNAME */ "FNSIZE has no effect without VOLNAME (partition is not formatted)",
+    /* 1610 MSG_PFSFN_VIA_FMT */ "%s unit %lu, block %lu",
+    /* 1611 MSG_DLG_FNSIZE_NOT_MOUNTED_FMT */ "%s: is not mounted.\nThe max. name length can only be raised on a\nmounted volume - mount it and try again.",
+    /* 1612 MSG_DLG_FNSIZE_OTHER_FMT */ "%s: is mounted, but from somewhere else:\n%s\nThe max. name length was not changed.",
+    /* 1613 MSG_DLG_FNSIZE_NO_ANSWER_FMT */ "The filesystem of %s: did not answer the PFS3\nname length request (error %ld).\nThe max. name length was not changed.",
+    /* 1614 MSG_CLI_INFO_PFSFN_FMT */ "        PFS3 max. name length: %s on disk, %s\n",
+    /* 1615 MSG_CLI_INFO_PFSFN_LIVE_FMT */ "mounted as %s:, volume says %ld (can be raised)",
+    /* 1616 MSG_CLI_INFO_PFSFN_NOT_MOUNTED */ "not mounted",
+    /* 1617 MSG_CLI_INFO_PFSFN_OTHER_FMT */ "%s: is mounted from elsewhere (%s)",
+    /* 1618 MSG_CLI_INFO_PFSFN_NO_ANSWER_FMT */ "mounted as %s:, the handler did not answer (error %ld)",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

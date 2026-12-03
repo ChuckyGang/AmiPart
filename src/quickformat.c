@@ -288,7 +288,8 @@ BOOL QuickFormat_Partition(struct BlockDev *bd, const struct PartInfo *pi,
 #define PFS_DELDIR_PER_BLOCK  31
 
 BOOL QuickFormat_PFS3Tune(const char *mounted_name, ULONG dostype,
-                          UWORD deldir_blocks, char *notebuf, ULONG notelen)
+                          UWORD deldir_blocks, UWORD fnsize,
+                          char *notebuf, ULONG notelen)
 {
     struct MsgPort *port;
     char  wc[44];
@@ -310,11 +311,22 @@ BOOL QuickFormat_PFS3Tune(const char *mounted_name, ULONG dostype,
         return TRUE;
     }
 
-    /* Raise the maximum filename length to 107 (always safe on a fresh,
-       empty volume; the handler rejects anything below its current size). */
-    if (DoPkt(port, ACTION_PFS_SET_FNSIZE, ID_PFS_DISK, PFS_MAX_FNSIZE,
+    /* Raise the maximum filename size (default 107; always safe on a fresh,
+       empty volume).  The handler rejects anything below its current size,
+       so a requested value at or below the fresh volume's 32 stays as is. */
+    if (fnsize == 0 || fnsize > PFS_MAX_FNSIZE) fnsize = PFS_MAX_FNSIZE;
+    if (fnsize <= 32) {
+        LONG cur = 32;   /* query only (Arg2 = 0) */
+        if (DoPkt(port, ACTION_PFS_SET_FNSIZE, ID_PFS_DISK, 0, 0, 0, 0)) {
+            cur = IoErr();
+        } else if (IoErr() == ERROR_ACTION_NOT_KNOWN) {
+            set_err(notebuf, notelen, GS(MSG_QF_PFS3_NOT_SUPPORTED));
+            return TRUE;
+        }
+        DP_SNPRINTF(note, GS(MSG_QF_PFS3_FNSIZE_KEPT_FMT), (long)cur);
+    } else if (DoPkt(port, ACTION_PFS_SET_FNSIZE, ID_PFS_DISK, (LONG)fnsize,
               0, 0, 0)) {
-        DP_SNPRINTF(note, "%s", GS(MSG_QF_PFS3_FNSIZE_OK));
+        DP_SNPRINTF(note, GS(MSG_QF_PFS3_FNSIZE_OK_FMT), (long)fnsize);
     } else {
         LONG err = IoErr();
         if (err == ERROR_ACTION_NOT_KNOWN) {
@@ -435,6 +447,129 @@ static BOOL ci_dev_eq(const UBYTE *bstr, const char *cstr)
         if (b == '\0') return FALSE;   /* cstr ended early */
     }
     return (cstr[len] == '\0');        /* exact length match */
+}
+
+/* Device name, unit and start block (512-byte blocks) of a DOS device entry.
+   FALSE for entries without a FileSysStartupMsg and a usable DosEnvec. */
+static BOOL de_where(struct DosList *de, const UBYTE **devb, ULONG *unit,
+                     UQUAD *start)
+{
+    struct FileSysStartupMsg *fssm;
+    const ULONG *env;
+
+    /* dol_Startup < 1024 is a plain integer (AUX:/SER:/PIPE:), not a BPTR */
+    if ((ULONG)de->dol_misc.dol_handler.dol_Startup < 1024) return FALSE;
+    fssm = (struct FileSysStartupMsg *)
+           BADDR(de->dol_misc.dol_handler.dol_Startup);
+    if (!fssm || (ULONG)fssm->fssm_Device < 256) return FALSE;
+    env = (const ULONG *)BADDR(fssm->fssm_Environ);
+    if ((ULONG)fssm->fssm_Environ < 256 || env[DE_TABLESIZE] < DE_UPPERCYL)
+        return FALSE;
+    *devb  = (const UBYTE *)BADDR(fssm->fssm_Device);
+    *unit  = fssm->fssm_Unit;
+    *start = (UQUAD)env[DE_LOWCYL] * env[DE_NUMHEADS] * env[DE_BLKSPERTRACK] *
+             ((env[DE_SIZEBLOCK] >= 256) ? env[DE_SIZEBLOCK] / 128 : 1);
+    return TRUE;
+}
+
+/* Handler port of the volume mounted from partition *pi, for the PFS3
+   packets: the DOS entry on this device + unit whose DosEnvec starts at the
+   partition's first block.  Fills st->state/name/via; NULL unless found. */
+static struct MsgPort *pfs_port(struct BlockDev *bd, const struct RDBInfo *rdb,
+                                const struct PartInfo *pi,
+                                struct PFS3FNState *st)
+{
+    struct DosList *dl;
+    struct MsgPort *port = NULL;
+    BOOL   ours = FALSE;
+    ULONG  heads, secs, spb;
+    UQUAD  first;
+
+    st->state   = PFS3FN_NOT_MOUNTED;
+    st->name[0] = st->via[0] = '\0';
+    if (!bd || bd->backend != BD_DEVICE || !rdb) return NULL;
+    heads = pi->heads   > 0 ? pi->heads   : rdb->heads;
+    secs  = pi->sectors > 0 ? pi->sectors : rdb->sectors;
+    spb   = (pi->block_size >= 1024) ? (pi->block_size / 512) : 1;
+    first = (UQUAD)pi->low_cyl * heads * secs * spb;
+
+    dl = LockDosList(LDF_DEVICES | LDF_READ);
+    while (!ours && (dl = NextDosEntry(dl, LDF_DEVICES)) != NULL) {
+        const UBYTE *devb, *nm = (const UBYTE *)BADDR(dl->dol_Name);
+        ULONG unit, n;
+        UQUAD start;
+        if (!nm || !de_where(dl, &devb, &unit, &start)) continue;
+        if (unit == bd->unit && start == first && ci_dev_eq(devb, bd->devname)) {
+            n = nm[0];
+            if (n > sizeof(st->name) - 2) n = sizeof(st->name) - 2;
+            memcpy(st->name, nm + 1, n);
+            st->name[n] = '\0';
+            port = dl->dol_Task;
+            ours = TRUE;
+        } else if (!st->via[0] && ci_dev_eq(nm, pi->drive_name)) {
+            char dn[40];
+            n = devb[0];
+            if (n > sizeof(dn) - 1) n = sizeof(dn) - 1;
+            memcpy(dn, devb + 1, n);
+            dn[n] = '\0';
+            snprintf(st->via, sizeof(st->via), GS(MSG_PFSFN_VIA_FMT), dn,
+                     (unsigned long)unit, (unsigned long)start);
+        }
+    }
+    UnLockDosList(LDF_DEVICES | LDF_READ);
+
+    if (!ours) {
+        if (st->via[0]) st->state = PFS3FN_OTHER;
+        return NULL;
+    }
+    if (!port) {            /* mounted but never used: start the handler */
+        char wc[44];
+        DP_SNPRINTF(wc, "%s:", st->name);
+        port = DeviceProc((CONST_STRPTR)wc);
+        if (!port) {
+            st->state = PFS3FN_NO_ANSWER;
+            st->err   = IoErr();
+            return NULL;
+        }
+    }
+    st->state = PFS3FN_LIVE;
+    return port;
+}
+
+void PFS3_QueryFNSize(struct BlockDev *bd, const struct RDBInfo *rdb,
+                      const struct PartInfo *pi, struct PFS3FNState *st)
+{
+    struct MsgPort *port;
+
+    memset(st, 0, sizeof(*st));
+    if (!pi) return;
+    st->disk = PFS_ReadFNSize(bd, rdb, pi);
+    port = pfs_port(bd, rdb, pi, st);
+    if (!port) return;
+    if (DoPkt(port, ACTION_PFS_SET_FNSIZE, ID_PFS_DISK, 0, 0, 0, 0)) {
+        LONG v = IoErr();
+        if (v >= 30 && v <= PFS_MAX_FNSIZE) { st->live = v; return; }
+        st->err = v;
+    } else {
+        st->err = IoErr();
+    }
+    st->state = PFS3FN_NO_ANSWER;
+}
+
+BOOL PFS3_SetFNSize(struct BlockDev *bd, const struct RDBInfo *rdb,
+                    const struct PartInfo *pi, LONG fnsize, LONG *err)
+{
+    struct PFS3FNState st;
+    struct MsgPort    *port;
+
+    if (err) *err = 0;
+    memset(&st, 0, sizeof(st));
+    port = pfs_port(bd, rdb, pi, &st);
+    if (!port) { if (err) *err = ERROR_DEVICE_NOT_MOUNTED; return FALSE; }
+    if (DoPkt(port, ACTION_PFS_SET_FNSIZE, ID_PFS_DISK, fnsize, 0, 0, 0))
+        return TRUE;
+    if (err) *err = IoErr();
+    return FALSE;
 }
 
 /* match_partition - scan the (already locked) device list for the entry that is

@@ -66,6 +66,12 @@ scripting interface.
 --------------------------------------------------------------------------------
  * Add a partition with the "Add" button, or by click-and-dragging in an empty
    area of the partition map.
+ * Add / Edit dialog: Start and End cylinder are editable, with the 512-byte
+   blocks they cover shown next to them and Size (MB) kept in step.  Moving
+   the start of an existing partition asks first (its data becomes
+   unreadable; Move keeps it).  Max. name length for PFS3: the value a new
+   partition is formatted with (FNSIZE= on the CLI), and on a mounted PFS3
+   volume its current value, which can be raised.
  * Zoomable partition map, so small partitions next to large ones on big
    disks (SD/CF cards) stay selectable and resizable: "-" / "+" buttons (or
    the + and - keys, or the mouse wheel over the map, zooming around the

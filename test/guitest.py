@@ -180,7 +180,9 @@ def main():
         info = cli(os.path.join(d, "t.hdf"), "INFO").stdout
         line = [l for l in info.splitlines() if "WORK" in l]
         check("add in free gap + write: CLI reads the new partition",
-              rc == 0 and "Lo: 301" in out and len(line) == 1 and "301-" in line[0].replace(" ", ""),
+              rc == 0 and 'id=18 string "Start cylinder"' in out and
+              any('id=18 ' in l and 'value="301"' in l for l in out.splitlines()) and
+              len(line) == 1 and "301-" in line[0].replace(" ", ""),
               out[-400:] + info[-400:])
 
         # ---- map zoom: buttons, keys, wheel, pan scroller -----------------

@@ -191,6 +191,8 @@ struct PartInfo {
     UBYTE want_format;     /* TRUE only for a new partition the user opted to format */
     UBYTE deldir_blocks;   /* PFS3 only: deldir blocks to enable after the format
                               (0 = leave disabled, max 32; 31 entries per block) */
+    UBYTE fnsize;          /* PFS3 only: max filename size to format with,
+                              30-107 (names up to fnsize-1 chars); 0 = 107 */
     UBYTE format_safe;     /* SAFE keyword: use the OS formatter (real handler)
                               instead of the internal one (nativefmt.c) */
     UBYTE is_new;          /* created this session, never written yet: RDB_Write

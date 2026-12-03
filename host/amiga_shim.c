@@ -499,9 +499,10 @@ BOOL QuickFormat_Partition(struct BlockDev *bd, const struct PartInfo *pi,
     return FALSE;
 }
 BOOL QuickFormat_PFS3Tune(const char *mounted_name, ULONG dostype,
-                          UWORD deldir_blocks, char *notebuf, ULONG notelen)
+                          UWORD deldir_blocks, UWORD fnsize,
+                          char *notebuf, ULONG notelen)
 {
-    (void)mounted_name; (void)dostype; (void)deldir_blocks;
+    (void)mounted_name; (void)dostype; (void)deldir_blocks; (void)fnsize;
     if (notebuf && notelen) notebuf[0] = 0;
     return FALSE;
 }

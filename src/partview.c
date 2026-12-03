@@ -2613,6 +2613,23 @@ static BOOL load_window_geom(WORD *x, WORD *y, UWORD *w, UWORD *h)
 /* block position for the selected partition.  Useful post-reboot to   */
 /* verify the grown filesystem structure is intact on disk.            */
 /* ------------------------------------------------------------------ */
+/* After Edit changed a partition, offer the matching filesystem grow or
+   shrink - only when its start stayed put.  A moved start means the
+   filesystem is no longer where the partition begins, so there is nothing
+   left to resize (and resizing would write at the wrong place). */
+static int offer_resize_after_edit(struct Window *win, struct BlockDev *bd,
+                                   struct RDBInfo *rdb, struct PartInfo *pi,
+                                   ULONG old_lo, ULONG old_hi)
+{
+    int g;
+    if (pi->low_cyl != old_lo) return GROW_NONE;
+    g = offer_ffs_grow(win, bd, rdb, pi, old_hi);
+    if (g == GROW_NONE) g = offer_pfs_grow(win, bd, rdb, pi, old_hi);
+    if (g == GROW_NONE) g = offer_sfs_grow(win, bd, rdb, pi, old_hi);
+    if (g == GROW_NONE) g = offer_shrink(win, bd, rdb, pi, old_lo, old_hi);
+    return g;
+}
+
 /* Opening a disk: warn when the RDB, an RDB partition or an MBR partition
    reaches past the end of the device.  Blocks there can't be read or
    written, so such a partition fails in odd ways.  Typical causes: a layout
@@ -3485,16 +3502,10 @@ BOOL partview_run(const char *devname, ULONG unit)
                                         ULONG old_hi = rdb->parts[sel].high_cyl;
                                         ULONG old_lo = rdb->parts[sel].low_cyl;
                                         if (partition_dialog(&rdb->parts[sel],
-                                                             GS(MSG_PV_DLG_EDIT_PART), rdb, FALSE)) {
+                                                             GS(MSG_PV_DLG_EDIT_PART), rdb, FALSE, bd)) {
                                             {
-                                            int g = offer_ffs_grow(win, bd, rdb,
-                                                           &rdb->parts[sel], old_hi);
-                                            if (g == GROW_NONE) g = offer_pfs_grow(win, bd, rdb,
-                                                           &rdb->parts[sel], old_hi);
-                                            if (g == GROW_NONE) g = offer_sfs_grow(win, bd, rdb,
-                                                           &rdb->parts[sel], old_hi);
-                                            if (g == GROW_NONE) g = offer_shrink(win, bd, rdb,
-                                                           &rdb->parts[sel], old_lo, old_hi);
+                                            int g = offer_resize_after_edit(win, bd, rdb, &rdb->parts[sel],
+                                                    old_lo, old_hi);
                                             dirty        = TRUE;
                                             /* Clean FFS grow remounts live; else reboot. */
                                             /* a partition not written yet is not mounted: no reboot */
@@ -3771,7 +3782,7 @@ BOOL partview_run(const char *devname, ULONG unit)
                                 new_pi.baud          = 0;
                                 new_pi.control       = 0;
                                 new_pi.dev_flags     = 0;
-                                if (partition_dialog(&new_pi, GS(MSG_PV_DLG_ADD_PART), rdb, TRUE)) {
+                                if (partition_dialog(&new_pi, GS(MSG_PV_DLG_ADD_PART), rdb, TRUE, bd)) {
                                     rdb->parts[rdb->num_parts++] = new_pi;
                                     dirty = TRUE;
                                     /* A new partition needs a reboot to mount -
@@ -3995,16 +4006,10 @@ BOOL partview_run(const char *devname, ULONG unit)
                                 ULONG old_hi = rdb->parts[sel].high_cyl;
                                 ULONG old_lo = rdb->parts[sel].low_cyl;
                                 if (partition_dialog(&rdb->parts[sel],
-                                                     GS(MSG_PV_DLG_EDIT_PART), rdb, FALSE)) {
+                                                     GS(MSG_PV_DLG_EDIT_PART), rdb, FALSE, bd)) {
                                     {
-                                    int g = offer_ffs_grow(win, bd, rdb,
-                                                   &rdb->parts[sel], old_hi);
-                                    if (g == GROW_NONE) g = offer_pfs_grow(win, bd, rdb,
-                                                   &rdb->parts[sel], old_hi);
-                                    if (g == GROW_NONE) g = offer_sfs_grow(win, bd, rdb,
-                                                   &rdb->parts[sel], old_hi);
-                                    if (g == GROW_NONE) g = offer_shrink(win, bd, rdb,
-                                                   &rdb->parts[sel], old_lo, old_hi);
+                                    int g = offer_resize_after_edit(win, bd, rdb, &rdb->parts[sel],
+                                                    old_lo, old_hi);
                                     dirty        = TRUE;
                                     /* a partition not written yet is not mounted: no reboot */
                                     if (g != GROW_REMOUNTED && g != GROW_ABORTED &&
@@ -4307,7 +4312,7 @@ BOOL partview_run(const char *devname, ULONG unit)
                         new_pi.dev_flags     = 0;
                         /* flags: 0 = bootable */
 
-                        if (partition_dialog(&new_pi, GS(MSG_PV_DLG_ADD_PART), rdb, TRUE)) {
+                        if (partition_dialog(&new_pi, GS(MSG_PV_DLG_ADD_PART), rdb, TRUE, bd)) {
                             rdb->parts[rdb->num_parts++] = new_pi;
                             dirty = TRUE;
                             /* New partition needs a reboot to mount unless it
@@ -4326,16 +4331,10 @@ BOOL partview_run(const char *devname, ULONG unit)
                             ULONG old_hi = rdb->parts[sel].high_cyl;
                             ULONG old_lo = rdb->parts[sel].low_cyl;
                             if (partition_dialog(&rdb->parts[sel],
-                                                 GS(MSG_PV_DLG_EDIT_PART), rdb, FALSE)) {
+                                                 GS(MSG_PV_DLG_EDIT_PART), rdb, FALSE, bd)) {
                                 {
-                                int g = offer_ffs_grow(win, bd, rdb,
-                                               &rdb->parts[sel], old_hi);
-                                if (g == GROW_NONE) g = offer_pfs_grow(win, bd, rdb,
-                                               &rdb->parts[sel], old_hi);
-                                if (g == GROW_NONE) g = offer_sfs_grow(win, bd, rdb,
-                                               &rdb->parts[sel], old_hi);
-                                if (g == GROW_NONE) g = offer_shrink(win, bd, rdb,
-                                               &rdb->parts[sel], old_lo, old_hi);
+                                int g = offer_resize_after_edit(win, bd, rdb, &rdb->parts[sel],
+                                                    old_lo, old_hi);
                                 dirty        = TRUE;
                                 /* Clean FFS grow remounts live; else reboot. */
                                 /* a partition not written yet is not mounted: no reboot */

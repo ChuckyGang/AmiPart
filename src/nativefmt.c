@@ -668,7 +668,8 @@ static BOOL pfs_format(struct BlockDev *bd, const struct RDBInfo *rdb,
     now_datestamp(&days, &mins, &ticks);
     ra.cday = (UWORD)days; ra.cmin = (UWORD)mins; ra.ctick = (UWORD)ticks;
     ra.vday = ra.cday;     ra.vmin = ra.cmin;     ra.vtick = ra.ctick;
-    ra.fnsize = PFS_FNSIZE_AMIPART;
+    ra.fnsize = (pi->fnsize >= 30 && pi->fnsize <= PFS_FNSIZE_AMIPART)
+                ? pi->fnsize : PFS_FNSIZE_AMIPART;
 
     /* Wipe the boot sectors first (no PFS signature on a half-written disk). */
     memset(buf, 0, resblksize);
@@ -1198,7 +1199,7 @@ BOOL Format_Partition(struct BlockDev *bd, const struct RDBInfo *rdb,
             const char *nm = mnt[0] ? mnt : pi->drive_name;
             if (mounted_name) { strncpy(mounted_name, nm, 39); mounted_name[39] = '\0'; }
             QuickFormat_PFS3Tune(nm, pi->dos_type, pi->deldir_blocks,
-                                 tnote, sizeof(tnote));
+                                 pi->fnsize, tnote, sizeof(tnote));
         }
         if (notebuf) {
             ULONG n;

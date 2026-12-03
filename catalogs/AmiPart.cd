@@ -4921,3 +4921,90 @@ MSG_PV_PAST_END_MBR_HINT
 MSG_CLI_INFO_MBR_PAST_END
 PAST END OF DISK
 ;
+;==========================================================================
+; Partition dialog: Start / End cylinder, blocks; PFS3 max. name length
+;==========================================================================
+MSG_DLG_START_CYL
+Start cylinder
+;
+MSG_DLG_END_CYL
+End cylinder
+;
+MSG_DLG_BLOCKS
+Blocks
+;
+MSG_DLG_BLOCKS_FMT
+%lu - %lu  (%lu)
+;
+MSG_DLG_FNSIZE
+Max. name length
+;
+MSG_DLG_CYL_RANGE_FMT
+The partition must lie within cylinders %lu-%lu,\nand its start can't be after its end.
+;
+MSG_DLG_CYL_OVERLAP_FMT
+Cylinders %lu-%lu overlap partition %s (%lu-%lu).
+;
+MSG_DLG_START_MOVED_BODY
+Moving the start of %s makes the data on it\nunreadable - the filesystem stays where it was.\nUse Move in the main window to move a partition\ntogether with its data.\n\nChange the start anyway?
+;
+MSG_DLG_START_MOVED_GADGETS
+Change start|Cancel
+;
+MSG_DLG_FNSIZE_RANGE
+The max. name length must be between 30 and 107\n(names can be one character shorter than that).
+;
+MSG_DLG_FNSIZE_LOWER_FMT
+PFS3 can't lower the max. name length.\n%s: is at %ld - enter %ld or more.
+;
+MSG_DLG_FNSIZE_CONFIRM_FMT
+Raise the max. name length of %s: from %ld to %ld?\n\nThis changes the mounted volume right away\nand can't be lowered again later.
+;
+MSG_DLG_FNSIZE_CONFIRM_GADGETS
+Raise|Cancel
+;
+MSG_DLG_FNSIZE_FAIL_FMT
+Could not change the max. name length of %s: (error %ld).
+;
+MSG_QF_PFS3_FNSIZE_OK_FMT
+PFS3: long filenames enabled (max %ld)
+;
+MSG_QF_PFS3_FNSIZE_KEPT_FMT
+PFS3: max. filename size %ld (handler default)
+;
+MSG_CLI_FNSIZE_RANGE
+FNSIZE must be between 30 and 107.\n
+;
+MSG_SCR_FNSIZE_RANGE
+ADDPART: FNSIZE must be between 30 and 107.
+;
+MSG_SCR_FNSIZE_NEEDS_VOLNAME
+FNSIZE has no effect without VOLNAME (partition is not formatted)
+;
+MSG_PFSFN_VIA_FMT
+%s unit %lu, block %lu
+;
+MSG_DLG_FNSIZE_NOT_MOUNTED_FMT
+%s: is not mounted.\nThe max. name length can only be raised on a\nmounted volume - mount it and try again.
+;
+MSG_DLG_FNSIZE_OTHER_FMT
+%s: is mounted, but from somewhere else:\n%s\nThe max. name length was not changed.
+;
+MSG_DLG_FNSIZE_NO_ANSWER_FMT
+The filesystem of %s: did not answer the PFS3\nname length request (error %ld).\nThe max. name length was not changed.
+;
+MSG_CLI_INFO_PFSFN_FMT
+        PFS3 max. name length: %s on disk, %s\n
+;
+MSG_CLI_INFO_PFSFN_LIVE_FMT
+mounted as %s:, volume says %ld (can be raised)
+;
+MSG_CLI_INFO_PFSFN_NOT_MOUNTED
+not mounted
+;
+MSG_CLI_INFO_PFSFN_OTHER_FMT
+%s: is mounted from elsewhere (%s)
+;
+MSG_CLI_INFO_PFSFN_NO_ANSWER_FMT
+mounted as %s:, the handler did not answer (error %ld)
+;

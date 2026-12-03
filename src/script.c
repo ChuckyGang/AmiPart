@@ -886,6 +886,18 @@ static LONG do_addpart(ULONG ln, char **tok, UWORD ntok)
             sc_warn(ln, GS(MSG_SCR_DELDIR_NEEDS_VOLNAME));
     }
 
+    /* FNSIZE (optional) - PFS3 only: maximum filename size to format with,
+       30-107 (default 107; needs VOLNAME). */
+    v = kwarg(tok, ntok, "FNSIZE");
+    if (v && v[0]) {
+        ULONG n = strtoul(v, NULL, 10);
+        if (n < 30 || n > 107)
+            { sc_err(ln, GS(MSG_SCR_FNSIZE_RANGE)); return RETURN_ERROR; }
+        pi->fnsize = (UBYTE)n;
+        if (!pi->want_format)
+            sc_warn(ln, GS(MSG_SCR_FNSIZE_NEEDS_VOLNAME));
+    }
+
     s_st->rdb.num_parts++;
     s_st->dirty = TRUE;
 

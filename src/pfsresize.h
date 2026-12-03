@@ -53,4 +53,14 @@ BOOL PFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
                          char *err_buf,
                          FFS_ProgressFn progress_fn, void *progress_ud);
 
+/*
+ * The PFS3 volume's maximum filename size (30-107), read straight from the
+ * partition's rootblock extension: works whether or not it is mounted.
+ * 32 (the PFS3 default) when there is no extension yet; 0 when no PFS
+ * rootblock is found there (not formatted, or the partition was moved in
+ * memory and not written yet).
+ */
+LONG PFS_ReadFNSize(struct BlockDev *bd, const struct RDBInfo *rdb,
+                    const struct PartInfo *pi);
+
 #endif /* PFSRESIZE_H */
