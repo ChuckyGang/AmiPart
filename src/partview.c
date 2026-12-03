@@ -58,6 +58,9 @@
 #include "quickformat.h"
 #include "nativefmt.h"
 #include "mapview.h"
+#ifdef AMIPART_HOST
+#include <stdlib.h>      /* getenv: AMIPART_GUI_DEPTH, see screen_depth() */
+#endif
 
 
 /* ------------------------------------------------------------------ */
@@ -642,10 +645,73 @@ static BOOL gfx_has_obtainbestpen(void)
     return (BOOL)(((struct Library *)GfxBase)->lib_Version >= 39);
 }
 
+/* Few-colour screens (4 colours or fewer, e.g. a standard Workbench): the
+   eight partition colours and the dark map background collapse onto the
+   nearest of the 4 screen colours - several partitions came out black with
+   black labels.  Such screens get a plain scheme from the screen's own
+   DrawInfo pens instead (so it follows the user's palette): free space
+   BACKGROUNDPEN, partitions FILLPEN with SHADOWPEN borders, RDB area
+   SHINEPEN, MBR bars hatched FILLPEN.  Label text on any screen picks its
+   pen by contrast with the bar it sits on (text_pen_on()). */
+static BOOL s_std_pens;       /* the few-colour scheme above is active      */
+static BOOL s_pens_obtained;  /* part/bg/rdb/mbr pens are ObtainBestPen()s  */
+static LONG s_border_pen = 2; /* lines between partition bars               */
+static LONG s_text_cands[4] = { 1, 2, 1, 2 };  /* label pen candidates      */
+static LONG s_fill_pen = 3, s_filltext_pen = 2; /* DrawInfo FILL/FILLTEXT   */
+
+/* Bit depth of the screen - the few-colour scheme kicks in at <= 2. */
+static UWORD screen_depth(struct Screen *scr)
+{
+#ifdef AMIPART_HOST
+    /* The host layer draws on a 256-pen palette; AMIPART_GUI_DEPTH=2
+       tries the few-colour scheme there. */
+    const char *e = getenv("AMIPART_GUI_DEPTH");
+    (void)scr;
+    return (UWORD)(e && *e ? atoi(e) : 8);
+#else
+    return gfx_has_obtainbestpen()
+           ? (UWORD)GetBitMapAttr(scr->RastPort.BitMap, BMA_DEPTH)
+           : (UWORD)scr->BitMap.Depth;
+#endif
+}
+
 static void alloc_pens(struct Screen *scr)
 {
-    UWORD i;
-    if (gfx_has_obtainbestpen()) {
+    UWORD i, depth;
+    LONG  txt = 1, shine = 2, shadow = 1, fillp = 3, filltxt = 2, back = 0;
+    struct DrawInfo *dri = GetScreenDrawInfo(scr);
+
+    if (dri) {
+        if (dri->dri_NumPens > BACKGROUNDPEN) {
+            txt     = dri->dri_Pens[TEXTPEN];
+            shine   = dri->dri_Pens[SHINEPEN];
+            shadow  = dri->dri_Pens[SHADOWPEN];
+            fillp   = dri->dri_Pens[FILLPEN];
+            filltxt = dri->dri_Pens[FILLTEXTPEN];
+            back    = dri->dri_Pens[BACKGROUNDPEN];
+        }
+        FreeScreenDrawInfo(scr, dri);
+    }
+    s_text_cands[0] = txt;
+    s_text_cands[1] = shine;
+    s_text_cands[2] = shadow;
+    s_text_cands[3] = filltxt;
+    s_fill_pen      = fillp;
+    s_filltext_pen  = filltxt;
+
+    depth = screen_depth(scr);
+
+    s_pens_obtained = FALSE;
+    s_border_pen    = 2;
+    s_std_pens      = (BOOL)(depth <= 2);
+
+    if (s_std_pens) {
+        for (i = 0; i < NUM_PART_COLORS; i++) part_pens[i] = fillp;
+        bg_pen       = back;
+        rdb_pen      = shine;
+        mbr_pen      = fillp;
+        s_border_pen = shadow;
+    } else if (gfx_has_obtainbestpen()) {
         struct ColorMap *cm = scr->ViewPort.ColorMap;
         struct TagItem   nt[] = { { TAG_DONE, 0 } };
         for (i = 0; i < NUM_PART_COLORS; i++)
@@ -654,6 +720,7 @@ static void alloc_pens(struct Screen *scr)
         bg_pen  = ObtainBestPenA(cm, C32(0x2a), C32(0x2a), C32(0x3a), nt);
         rdb_pen = ObtainBestPenA(cm, C32(0x55), C32(0x55), C32(0x66), nt);
         mbr_pen = ObtainBestPenA(cm, C32(0xC8), C32(0x82), C32(0x00), nt);
+        s_pens_obtained = TRUE;
     } else {
         /* V37/V38 - use fixed Workbench palette pens. No allocation needed. */
         for (i = 0; i < NUM_PART_COLORS; i++)
@@ -667,17 +734,61 @@ static void alloc_pens(struct Screen *scr)
 static void free_pens(struct Screen *scr)
 {
     UWORD i;
-    if (gfx_has_obtainbestpen()) {
+    if (s_pens_obtained) {
         struct ColorMap *cm = scr->ViewPort.ColorMap;
         for (i = 0; i < NUM_PART_COLORS; i++)
-            if (part_pens[i] >= 0) { ReleasePen(cm,(ULONG)part_pens[i]); part_pens[i]=-1; }
-        if (bg_pen  >= 0) { ReleasePen(cm,(ULONG)bg_pen);  bg_pen  = -1; }
-        if (rdb_pen >= 0) { ReleasePen(cm,(ULONG)rdb_pen); rdb_pen = -1; }
-        if (mbr_pen >= 0) { ReleasePen(cm,(ULONG)mbr_pen); mbr_pen = -1; }
-    } else {
-        for (i = 0; i < NUM_PART_COLORS; i++) part_pens[i] = -1;
-        bg_pen = rdb_pen = mbr_pen = -1;
+            if (part_pens[i] >= 0) ReleasePen(cm, (ULONG)part_pens[i]);
+        if (bg_pen  >= 0) ReleasePen(cm, (ULONG)bg_pen);
+        if (rdb_pen >= 0) ReleasePen(cm, (ULONG)rdb_pen);
+        if (mbr_pen >= 0) ReleasePen(cm, (ULONG)mbr_pen);
     }
+    for (i = 0; i < NUM_PART_COLORS; i++) part_pens[i] = -1;
+    bg_pen = rdb_pen = mbr_pen = -1;
+    s_pens_obtained = FALSE;
+}
+
+/* Perceived brightness 0..255 of a pen's colour on this screen. */
+static UWORD pen_lum(struct ColorMap *cm, LONG pen)
+{
+    ULONG r, g, b;
+    if (!cm || pen < 0) return 0;
+    if (gfx_has_obtainbestpen()) {
+        ULONG rgb[3];
+        GetRGB32(cm, (ULONG)pen, 1, rgb);
+        r = rgb[0] >> 24; g = rgb[1] >> 24; b = rgb[2] >> 24;
+    } else {
+        LONG c = GetRGB4(cm, pen);
+        if (c < 0) return 0;
+        r = ((ULONG)c >> 8 & 15) * 17;
+        g = ((ULONG)c >> 4 & 15) * 17;
+        b = ((ULONG)c      & 15) * 17;
+    }
+    return (UWORD)((r * 299 + g * 587 + b * 114) / 1000);
+}
+
+/* Label pen with the most contrast against fill (and against fill2 too,
+   for hatched bars; pass -1 when there is only one colour underneath). */
+static LONG text_pen_on(struct Window *win, LONG fill, LONG fill2)
+{
+    struct ColorMap *cm = win->WScreen->ViewPort.ColorMap;
+    WORD  l1 = (WORD)pen_lum(cm, fill);
+    WORD  l2 = (fill2 >= 0) ? (WORD)pen_lum(cm, fill2) : l1;
+    LONG  best = s_text_cands[0];
+    WORD  best_c = -1;
+    UWORD k;
+    /* Few-colour scheme: text on FILLPEN is what FILLTEXTPEN is for (on the
+       default 4-colour palette black and white contrast about equally with
+       the blue, and white is the Workbench convention). */
+    if (s_std_pens && fill == s_fill_pen && fill2 < 0) return s_filltext_pen;
+    if (!cm) return best;
+    for (k = 0; k < 4; k++) {
+        WORD lt = (WORD)pen_lum(cm, s_text_cands[k]);
+        WORD c1 = lt > l1 ? lt - l1 : l1 - lt;
+        WORD c2 = lt > l2 ? lt - l2 : l2 - lt;
+        WORD c  = c1 < c2 ? c1 : c2;
+        if (c > best_c) { best_c = c; best = s_text_cands[k]; }
+    }
+    return best;
 }
 
 /* ------------------------------------------------------------------ */
@@ -987,7 +1098,7 @@ static void draw_map(struct Window *win, struct RDBInfo *rdb, WORD sel,
         const char *msg = GS(MSG_PV_MAP_NO_RDB);
         UWORD mlen = strlen(msg);
         WORD  tw   = rp->TxWidth ? (WORD)(mlen*(UWORD)rp->TxWidth):(WORD)(mlen*8);
-        SetAPen(rp, 1);
+        SetAPen(rp, text_pen_on(win, fill, -1));
         SetDrMd(rp, JAM1);
         Move(rp, bx + ((WORD)bw-(WORD)tw)/2, by+((WORD)bh-fh)/2+fb);
         Text(rp, msg, mlen);
@@ -1010,7 +1121,7 @@ static void draw_map(struct Window *win, struct RDBInfo *rdb, WORD sel,
                 SetDrMd(rp, JAM2);
                 RectFill(rp, mx, my, rx2-1, my+(WORD)mh-1);
                 if (rx2 - mx > 24) {
-                    SetAPen(rp, 1);
+                    SetAPen(rp, text_pen_on(win, rfill, -1));
                     SetDrMd(rp, JAM1);
                     Move(rp, mx + (rx2-mx)/2 - 6, by+((WORD)bh-fh)/2+fb);
                     Text(rp, "RDB", 3);
@@ -1046,7 +1157,7 @@ static void draw_map(struct Window *win, struct RDBInfo *rdb, WORD sel,
             RectFill(rp, px1, my, px2-1, my+(WORD)mh-1);
 
             /* Border */
-            SetAPen(rp, 2);
+            SetAPen(rp, s_border_pen);
             SetDrMd(rp, JAM1);
             Move(rp, px1, my);             Draw(rp, px2-1, my);
             Move(rp, px1, my+(WORD)mh-1);  Draw(rp, px2-1, my+(WORD)mh-1);
@@ -1079,7 +1190,7 @@ static void draw_map(struct Window *win, struct RDBInfo *rdb, WORD sel,
                 /* Centre the two-line block vertically inside the map bar */
                 block_top = my + ((WORD)mh - (fh * 2 + 1)) / 2;
 
-                SetAPen(rp, 1);
+                SetAPen(rp, text_pen_on(win, pen, -1));
                 SetDrMd(rp, JAM1);
 
                 if (nlen > 0) {
@@ -1143,7 +1254,7 @@ static void draw_map(struct Window *win, struct RDBInfo *rdb, WORD sel,
                 }
 
                 /* Border */
-                SetAPen(rp, 2);
+                SetAPen(rp, s_border_pen);
                 SetDrMd(rp, JAM1);
                 Move(rp, px1, my);             Draw(rp, px2-1, my);
                 Move(rp, px1, my+(WORD)mh-1);  Draw(rp, px2-1, my+(WORD)mh-1);
@@ -1159,7 +1270,8 @@ static void draw_map(struct Window *win, struct RDBInfo *rdb, WORD sel,
                         UWORD nlen = strlen(tn);
                         if ((WORD)nlen > max_c) nlen = (UWORD)max_c;
                         block_top = my + ((WORD)mh - fh) / 2;
-                        SetAPen(rp, 1);
+                        SetAPen(rp, text_pen_on(win, mfill,
+                                                (bg_pen >= 0) ? bg_pen : 0));
                         SetDrMd(rp, JAM1);
                         if (nlen > 0) {
                             WORD tw = (WORD)(nlen * (UWORD)txw);
@@ -1295,6 +1407,7 @@ static void draw_new_part_overlay(struct Window *win,
     {
         UWORD slen = strlen(sz);
         WORD  tw   = (WORD)(slen * (UWORD)txw);
+        SetAPen(rp, text_pen_on(win, pen, -1));
         if (pw > tw + 4) {
             Move(rp, px1 + (pw - tw) / 2, my + ((WORD)mh - fh) / 2 + fb);
             Text(rp, sz, slen);

@@ -73,6 +73,9 @@ scripting interface.
    the selected partition.  The scroller under the map pans; picking a
    partition in the list pans it into view.  Drags work at any zoom level
    and get finer as you zoom in.
+ * Screens with 4 colours or fewer show the map in the Workbench's own
+   pens (all partitions in the fill colour), and map labels always pick a
+   readable pen.
  * Quick-format a newly added partition immediately (Volume name + "Do not
    format" option in the Add dialog; VOLNAME= on the CLI / in scripts).
    CLI and scripts default to AmiPart's INTERNAL formatter (nativefmt.c): it
