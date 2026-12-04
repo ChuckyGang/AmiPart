@@ -28,6 +28,7 @@
 #include "pfsresize.h"
 #include "version.h"
 #include "partview_internal.h"
+#include "quickformat.h"
 
 extern struct ExecBase      *SysBase;
 extern struct DosLibrary    *DOSBase;
@@ -282,12 +283,135 @@ ULONG parse_dostype(const char *s)
 #define PDLG_NOFORMAT    15
 #define PDLG_DELDIR      16
 #define PDLG_OSFORMAT    17
+#define PDLG_STARTCYL    18
+#define PDLG_ENDCYL      19
+#define PDLG_FNSIZE      20
 
-/* Rows: Name, LoCyl, SizeMB, FS, BlockSize, BootPri, Bootable+Automount, DirSCSI+SyncSCSI */
-#define PDLG_ROWS 8
+/* Rows: Name, Start cyl, End cyl, Blocks, SizeMB, FS, BlockSize, Max. name
+   length, BootPri, Bootable+Automount, DirSCSI+SyncSCSI */
+#define PDLG_ROWS 11
 /* New partitions add three more rows: Volume name, Do not format + deldir,
    OS format. */
 #define PDLG_NEW_EXTRA_ROWS 3
+
+/* ------------------------------------------------------------------ */
+/* Partition dialog: Start / End / Blocks / Size rows                  */
+/* ------------------------------------------------------------------ */
+
+/* The four rows show one cylinder range lo..hi and are kept in step: an
+   edit of Start, End or Size (on Return/Tab, or at OK) updates the rest. */
+struct PDRange {
+    struct Gadget *start, *end, *size, *blocks;
+    ULONG bpc;                    /* 512-byte blocks per cylinder */
+    char  start_s[16], end_s[16], size_s[16], blocks_s[48];
+};
+
+/* Strict unsigned decimal (surrounding spaces allowed). */
+static BOOL pd_num(const char *s, ULONG *out)
+{
+    ULONG v = 0;
+    BOOL  any = FALSE;
+    while (*s == ' ') s++;
+    while (*s >= '0' && *s <= '9') { v = v * 10 + (ULONG)(*s++ - '0'); any = TRUE; }
+    while (*s == ' ') s++;
+    if (!any || *s) return FALSE;
+    *out = v;
+    return TRUE;
+}
+
+static void pd_range_text(struct PDRange *r, ULONG lo, ULONG hi)
+{
+    ULONG cyls  = (hi >= lo) ? hi - lo + 1 : 0;
+    UQUAD first = (UQUAD)lo * r->bpc;
+    UQUAD count = (UQUAD)cyls * r->bpc;
+    UQUAD bytes = count * 512;
+    ULONG mb    = (ULONG)(bytes / (1024ULL * 1024ULL));
+    if (mb == 0 && bytes > 0) mb = 1;
+    DP_SNPRINTF(r->start_s, "%lu", (unsigned long)lo);
+    DP_SNPRINTF(r->end_s,   "%lu", (unsigned long)hi);
+    DP_SNPRINTF(r->size_s,  "%lu", (unsigned long)mb);
+    DP_SNPRINTF(r->blocks_s, GS(MSG_DLG_BLOCKS_FMT), (unsigned long)first,
+                (unsigned long)(count ? first + count - 1 : first),
+                (unsigned long)count);
+}
+
+static void pd_range_show(struct PDRange *r, struct Window *win,
+                          ULONG lo, ULONG hi)
+{
+    struct TagItem st[] = { { GTST_String, 0 }, { TAG_DONE, 0 } };
+    struct TagItem tt[] = { { GTTX_Text,   0 }, { TAG_DONE, 0 } };
+    pd_range_text(r, lo, hi);
+    st[0].ti_Data = (IPTR)r->start_s; GT_SetGadgetAttrsA(r->start, win, NULL, st);
+    st[0].ti_Data = (IPTR)r->end_s;   GT_SetGadgetAttrsA(r->end,   win, NULL, st);
+    st[0].ti_Data = (IPTR)r->size_s;  GT_SetGadgetAttrsA(r->size,  win, NULL, st);
+    tt[0].ti_Data = (IPTR)r->blocks_s; GT_SetGadgetAttrsA(r->blocks, win, NULL, tt);
+}
+
+/* Highest cylinder the partition starting at lo may grow to: the next
+   partition's start - 1, or the RDB's last usable cylinder. */
+static ULONG pd_max_hi(const struct RDBInfo *rdb, const struct PartInfo *pi,
+                       ULONG lo)
+{
+    ULONG max_hi = rdb->hi_cyl;
+    UWORD k;
+    for (k = 0; k < rdb->num_parts; k++) {
+        if (&rdb->parts[k] == pi) continue;
+        if (rdb->parts[k].low_cyl > lo && rdb->parts[k].low_cyl - 1 < max_hi)
+            max_hi = rdb->parts[k].low_cyl - 1;
+    }
+    return max_hi;
+}
+
+/* Take one edited field (gid = Start, End or Size) into lo/hi.  A start
+   change keeps the end (or the length, if the end would come first); a
+   size change moves the end, clamped to the free space (as before). */
+static void pd_range_read(struct PDRange *r, UWORD gid,
+                          const struct RDBInfo *rdb, const struct PartInfo *pi,
+                          ULONG *lo, ULONG *hi)
+{
+    struct Gadget *g = (gid == PDLG_STARTCYL) ? r->start
+                     : (gid == PDLG_ENDCYL)   ? r->end : r->size;
+    const char *buf = (const char *)((struct StringInfo *)g->SpecialInfo)->Buffer;
+    ULONG v;
+
+    if (gid == PDLG_STARTCYL) {
+        if (pd_num(buf, &v)) {
+            ULONG len = (*hi >= *lo) ? *hi - *lo : 0;
+            *lo = v;
+            if (*hi < *lo) *hi = *lo + len;
+        }
+    } else if (gid == PDLG_ENDCYL) {
+        if (pd_num(buf, &v)) *hi = v;
+    } else if (r->bpc > 0) {
+        ULONG cur_mb  = (ULONG)(((UQUAD)(*hi >= *lo ? *hi - *lo + 1 : 1) * r->bpc)
+                                / 2048ULL);
+        ULONG size_mb = parse_size_mb(buf, cur_mb);
+        UQUAD need    = (UQUAD)size_mb * 2048ULL;          /* in blocks */
+        ULONG cyls    = (ULONG)((need + r->bpc - 1) / r->bpc);
+        ULONG max_hi  = pd_max_hi(rdb, pi, *lo);
+        if (cyls == 0) cyls = 1;
+        *hi = *lo + cyls - 1;
+        if (*hi > max_hi && max_hi >= *lo) *hi = max_hi;
+    }
+}
+
+/* At OK: take any field edited without Return/Tab, in Start, End, Size order. */
+static void pd_range_sync(struct PDRange *r, const struct RDBInfo *rdb,
+                          const struct PartInfo *pi, ULONG *lo, ULONG *hi)
+{
+    static const UWORD gids[3] = { PDLG_STARTCYL, PDLG_ENDCYL, PDLG_SIZEMB };
+    UWORD k;
+    for (k = 0; k < 3; k++) {
+        struct Gadget *g = (k == 0) ? r->start : (k == 1) ? r->end : r->size;
+        const char *shown = (k == 0) ? r->start_s : (k == 1) ? r->end_s : r->size_s;
+        if (strcmp((const char *)((struct StringInfo *)g->SpecialInfo)->Buffer,
+                   shown) != 0) {
+            pd_range_read(r, gids[k], rdb, pi, lo, hi);
+            pd_range_text(r, *lo, *hi);
+        }
+    }
+}
+
 
 void partition_advanced_dialog(struct PartInfo *pi)
 {
@@ -502,14 +626,14 @@ cleanup:
 /* ------------------------------------------------------------------ */
 
 BOOL partition_dialog(struct PartInfo *pi, const char *title,
-                             const struct RDBInfo *rdb, BOOL is_new)
+                             const struct RDBInfo *rdb, BOOL is_new,
+                             struct BlockDev *bd)
 {
     struct Screen  *scr          = NULL;
     APTR            vi           = NULL;
     struct Gadget  *glist        = NULL;
     struct Gadget  *gctx         = NULL;
     struct Gadget  *name_gad     = NULL;
-    struct Gadget  *sizemb_gad   = NULL;
     struct Gadget  *bootpri_gad  = NULL;
     struct Gadget  *boot_gad      = NULL;
     struct Gadget  *automount_gad = NULL;
@@ -519,7 +643,16 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
     struct Gadget  *noformat_gad  = NULL;
     struct Gadget  *deldir_gad    = NULL;
     struct Gadget  *osformat_gad  = NULL;
+    struct Gadget  *fnsize_gad    = NULL;
     struct Window  *win          = NULL;
+    struct PDRange  rng;                    /* Start / End / Blocks / Size */
+    ULONG           cur_lo       = pi->low_cyl;
+    ULONG           cur_hi       = pi->high_cyl;
+    ULONG           orig_dos_type = pi->dos_type;
+    char            orig_name[32];
+    LONG            fn_cur       = 0;       /* Edit: PFS3 volume's current value */
+    struct PFS3FNState fn_st;               /* Edit: where it came from */
+    char            fn_str[12];
     BOOL            result       = FALSE;
     /* Advanced... edits *pi directly; Cancel here must take that back too. */
     struct PartInfo saved_pi     = *pi;
@@ -585,6 +718,21 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                 Permit();
             }
         }
+        /* The partition's own filesystem, even when none of the above knows
+           it (e.g. PFS3 loaded from L: and not in the RDB): otherwise the
+           cycle falls back to FFS and OK would silently change the type -
+           with a "destroys all data" warning for a change never made. */
+        if (pi->dos_type != 0 && dlg_num_fs < MAX_DLG_FS - 1) {
+            BOOL known = FALSE;
+            for (k = 0; k < dlg_num_fs; k++)
+                if (dlg_fs_dostypes[k] == pi->dos_type) { known = TRUE; break; }
+            if (!known) {
+                FriendlyDosType(pi->dos_type, dlg_fs_names[dlg_num_fs]);
+                dlg_fs_labels[dlg_num_fs]   = dlg_fs_names[dlg_num_fs];
+                dlg_fs_dostypes[dlg_num_fs] = pi->dos_type;
+                dlg_num_fs++;
+            }
+        }
         dlg_fs_labels[dlg_num_fs] = NULL;
         /* Find index matching current dos_type */
         for (k = 0; k < dlg_num_fs; k++)
@@ -600,23 +748,37 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
         cur_bsz = blocksize_index(dev_bsz_ui * spb_ui);
     }
 
-    char locyl_str[16], sizemb_str[16], bootpri_str[16];
+    char bootpri_str[16];
     {
+        /* Cylinder size in 512-byte blocks (the partition's own geometry,
+           falling back to the RDB's). */
         ULONG eff_heads = pi->heads   > 0 ? pi->heads   : rdb->heads;
         ULONG eff_secs  = pi->sectors > 0 ? pi->sectors : rdb->sectors;
-        /* size-in-MB math is in device sectors; eff_bsz here = device sector */
-        ULONG eff_bsz   = pi->block_size > 0 ? pi->block_size : 512;
-        ULONG bytes_per_cyl = eff_heads * eff_secs * eff_bsz;
-        ULONG cyl_count     = (pi->high_cyl >= pi->low_cyl)
-                              ? (pi->high_cyl - pi->low_cyl + 1) : 1;
-        UQUAD total_bytes   = (bytes_per_cyl > 0)
-                              ? (UQUAD)cyl_count * bytes_per_cyl : 0;
-        ULONG size_mb       = (ULONG)(total_bytes / (1024ULL * 1024ULL));
-        if (size_mb == 0 && total_bytes > 0) size_mb = 1;
-        DP_SNPRINTF(sizemb_str, "%lu", (unsigned long)size_mb);
+        ULONG spb       = (pi->block_size >= 1024) ? pi->block_size / 512 : 1;
+        memset(&rng, 0, sizeof(rng));
+        rng.bpc = eff_heads * eff_secs * spb;
+        pd_range_text(&rng, cur_lo, cur_hi);
     }
-    DP_SNPRINTF(locyl_str,   GS(MSG_DLG_LOCYL_FMT), (unsigned long)pi->low_cyl);
     DP_SNPRINTF(bootpri_str, "%ld", (long)pi->boot_pri);
+    /* PFS3 maximum filename size: what a new partition gets formatted with,
+       or - editing - the mounted volume's current value, which can be
+       raised (PFS3 can't lower it).  Blank and ghosted when not available. */
+    strncpy(orig_name, pi->drive_name, sizeof(orig_name) - 1);
+    orig_name[sizeof(orig_name) - 1] = '\0';
+    fn_str[0] = '\0';
+    memset(&fn_st, 0, sizeof(fn_st));
+    if (is_new) {
+        DP_SNPRINTF(fn_str, "%lu", (unsigned long)(pi->fnsize ? pi->fnsize : 107));
+    } else if (bd && PFS_IsSupportedType(pi->dos_type)) {
+        /* The mounted volume's answer when it is ours, else what the
+           partition's rootblock says (shown, but raising then explains
+           why it can't be done). */
+        PFS3_QueryFNSize(bd, rdb, pi, &fn_st);
+        fn_cur = fn_st.live > 0 ? fn_st.live : fn_st.disk;
+        if (fn_cur > 0) DP_SNPRINTF(fn_str, "%ld", (long)fn_cur);
+    }
+#define FN_ENABLED(k) (is_new ? PFS_IsSupportedType(dlg_fs_dostypes[(k)]) \
+                              : (fn_cur > 0 && dlg_fs_dostypes[(k)] == orig_dos_type))
     /* Default volume label for a new partition.  Empty means "do not format";
        prefilling makes quick-format the default (the "Do not format" checkbox
        and clearing this field are the opt-outs).  Prefix the device name
@@ -653,10 +815,11 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                       + bor_b;
 
         {   /* measure labels in the screen font (issue #14/4) */
-            static const LONG lids[] = { MSG_DLG_NAME, MSG_DLG_CYLINDER,
-                MSG_DLG_SIZE_MB, MSG_DLG_FILESYSTEM, MSG_DLG_BLOCK_SIZE,
+            static const LONG lids[] = { MSG_DLG_NAME, MSG_DLG_START_CYL,
+                MSG_DLG_END_CYL, MSG_DLG_BLOCKS, MSG_DLG_SIZE_MB,
+                MSG_DLG_FILESYSTEM, MSG_DLG_BLOCK_SIZE, MSG_DLG_FNSIZE,
                 MSG_DLG_BOOT_PRIORITY, MSG_DLG_VOLUME_NAME, MSG_DLG_DELDIR };
-            UWORD t = GUI_MaxLabelW(scr, lids, 8);
+            UWORD t = GUI_MaxLabelW(scr, lids, 11);
             if (t > lbl_w) lbl_w = t;
             t = (UWORD)(bor_l + lbl_w + GUI_CharW(scr) * 20 + pad + bor_r);
             if (t > win_w) win_w = t;
@@ -697,16 +860,19 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
               if (!name_gad) { goto cleanup; } prev=name_gad; }
             row++;
 
-            /* Lo Cylinder - reference display only, not editable */
+            /* Start / End cylinder, the blocks they cover, and the size -
+               kept in step by pd_range_read()/pd_range_show(). */
+            STR_GAD(PDLG_STARTCYL, GS(MSG_DLG_START_CYL), rng.start_s, 10, &rng.start)
+            STR_GAD(PDLG_ENDCYL,   GS(MSG_DLG_END_CYL),   rng.end_s,   10, &rng.end)
             ng.ng_LeftEdge=gad_x; ng.ng_TopEdge=ROW_Y(row);
             ng.ng_Width=gad_w; ng.ng_Height=row_h;
-            ng.ng_GadgetText=GS(MSG_DLG_CYLINDER); ng.ng_GadgetID=0; ng.ng_Flags=PLACETEXT_LEFT;
-            { struct TagItem tt[]={{GTTX_Text,(IPTR)locyl_str},{TAG_DONE,0}};
-              prev=CreateGadgetA(TEXT_KIND,prev,&ng,tt);
-              if (!prev) goto cleanup; }
+            ng.ng_GadgetText=GS(MSG_DLG_BLOCKS); ng.ng_GadgetID=0; ng.ng_Flags=PLACETEXT_LEFT;
+            { struct TagItem tt[]={{GTTX_Text,(IPTR)rng.blocks_s},{TAG_DONE,0}};
+              rng.blocks=CreateGadgetA(TEXT_KIND,prev,&ng,tt);
+              if (!rng.blocks) { goto cleanup; } prev=rng.blocks; }
             row++;
 
-            STR_GAD(PDLG_SIZEMB,  GS(MSG_DLG_SIZE_MB),    sizemb_str,  10, &sizemb_gad)
+            STR_GAD(PDLG_SIZEMB,  GS(MSG_DLG_SIZE_MB),    rng.size_s,  10, &rng.size)
 
             /* Filesystem (cycle) */
             ng.ng_LeftEdge=gad_x; ng.ng_TopEdge=ROW_Y(row);
@@ -728,6 +894,18 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                                    {GTCY_Active,(ULONG)cur_bsz},{TAG_DONE,0}};
               prev=CreateGadgetA(CYCLE_KIND,prev,&ng,bs);
               if (!prev) goto cleanup; }
+            row++;
+
+            /* Max. name length (PFS3 only; see fn_str above) */
+            ng.ng_LeftEdge=gad_x+8; ng.ng_TopEdge=ROW_Y(row);
+            ng.ng_Width=52;       ng.ng_Height=row_h;
+            ng.ng_GadgetText=GS(MSG_DLG_FNSIZE); ng.ng_GadgetID=PDLG_FNSIZE;
+            ng.ng_Flags=PLACETEXT_LEFT;
+            { struct TagItem fst[]={ {GTST_String,(IPTR)fn_str}, {GTST_MaxChars,3},
+                                     {GA_Disabled,0}, {TAG_DONE,0} };
+              fst[2].ti_Data = (ULONG)!FN_ENABLED(cur_fs);
+              fnsize_gad=CreateGadgetA(STRING_KIND,prev,&ng,fst);
+              if (!fnsize_gad) { goto cleanup; } prev=fnsize_gad; }
             row++;
 
             /* Boot priority: narrow fixed-width field, 4 chars max ("-999") */
@@ -909,6 +1087,18 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                                 !PFS_IsSupportedType(dlg_fs_dostypes[cur_fs]);
                             GT_SetGadgetAttrsA(deldir_gad, win, NULL, st);
                         }
+                        {
+                            struct TagItem st[] = { { GA_Disabled, 0 },
+                                                    { TAG_DONE, 0 } };
+                            st[0].ti_Data = (ULONG)!FN_ENABLED(cur_fs);
+                            GT_SetGadgetAttrsA(fnsize_gad, win, NULL, st);
+                        }
+                        break;
+                    case PDLG_STARTCYL:
+                    case PDLG_ENDCYL:
+                    case PDLG_SIZEMB:
+                        pd_range_read(&rng, gad->GadgetID, rdb, pi, &cur_lo, &cur_hi);
+                        pd_range_show(&rng, win, cur_lo, cur_hi);
                         break;
                     case PDLG_BLOCKSIZE: cur_bsz = (UWORD)code; break;
                     case PDLG_ADVANCED:
@@ -966,6 +1156,84 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                                 break;   /* stay in the dialog */
                             }
                         }
+                        /* Start / End: take unsubmitted edits, then the range
+                           must lie in the usable cylinders, clear of the
+                           other partitions. */
+                        pd_range_sync(&rng, rdb, pi, &cur_lo, &cur_hi);
+                        pd_range_show(&rng, win, cur_lo, cur_hi);
+                        {
+                            struct EasyStruct es;
+                            const struct PartInfo *hit = NULL;
+                            UWORD q;
+                            es.es_StructSize   = sizeof(es);
+                            es.es_Flags        = 0;
+                            es.es_Title        = (UBYTE *)AMIPART_VERTITLE;
+                            es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+                            if (cur_lo > cur_hi || cur_lo < rdb->lo_cyl ||
+                                cur_hi > rdb->hi_cyl) {
+                                es.es_TextFormat = (UBYTE *)GS(MSG_DLG_CYL_RANGE_FMT);
+                                EasyRequest(win, &es, NULL, (ULONG)rdb->lo_cyl,
+                                            (ULONG)rdb->hi_cyl);
+                                break;   /* stay in the dialog */
+                            }
+                            for (q = 0; q < rdb->num_parts && !hit; q++) {
+                                const struct PartInfo *o = &rdb->parts[q];
+                                if (o == pi) continue;
+                                if (cur_lo <= o->high_cyl && o->low_cyl <= cur_hi)
+                                    hit = o;
+                            }
+                            if (hit) {
+                                es.es_TextFormat = (UBYTE *)GS(MSG_DLG_CYL_OVERLAP_FMT);
+                                EasyRequest(win, &es, NULL, (ULONG)cur_lo,
+                                            (ULONG)cur_hi, (IPTR)hit->drive_name,
+                                            (ULONG)hit->low_cyl,
+                                            (ULONG)hit->high_cyl);
+                                break;
+                            }
+                        }
+                        /* A moved start leaves the filesystem behind: its
+                           data becomes unreadable.  Move keeps the data. */
+                        if (!is_new && cur_lo != pi->low_cyl) {
+                            static char mv_title[80]; /* Intuition keeps ptr */
+                            struct EasyStruct es;
+                            DP_SNPRINTF(mv_title, "%s%s", AMIPART_VERTITLE,
+                                    GS(MSG_DLG_WARN_SUFFIX));
+                            es.es_StructSize   = sizeof(es);
+                            es.es_Flags        = 0;
+                            es.es_Title        = (UBYTE *)mv_title;
+                            es.es_TextFormat   = (UBYTE *)GS(MSG_DLG_START_MOVED_BODY);
+                            es.es_GadgetFormat = (UBYTE *)GS(MSG_DLG_START_MOVED_GADGETS);
+                            if (!EasyRequest(win, &es, NULL, (IPTR)orig_name))
+                                break; /* cancelled - stay in dialog */
+                        }
+                        /* Max. name length: 30-107; on an existing volume it
+                           can only be raised. */
+                        {
+                            const char *fb = (const char *)
+                                ((struct StringInfo *)fnsize_gad->SpecialInfo)->Buffer;
+                            ULONG fv = 0;
+                            BOOL  on = (BOOL)FN_ENABLED(cur_fs);
+                            BOOL  bad = on && (!pd_num(fb, &fv) || fv < 30 || fv > 107);
+                            if (!bad && on && !is_new && (LONG)fv < fn_cur)
+                                bad = TRUE;
+                            if (bad) {
+                                struct EasyStruct es;
+                                es.es_StructSize   = sizeof(es);
+                                es.es_Flags        = 0;
+                                es.es_Title        = (UBYTE *)AMIPART_VERTITLE;
+                                es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+                                if (!is_new && fn_cur > 0 && pd_num(fb, &fv) &&
+                                    fv >= 30 && fv <= 107) {
+                                    es.es_TextFormat = (UBYTE *)GS(MSG_DLG_FNSIZE_LOWER_FMT);
+                                    EasyRequest(win, &es, NULL, (IPTR)orig_name,
+                                                (LONG)fn_cur, (LONG)fn_cur);
+                                } else {
+                                    es.es_TextFormat = (UBYTE *)GS(MSG_DLG_FNSIZE_RANGE);
+                                    EasyRequest(win, &es, NULL);
+                                }
+                                break;
+                            }
+                        }
                         if (destructive) {
                             static char warn_title[80]; /* Intuition keeps ptr */
                             struct EasyStruct es;
@@ -980,6 +1248,56 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                                              (IPTR)pi->drive_name, TAG_DONE))
                                 break; /* user cancelled - stay in dialog */
                         }
+                        /* Editing a mounted PFS3 volume: a raised max. name
+                           length is applied to the live volume right away. */
+                        if (!is_new && FN_ENABLED(cur_fs)) {
+                            const char *fb = (const char *)
+                                ((struct StringInfo *)fnsize_gad->SpecialInfo)->Buffer;
+                            ULONG fv = 0;
+                            if (pd_num(fb, &fv) && (LONG)fv > fn_cur &&
+                                fn_st.state != PFS3FN_LIVE) {
+                                /* Value known from the disk only: say why
+                                   it can't be raised from here. */
+                                struct EasyStruct es;
+                                es.es_StructSize   = sizeof(es);
+                                es.es_Flags        = 0;
+                                es.es_Title        = (UBYTE *)AMIPART_VERTITLE;
+                                es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+                                if (fn_st.state == PFS3FN_OTHER) {
+                                    es.es_TextFormat = (UBYTE *)GS(MSG_DLG_FNSIZE_OTHER_FMT);
+                                    EasyRequest(win, &es, NULL, (IPTR)orig_name,
+                                                (IPTR)fn_st.via);
+                                } else if (fn_st.state == PFS3FN_NO_ANSWER) {
+                                    es.es_TextFormat = (UBYTE *)GS(MSG_DLG_FNSIZE_NO_ANSWER_FMT);
+                                    EasyRequest(win, &es, NULL, (IPTR)orig_name,
+                                                (LONG)fn_st.err);
+                                } else {
+                                    es.es_TextFormat = (UBYTE *)GS(MSG_DLG_FNSIZE_NOT_MOUNTED_FMT);
+                                    EasyRequest(win, &es, NULL, (IPTR)orig_name);
+                                }
+                                break;   /* stay in the dialog */
+                            }
+                            if (pd_num(fb, &fv) && (LONG)fv > fn_cur) {
+                                struct EasyStruct es;
+                                LONG ferr = 0;
+                                es.es_StructSize   = sizeof(es);
+                                es.es_Flags        = 0;
+                                es.es_Title        = (UBYTE *)AMIPART_VERTITLE;
+                                es.es_TextFormat   = (UBYTE *)GS(MSG_DLG_FNSIZE_CONFIRM_FMT);
+                                es.es_GadgetFormat = (UBYTE *)GS(MSG_DLG_FNSIZE_CONFIRM_GADGETS);
+                                if (!EasyRequest(win, &es, NULL, (IPTR)orig_name,
+                                                 (LONG)fn_cur, (LONG)fv))
+                                    break;   /* stay in the dialog */
+                                if (!PFS3_SetFNSize(bd, rdb, pi, (LONG)fv, &ferr)) {
+                                    es.es_TextFormat   = (UBYTE *)GS(MSG_DLG_FNSIZE_FAIL_FMT);
+                                    es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+                                    EasyRequest(win, &es, NULL, (IPTR)orig_name,
+                                                (LONG)ferr);
+                                    break;
+                                }
+                                fn_cur = (LONG)fv;
+                            }
+                        }
                         {
                         struct StringInfo *si;
                         si = (struct StringInfo *)name_gad->SpecialInfo;
@@ -987,47 +1305,10 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                                 sizeof(pi->drive_name)-1);
                         pi->block_size        = new_dev_bsz;
                         pi->sectors_per_block = new_spb;
-                        /* Convert Size (MB) to high_cyl */
-                        {
-                            ULONG eff_heads = pi->heads   > 0 ? pi->heads   : rdb->heads;
-                            ULONG eff_secs  = pi->sectors > 0 ? pi->sectors : rdb->sectors;
-                            /* size math uses device sector (heads*secs are device units) */
-                            ULONG eff_bsz   = pi->block_size > 0 ? pi->block_size : 512;
-                            ULONG bytes_per_cyl = eff_heads * eff_secs * eff_bsz;
-                            ULONG max_hi = rdb->hi_cyl;
-                            UWORD k;
-                            /* clamp to nearest occupied partition above lo_cyl */
-                            for (k = 0; k < rdb->num_parts; k++) {
-                                if (&rdb->parts[k] == pi) continue;
-                                if (rdb->parts[k].low_cyl > pi->low_cyl &&
-                                    rdb->parts[k].low_cyl - 1 < max_hi)
-                                    max_hi = rdb->parts[k].low_cyl - 1;
-                            }
-                            si = (struct StringInfo *)sizemb_gad->SpecialInfo;
-                            /* Only recompute geometry when the Size field was
-                               actually edited.  The MB shown is floored from the
-                               true cylinder count (see dialog setup), so blindly
-                               round-tripping an unchanged value MB->cyls (ceil)
-                               shrinks high_cyl by up to a cylinder on a name- or
-                               filesystem-only edit.  Comparing against the value
-                               first placed in the gadget leaves the partition
-                               geometry untouched unless the user changed it. */
-                            if (bytes_per_cyl > 0 &&
-                                strcmp((char *)si->Buffer, sizemb_str) != 0) {
-                                /* current size in MB - base for relative "+/-" entries */
-                                ULONG cur_cyls   = (pi->high_cyl >= pi->low_cyl)
-                                                   ? (pi->high_cyl - pi->low_cyl + 1) : 1;
-                                ULONG cur_mb     = (ULONG)(((UQUAD)cur_cyls * bytes_per_cyl)
-                                                           / (1024ULL * 1024ULL));
-                                ULONG size_mb    = parse_size_mb((char *)si->Buffer, cur_mb);
-                                UQUAD bytes_need = (UQUAD)size_mb * 1024ULL * 1024ULL;
-                                ULONG cyls = (ULONG)((bytes_need + bytes_per_cyl - 1)
-                                                     / bytes_per_cyl);
-                                if (cyls == 0) cyls = 1;
-                                pi->high_cyl = pi->low_cyl + cyls - 1;
-                                if (pi->high_cyl > max_hi) pi->high_cyl = max_hi;
-                            }
-                        }
+                        /* Start / End as edited (unchanged unless the user
+                           touched Start, End or Size - see pd_range_read()) */
+                        pi->low_cyl  = cur_lo;
+                        pi->high_cyl = cur_hi;
                         si = (struct StringInfo *)bootpri_gad->SpecialInfo;
                         pi->boot_pri = parse_long((char *)si->Buffer);
                         pi->flags = 0;
@@ -1059,6 +1340,14 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                                 (deldir_gad->Flags & GFLG_SELECTED) &&
                                 PFS_IsSupportedType(pi->dos_type))
                                 pi->deldir_blocks = 32;
+                            /* PFS3 max. filename size (validated above) */
+                            pi->fnsize = 0;
+                            if (pi->want_format && PFS_IsSupportedType(pi->dos_type)) {
+                                ULONG fv = 0;
+                                if (pd_num((const char *)((struct StringInfo *)
+                                        fnsize_gad->SpecialInfo)->Buffer, &fv))
+                                    pi->fnsize = (UBYTE)fv;
+                            }
                         }
                         if (destructive) need_reboot = TRUE;
                         result = TRUE; running = FALSE;
@@ -1084,6 +1373,7 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
         }
     }
 
+#undef FN_ENABLED
 cleanup:
     if (win)   { RemoveGList(win, glist, -1); CloseWindow(win); }
     if (glist)   FreeGadgets(glist);

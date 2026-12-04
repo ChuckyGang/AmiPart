@@ -29,14 +29,50 @@ BOOL QuickFormat_Partition(struct BlockDev *bd, const struct PartInfo *pi,
 /* After a successful quick-format of a PFS-family partition, tune the live
  * handler the way the PFS3 setfnsize/setdeldir utilities do, by sending their
  * DosPackets directly (no external binaries needed): raise the maximum
- * filename length to 107 (always), and enable a deldir of deldir_blocks
+ * filename size to fnsize (30-107; 0 = 107 - a value at or below the
+ * handler's fresh-volume default of 32 is left as it is, since PFS3 can't
+ * lower it), and enable a deldir of deldir_blocks
  * blocks (0 = leave disabled; each block keeps 31 deleted files).
  * Best-effort: a handler too old for the packets keeps its defaults, and the
  * format result is unaffected either way.  Returns TRUE if the dostype was
  * PFS-family and tuning was attempted; notebuf (optional) then receives a
  * one-line, localized outcome for the user (no trailing newline). */
 BOOL QuickFormat_PFS3Tune(const char *mounted_name, ULONG dostype,
-                          UWORD deldir_blocks, char *notebuf, ULONG notelen);
+                          UWORD deldir_blocks, UWORD fnsize,
+                          char *notebuf, ULONG notelen);
+
+/* PFS3 maximum filename size of partition *pi.  Its mounted volume is found
+ * by this device + unit and the partition's start block, so it doesn't matter
+ * under which name it is mounted.  (Label and creation date are no proof: a
+ * cloned disk has the same ones.)
+ *
+ * disk : the value in the partition's rootblock extension (read from the
+ *        disk, mounted or not; 0 = no PFS rootblock found there).
+ * live : what the mounted volume's handler answers (0 = no answer); when
+ *        set, PFS3_SetFNSize can raise it.
+ * state: why live is (not) available - see PFS3FN_* - with err (the DOS
+ *        error of a refused packet), name (what it is mounted as) and via
+ *        ("device unit n, block x" a DOS entry of that name belongs to). */
+#define PFS3FN_NOT_MOUNTED 0   /* no DOS device of that name */
+#define PFS3FN_LIVE        1   /* mounted from this partition: can be raised */
+#define PFS3FN_OTHER       2   /* a device of that name is mounted, but
+                                  from somewhere else */
+#define PFS3FN_NO_ANSWER   3   /* ours, but the handler refused the packet */
+struct PFS3FNState {
+    LONG  disk;
+    LONG  live;
+    UBYTE state;
+    LONG  err;
+    char  name[40];
+    char  via[96];
+};
+void PFS3_QueryFNSize(struct BlockDev *bd, const struct RDBInfo *rdb,
+                      const struct PartInfo *pi, struct PFS3FNState *st);
+/* Raise it to fnsize on the mounted volume (PFS3 refuses to lower it).
+ * Only when PFS3_QueryFNSize reported PFS3FN_LIVE.  TRUE on success; on
+ * failure *err (optional) gets the DOS error. */
+BOOL PFS3_SetFNSize(struct BlockDev *bd, const struct RDBInfo *rdb,
+                    const struct PartInfo *pi, LONG fnsize, LONG *err);
 
 /* Make sure a handler for dostype exists in FileSystem.resource, loading
  * and registering it from the RDB (FSHD/LSEG code, or the FSHD's handler

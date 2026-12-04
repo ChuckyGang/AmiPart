@@ -349,7 +349,6 @@ static BOOL mbr_edit_dialog(struct Window *parent, struct BlockDev *bd,
                             struct MBRInfo *mbr, const struct RDBInfo *rdb,
                             UBYTE own_slot, struct MBRPart *result)
 {
-    (void)bd;
     struct Screen   *scr;
     APTR             vi;
     struct Gadget   *glist = NULL, *prev;
@@ -644,6 +643,21 @@ static BOOL mbr_edit_dialog(struct Window *parent, struct BlockDev *bd,
                         es.es_TextFormat   = (UBYTE *)GS(MSG_MBR_GEOM_ZERO);
                         es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
                         EasyRequest(win, &es, NULL);
+                        continue;
+                    }
+
+                    /* Must end inside the disk (an oversized 0x76 entry
+                       becomes an oversized Emu68 unit - see mbr.h). */
+                    if (MBR_RangePastEnd(hi_cyl, heads, sectors,
+                                         bd ? bd->total_bytes / 512 : 0)) {
+                        es.es_StructSize   = sizeof(es);
+                        es.es_Flags        = 0;
+                        es.es_Title        = (UBYTE *)AMIPART_VERTITLE;
+                        es.es_TextFormat   = (UBYTE *)GS(MSG_MBR_PAST_END_FMT);
+                        es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+                        EasyRequest(win, &es, NULL,
+                            (ULONG)MBR_LastCyl(heads, sectors,
+                                               bd ? bd->total_bytes / 512 : 0));
                         continue;
                     }
 

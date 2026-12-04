@@ -298,7 +298,8 @@ RESTOREEXT <file>
 
 ADDPART NAME=<n> LOW=<cyl|START|NEXT|size> HIGH=<cyl|END|+size>
          [TYPE=<dostype>] [BOOTPRI=<n>] [BOOTABLE] [ENFORCESIZE]
-         [BLOCKSIZE=<n>] [VOLNAME=<label>] [DELDIR=<blocks>] [SAFE]
+         [BLOCKSIZE=<n>] [VOLNAME=<label>] [DELDIR=<blocks>]
+         [FNSIZE=<n>] [SAFE]
   Add a partition to the existing RDB, then ask Y/N before writing.
   FORCE skips the write question.  See SCRIPT COMMANDS for full
   description of LOW/HIGH/TYPE/BLOCKSIZE syntax.
@@ -593,7 +594,8 @@ PARTIN <file> <drive>
 
 ADDPART NAME=<n> LOW=<cyl|START|NEXT|size> HIGH=<cyl|END|+size>
          [TYPE=<dostype>] [BOOTPRI=<n>] [BOOTABLE] [ENFORCESIZE]
-         [BLOCKSIZE=<n>] [VOLNAME=<label>] [DELDIR=<blocks>] [SAFE]
+         [BLOCKSIZE=<n>] [VOLNAME=<label>] [DELDIR=<blocks>]
+         [FNSIZE=<n>] [SAFE]
   Add a partition entry to the in-memory RDB.
   TYPE defaults to DOS3 (0x444F5303) if not specified.
   TYPE can be a hex value (0x444F5303 or $444F5303) or a short
@@ -669,6 +671,14 @@ ADDPART NAME=<n> LOW=<cyl|START|NEXT|size> HIGH=<cyl|END|+size>
                  (the setfnsize/setdeldir utilities are not needed).  The
                  internal formatter writes both directly; the OS formatter
                  (SAFE) applies them with the handler's packets afterwards.
+
+  FNSIZE=<n>     PFS3/PDS3 partitions with VOLNAME only: the maximum
+                 filename size to format with, 30-107 (default 107; file
+                 names can be one character shorter than this).  PFS3 can
+                 raise it later but never lower it - in the GUI, Edit on a
+                 mounted PFS3 partition shows the current value and can
+                 raise it.  With SAFE, values up to 32 keep the handler's
+                 own default of 32.
 
   Requires WRITE to commit to disk.
 

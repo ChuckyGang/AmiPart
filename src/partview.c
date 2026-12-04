@@ -58,6 +58,9 @@
 #include "quickformat.h"
 #include "nativefmt.h"
 #include "mapview.h"
+#ifdef AMIPART_HOST
+#include <stdlib.h>      /* getenv: AMIPART_GUI_DEPTH, see screen_depth() */
+#endif
 
 
 /* ------------------------------------------------------------------ */
@@ -642,10 +645,73 @@ static BOOL gfx_has_obtainbestpen(void)
     return (BOOL)(((struct Library *)GfxBase)->lib_Version >= 39);
 }
 
+/* Few-colour screens (4 colours or fewer, e.g. a standard Workbench): the
+   eight partition colours and the dark map background collapse onto the
+   nearest of the 4 screen colours - several partitions came out black with
+   black labels.  Such screens get a plain scheme from the screen's own
+   DrawInfo pens instead (so it follows the user's palette): free space
+   BACKGROUNDPEN, partitions FILLPEN with SHADOWPEN borders, RDB area
+   SHINEPEN, MBR bars hatched FILLPEN.  Label text on any screen picks its
+   pen by contrast with the bar it sits on (text_pen_on()). */
+static BOOL s_std_pens;       /* the few-colour scheme above is active      */
+static BOOL s_pens_obtained;  /* part/bg/rdb/mbr pens are ObtainBestPen()s  */
+static LONG s_border_pen = 2; /* lines between partition bars               */
+static LONG s_text_cands[4] = { 1, 2, 1, 2 };  /* label pen candidates      */
+static LONG s_fill_pen = 3, s_filltext_pen = 2; /* DrawInfo FILL/FILLTEXT   */
+
+/* Bit depth of the screen - the few-colour scheme kicks in at <= 2. */
+static UWORD screen_depth(struct Screen *scr)
+{
+#ifdef AMIPART_HOST
+    /* The host layer draws on a 256-pen palette; AMIPART_GUI_DEPTH=2
+       tries the few-colour scheme there. */
+    const char *e = getenv("AMIPART_GUI_DEPTH");
+    (void)scr;
+    return (UWORD)(e && *e ? atoi(e) : 8);
+#else
+    return gfx_has_obtainbestpen()
+           ? (UWORD)GetBitMapAttr(scr->RastPort.BitMap, BMA_DEPTH)
+           : (UWORD)scr->BitMap.Depth;
+#endif
+}
+
 static void alloc_pens(struct Screen *scr)
 {
-    UWORD i;
-    if (gfx_has_obtainbestpen()) {
+    UWORD i, depth;
+    LONG  txt = 1, shine = 2, shadow = 1, fillp = 3, filltxt = 2, back = 0;
+    struct DrawInfo *dri = GetScreenDrawInfo(scr);
+
+    if (dri) {
+        if (dri->dri_NumPens > BACKGROUNDPEN) {
+            txt     = dri->dri_Pens[TEXTPEN];
+            shine   = dri->dri_Pens[SHINEPEN];
+            shadow  = dri->dri_Pens[SHADOWPEN];
+            fillp   = dri->dri_Pens[FILLPEN];
+            filltxt = dri->dri_Pens[FILLTEXTPEN];
+            back    = dri->dri_Pens[BACKGROUNDPEN];
+        }
+        FreeScreenDrawInfo(scr, dri);
+    }
+    s_text_cands[0] = txt;
+    s_text_cands[1] = shine;
+    s_text_cands[2] = shadow;
+    s_text_cands[3] = filltxt;
+    s_fill_pen      = fillp;
+    s_filltext_pen  = filltxt;
+
+    depth = screen_depth(scr);
+
+    s_pens_obtained = FALSE;
+    s_border_pen    = 2;
+    s_std_pens      = (BOOL)(depth <= 2);
+
+    if (s_std_pens) {
+        for (i = 0; i < NUM_PART_COLORS; i++) part_pens[i] = fillp;
+        bg_pen       = back;
+        rdb_pen      = shine;
+        mbr_pen      = fillp;
+        s_border_pen = shadow;
+    } else if (gfx_has_obtainbestpen()) {
         struct ColorMap *cm = scr->ViewPort.ColorMap;
         struct TagItem   nt[] = { { TAG_DONE, 0 } };
         for (i = 0; i < NUM_PART_COLORS; i++)
@@ -654,6 +720,7 @@ static void alloc_pens(struct Screen *scr)
         bg_pen  = ObtainBestPenA(cm, C32(0x2a), C32(0x2a), C32(0x3a), nt);
         rdb_pen = ObtainBestPenA(cm, C32(0x55), C32(0x55), C32(0x66), nt);
         mbr_pen = ObtainBestPenA(cm, C32(0xC8), C32(0x82), C32(0x00), nt);
+        s_pens_obtained = TRUE;
     } else {
         /* V37/V38 - use fixed Workbench palette pens. No allocation needed. */
         for (i = 0; i < NUM_PART_COLORS; i++)
@@ -667,17 +734,61 @@ static void alloc_pens(struct Screen *scr)
 static void free_pens(struct Screen *scr)
 {
     UWORD i;
-    if (gfx_has_obtainbestpen()) {
+    if (s_pens_obtained) {
         struct ColorMap *cm = scr->ViewPort.ColorMap;
         for (i = 0; i < NUM_PART_COLORS; i++)
-            if (part_pens[i] >= 0) { ReleasePen(cm,(ULONG)part_pens[i]); part_pens[i]=-1; }
-        if (bg_pen  >= 0) { ReleasePen(cm,(ULONG)bg_pen);  bg_pen  = -1; }
-        if (rdb_pen >= 0) { ReleasePen(cm,(ULONG)rdb_pen); rdb_pen = -1; }
-        if (mbr_pen >= 0) { ReleasePen(cm,(ULONG)mbr_pen); mbr_pen = -1; }
-    } else {
-        for (i = 0; i < NUM_PART_COLORS; i++) part_pens[i] = -1;
-        bg_pen = rdb_pen = mbr_pen = -1;
+            if (part_pens[i] >= 0) ReleasePen(cm, (ULONG)part_pens[i]);
+        if (bg_pen  >= 0) ReleasePen(cm, (ULONG)bg_pen);
+        if (rdb_pen >= 0) ReleasePen(cm, (ULONG)rdb_pen);
+        if (mbr_pen >= 0) ReleasePen(cm, (ULONG)mbr_pen);
     }
+    for (i = 0; i < NUM_PART_COLORS; i++) part_pens[i] = -1;
+    bg_pen = rdb_pen = mbr_pen = -1;
+    s_pens_obtained = FALSE;
+}
+
+/* Perceived brightness 0..255 of a pen's colour on this screen. */
+static UWORD pen_lum(struct ColorMap *cm, LONG pen)
+{
+    ULONG r, g, b;
+    if (!cm || pen < 0) return 0;
+    if (gfx_has_obtainbestpen()) {
+        ULONG rgb[3];
+        GetRGB32(cm, (ULONG)pen, 1, rgb);
+        r = rgb[0] >> 24; g = rgb[1] >> 24; b = rgb[2] >> 24;
+    } else {
+        LONG c = GetRGB4(cm, pen);
+        if (c < 0) return 0;
+        r = ((ULONG)c >> 8 & 15) * 17;
+        g = ((ULONG)c >> 4 & 15) * 17;
+        b = ((ULONG)c      & 15) * 17;
+    }
+    return (UWORD)((r * 299 + g * 587 + b * 114) / 1000);
+}
+
+/* Label pen with the most contrast against fill (and against fill2 too,
+   for hatched bars; pass -1 when there is only one colour underneath). */
+static LONG text_pen_on(struct Window *win, LONG fill, LONG fill2)
+{
+    struct ColorMap *cm = win->WScreen->ViewPort.ColorMap;
+    WORD  l1 = (WORD)pen_lum(cm, fill);
+    WORD  l2 = (fill2 >= 0) ? (WORD)pen_lum(cm, fill2) : l1;
+    LONG  best = s_text_cands[0];
+    WORD  best_c = -1;
+    UWORD k;
+    /* Few-colour scheme: text on FILLPEN is what FILLTEXTPEN is for (on the
+       default 4-colour palette black and white contrast about equally with
+       the blue, and white is the Workbench convention). */
+    if (s_std_pens && fill == s_fill_pen && fill2 < 0) return s_filltext_pen;
+    if (!cm) return best;
+    for (k = 0; k < 4; k++) {
+        WORD lt = (WORD)pen_lum(cm, s_text_cands[k]);
+        WORD c1 = lt > l1 ? lt - l1 : l1 - lt;
+        WORD c2 = lt > l2 ? lt - l2 : l2 - lt;
+        WORD c  = c1 < c2 ? c1 : c2;
+        if (c > best_c) { best_c = c; best = s_text_cands[k]; }
+    }
+    return best;
 }
 
 /* ------------------------------------------------------------------ */
@@ -987,7 +1098,7 @@ static void draw_map(struct Window *win, struct RDBInfo *rdb, WORD sel,
         const char *msg = GS(MSG_PV_MAP_NO_RDB);
         UWORD mlen = strlen(msg);
         WORD  tw   = rp->TxWidth ? (WORD)(mlen*(UWORD)rp->TxWidth):(WORD)(mlen*8);
-        SetAPen(rp, 1);
+        SetAPen(rp, text_pen_on(win, fill, -1));
         SetDrMd(rp, JAM1);
         Move(rp, bx + ((WORD)bw-(WORD)tw)/2, by+((WORD)bh-fh)/2+fb);
         Text(rp, msg, mlen);
@@ -1010,7 +1121,7 @@ static void draw_map(struct Window *win, struct RDBInfo *rdb, WORD sel,
                 SetDrMd(rp, JAM2);
                 RectFill(rp, mx, my, rx2-1, my+(WORD)mh-1);
                 if (rx2 - mx > 24) {
-                    SetAPen(rp, 1);
+                    SetAPen(rp, text_pen_on(win, rfill, -1));
                     SetDrMd(rp, JAM1);
                     Move(rp, mx + (rx2-mx)/2 - 6, by+((WORD)bh-fh)/2+fb);
                     Text(rp, "RDB", 3);
@@ -1046,7 +1157,7 @@ static void draw_map(struct Window *win, struct RDBInfo *rdb, WORD sel,
             RectFill(rp, px1, my, px2-1, my+(WORD)mh-1);
 
             /* Border */
-            SetAPen(rp, 2);
+            SetAPen(rp, s_border_pen);
             SetDrMd(rp, JAM1);
             Move(rp, px1, my);             Draw(rp, px2-1, my);
             Move(rp, px1, my+(WORD)mh-1);  Draw(rp, px2-1, my+(WORD)mh-1);
@@ -1079,7 +1190,7 @@ static void draw_map(struct Window *win, struct RDBInfo *rdb, WORD sel,
                 /* Centre the two-line block vertically inside the map bar */
                 block_top = my + ((WORD)mh - (fh * 2 + 1)) / 2;
 
-                SetAPen(rp, 1);
+                SetAPen(rp, text_pen_on(win, pen, -1));
                 SetDrMd(rp, JAM1);
 
                 if (nlen > 0) {
@@ -1143,7 +1254,7 @@ static void draw_map(struct Window *win, struct RDBInfo *rdb, WORD sel,
                 }
 
                 /* Border */
-                SetAPen(rp, 2);
+                SetAPen(rp, s_border_pen);
                 SetDrMd(rp, JAM1);
                 Move(rp, px1, my);             Draw(rp, px2-1, my);
                 Move(rp, px1, my+(WORD)mh-1);  Draw(rp, px2-1, my+(WORD)mh-1);
@@ -1159,7 +1270,8 @@ static void draw_map(struct Window *win, struct RDBInfo *rdb, WORD sel,
                         UWORD nlen = strlen(tn);
                         if ((WORD)nlen > max_c) nlen = (UWORD)max_c;
                         block_top = my + ((WORD)mh - fh) / 2;
-                        SetAPen(rp, 1);
+                        SetAPen(rp, text_pen_on(win, mfill,
+                                                (bg_pen >= 0) ? bg_pen : 0));
                         SetDrMd(rp, JAM1);
                         if (nlen > 0) {
                             WORD tw = (WORD)(nlen * (UWORD)txw);
@@ -1295,6 +1407,7 @@ static void draw_new_part_overlay(struct Window *win,
     {
         UWORD slen = strlen(sz);
         WORD  tw   = (WORD)(slen * (UWORD)txw);
+        SetAPen(rp, text_pen_on(win, pen, -1));
         if (pw > tw + 4) {
             Move(rp, px1 + (pw - tw) / 2, my + ((WORD)mh - fh) / 2 + fb);
             Text(rp, sz, slen);
@@ -2500,6 +2613,94 @@ static BOOL load_window_geom(WORD *x, WORD *y, UWORD *w, UWORD *h)
 /* block position for the selected partition.  Useful post-reboot to   */
 /* verify the grown filesystem structure is intact on disk.            */
 /* ------------------------------------------------------------------ */
+/* After Edit changed a partition, offer the matching filesystem grow or
+   shrink - only when its start stayed put.  A moved start means the
+   filesystem is no longer where the partition begins, so there is nothing
+   left to resize (and resizing would write at the wrong place). */
+static int offer_resize_after_edit(struct Window *win, struct BlockDev *bd,
+                                   struct RDBInfo *rdb, struct PartInfo *pi,
+                                   ULONG old_lo, ULONG old_hi)
+{
+    int g;
+    if (pi->low_cyl != old_lo) return GROW_NONE;
+    g = offer_ffs_grow(win, bd, rdb, pi, old_hi);
+    if (g == GROW_NONE) g = offer_pfs_grow(win, bd, rdb, pi, old_hi);
+    if (g == GROW_NONE) g = offer_sfs_grow(win, bd, rdb, pi, old_hi);
+    if (g == GROW_NONE) g = offer_shrink(win, bd, rdb, pi, old_lo, old_hi);
+    return g;
+}
+
+/* Opening a disk: warn when the RDB, an RDB partition or an MBR partition
+   reaches past the end of the device.  Blocks there can't be read or
+   written, so such a partition fails in odd ways.  Typical causes: a layout
+   made for a larger disk, or (Emu68) an MBR type 0x76 entry larger than the
+   card, which becomes a unit of exactly that oversized length. */
+static void warn_past_device_end(struct BlockDev *bd, const struct RDBInfo *rdb,
+                                 const struct MBRInfo *mbr)
+{
+    static char list[640], body[1024];
+    char  line[96], sz[16];
+    UQUAD dev_blocks;
+    ULONG n = 0, len = 0;
+    BOOL  mbr_hit = FALSE;
+    UWORD i;
+
+    if (!bd || bd->total_bytes == 0) return;
+    dev_blocks = bd->total_bytes / 512;
+    list[0] = '\0';
+
+#define PE_ADD() do { ULONG l_ = (ULONG)strlen(line); \
+        if (len + l_ < sizeof(list)) { strcpy(list + len, line); len += l_; } \
+        n++; } while (0)
+
+    if (rdb && rdb->valid && rdb->heads > 0 && rdb->sectors > 0) {
+        if (RDB_DiskEndBlock(rdb) > dev_blocks) {
+            UQUAD cyls = dev_blocks / ((UQUAD)rdb->heads * rdb->sectors);
+            DP_SNPRINTF(line, GS(MSG_PV_PAST_END_RDB_FMT),
+                        (unsigned long)rdb->hi_cyl,
+                        (unsigned long)(cyls > 0 ? cyls - 1 : 0));
+            PE_ADD();
+        }
+        for (i = 0; i < rdb->num_parts; i++) {
+            const struct PartInfo *pi = &rdb->parts[i];
+            UQUAD end = RDB_PartEndBlock(rdb, pi);
+            if (end <= dev_blocks) continue;
+            DP_SNPRINTF(line, GS(MSG_PV_PAST_END_PART_FMT), pi->drive_name,
+                        (unsigned long)pi->low_cyl, (unsigned long)pi->high_cyl,
+                        (unsigned long)(end - 1));
+            PE_ADD();
+        }
+    }
+    if (mbr && mbr->valid) {
+        for (i = 0; i < MBR_MAX_PARTS; i++) {
+            const struct MBRPart *mp = &mbr->parts[i];
+            if (!mp->present || !mp->past_end) continue;
+            DP_SNPRINTF(line, GS(MSG_PV_PAST_END_MBR_FMT), mp->name,
+                        (unsigned long)mp->type,
+                        (unsigned long)mp->lba_start,
+                        (unsigned long)(mp->lba_start + mp->lba_size - 1));
+            PE_ADD();
+            mbr_hit = TRUE;
+        }
+    }
+#undef PE_ADD
+    if (n == 0) return;
+
+    FormatSize(bd->total_bytes, sz);
+    DP_SNPRINTF(body, GS(MSG_PV_PAST_END_BODY_FMT), sz,
+                (unsigned long)(dev_blocks - 1), list,
+                mbr_hit ? GS(MSG_PV_PAST_END_MBR_HINT) : "");
+    {
+        struct EasyStruct es;
+        es.es_StructSize   = sizeof(es);
+        es.es_Flags        = 0;
+        es.es_Title        = (UBYTE *)GS(MSG_PV_PAST_END_TITLE);
+        es.es_TextFormat   = (UBYTE *)"%s";   /* names may contain '%' */
+        es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+        EasyRequest(NULL, &es, NULL, (IPTR)body);
+    }
+}
+
 BOOL partview_run(const char *devname, ULONG unit)
 {
     struct BlockDev  *bd       = NULL;
@@ -2658,6 +2859,7 @@ BOOL partview_run(const char *devname, ULONG unit)
         /* Read MBR (non-fatal - just leaves mbr_store.valid = FALSE). */
         if (MBR_Read(bd, &mbr_store))
             s_mbr = &mbr_store;
+        warn_past_device_end(bd, rdb, s_mbr);
     }
 
     build_part_list(rdb, sel);
@@ -3300,16 +3502,10 @@ BOOL partview_run(const char *devname, ULONG unit)
                                         ULONG old_hi = rdb->parts[sel].high_cyl;
                                         ULONG old_lo = rdb->parts[sel].low_cyl;
                                         if (partition_dialog(&rdb->parts[sel],
-                                                             GS(MSG_PV_DLG_EDIT_PART), rdb, FALSE)) {
+                                                             GS(MSG_PV_DLG_EDIT_PART), rdb, FALSE, bd)) {
                                             {
-                                            int g = offer_ffs_grow(win, bd, rdb,
-                                                           &rdb->parts[sel], old_hi);
-                                            if (g == GROW_NONE) g = offer_pfs_grow(win, bd, rdb,
-                                                           &rdb->parts[sel], old_hi);
-                                            if (g == GROW_NONE) g = offer_sfs_grow(win, bd, rdb,
-                                                           &rdb->parts[sel], old_hi);
-                                            if (g == GROW_NONE) g = offer_shrink(win, bd, rdb,
-                                                           &rdb->parts[sel], old_lo, old_hi);
+                                            int g = offer_resize_after_edit(win, bd, rdb, &rdb->parts[sel],
+                                                    old_lo, old_hi);
                                             dirty        = TRUE;
                                             /* Clean FFS grow remounts live; else reboot. */
                                             /* a partition not written yet is not mounted: no reboot */
@@ -3586,7 +3782,7 @@ BOOL partview_run(const char *devname, ULONG unit)
                                 new_pi.baud          = 0;
                                 new_pi.control       = 0;
                                 new_pi.dev_flags     = 0;
-                                if (partition_dialog(&new_pi, GS(MSG_PV_DLG_ADD_PART), rdb, TRUE)) {
+                                if (partition_dialog(&new_pi, GS(MSG_PV_DLG_ADD_PART), rdb, TRUE, bd)) {
                                     rdb->parts[rdb->num_parts++] = new_pi;
                                     dirty = TRUE;
                                     /* A new partition needs a reboot to mount -
@@ -3810,16 +4006,10 @@ BOOL partview_run(const char *devname, ULONG unit)
                                 ULONG old_hi = rdb->parts[sel].high_cyl;
                                 ULONG old_lo = rdb->parts[sel].low_cyl;
                                 if (partition_dialog(&rdb->parts[sel],
-                                                     GS(MSG_PV_DLG_EDIT_PART), rdb, FALSE)) {
+                                                     GS(MSG_PV_DLG_EDIT_PART), rdb, FALSE, bd)) {
                                     {
-                                    int g = offer_ffs_grow(win, bd, rdb,
-                                                   &rdb->parts[sel], old_hi);
-                                    if (g == GROW_NONE) g = offer_pfs_grow(win, bd, rdb,
-                                                   &rdb->parts[sel], old_hi);
-                                    if (g == GROW_NONE) g = offer_sfs_grow(win, bd, rdb,
-                                                   &rdb->parts[sel], old_hi);
-                                    if (g == GROW_NONE) g = offer_shrink(win, bd, rdb,
-                                                   &rdb->parts[sel], old_lo, old_hi);
+                                    int g = offer_resize_after_edit(win, bd, rdb, &rdb->parts[sel],
+                                                    old_lo, old_hi);
                                     dirty        = TRUE;
                                     /* a partition not written yet is not mounted: no reboot */
                                     if (g != GROW_REMOUNTED && g != GROW_ABORTED &&
@@ -4122,7 +4312,7 @@ BOOL partview_run(const char *devname, ULONG unit)
                         new_pi.dev_flags     = 0;
                         /* flags: 0 = bootable */
 
-                        if (partition_dialog(&new_pi, GS(MSG_PV_DLG_ADD_PART), rdb, TRUE)) {
+                        if (partition_dialog(&new_pi, GS(MSG_PV_DLG_ADD_PART), rdb, TRUE, bd)) {
                             rdb->parts[rdb->num_parts++] = new_pi;
                             dirty = TRUE;
                             /* New partition needs a reboot to mount unless it
@@ -4141,16 +4331,10 @@ BOOL partview_run(const char *devname, ULONG unit)
                             ULONG old_hi = rdb->parts[sel].high_cyl;
                             ULONG old_lo = rdb->parts[sel].low_cyl;
                             if (partition_dialog(&rdb->parts[sel],
-                                                 GS(MSG_PV_DLG_EDIT_PART), rdb, FALSE)) {
+                                                 GS(MSG_PV_DLG_EDIT_PART), rdb, FALSE, bd)) {
                                 {
-                                int g = offer_ffs_grow(win, bd, rdb,
-                                               &rdb->parts[sel], old_hi);
-                                if (g == GROW_NONE) g = offer_pfs_grow(win, bd, rdb,
-                                               &rdb->parts[sel], old_hi);
-                                if (g == GROW_NONE) g = offer_sfs_grow(win, bd, rdb,
-                                               &rdb->parts[sel], old_hi);
-                                if (g == GROW_NONE) g = offer_shrink(win, bd, rdb,
-                                               &rdb->parts[sel], old_lo, old_hi);
+                                int g = offer_resize_after_edit(win, bd, rdb, &rdb->parts[sel],
+                                                    old_lo, old_hi);
                                 dirty        = TRUE;
                                 /* Clean FFS grow remounts live; else reboot. */
                                 /* a partition not written yet is not mounted: no reboot */

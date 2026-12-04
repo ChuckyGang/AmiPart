@@ -124,6 +124,8 @@ struct TextFont *OpenFont(struct TextAttr *ta);
 void  CloseFont(struct TextFont *tf);
 LONG  ObtainBestPenA(struct ColorMap *cm, ULONG r, ULONG g, ULONG b, struct TagItem *tags);
 void  ReleasePen(struct ColorMap *cm, ULONG pen);
+void  GetRGB32(struct ColorMap *cm, ULONG first, ULONG ncolors, ULONG *table);
+ULONG GetRGB4(struct ColorMap *cm, LONG entry);
 
 /* ---- intuition ---- */
 #define DETAILPEN        0
@@ -145,6 +147,9 @@ struct Screen {
     struct ViewPort  ViewPort;
     struct RastPort  RastPort;
 };
+
+struct DrawInfo *GetScreenDrawInfo(struct Screen *scr);
+void  FreeScreenDrawInfo(struct Screen *scr, struct DrawInfo *dri);
 
 struct StringInfo { UBYTE *Buffer; UBYTE *UndoBuffer; WORD BufferPos, MaxChars, DispPos, NumChars; LONG LongInt; };
 

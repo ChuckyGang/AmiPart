@@ -886,6 +886,18 @@ static LONG do_addpart(ULONG ln, char **tok, UWORD ntok)
             sc_warn(ln, GS(MSG_SCR_DELDIR_NEEDS_VOLNAME));
     }
 
+    /* FNSIZE (optional) - PFS3 only: maximum filename size to format with,
+       30-107 (default 107; needs VOLNAME). */
+    v = kwarg(tok, ntok, "FNSIZE");
+    if (v && v[0]) {
+        ULONG n = strtoul(v, NULL, 10);
+        if (n < 30 || n > 107)
+            { sc_err(ln, GS(MSG_SCR_FNSIZE_RANGE)); return RETURN_ERROR; }
+        pi->fnsize = (UBYTE)n;
+        if (!pi->want_format)
+            sc_warn(ln, GS(MSG_SCR_FNSIZE_NEEDS_VOLNAME));
+    }
+
     s_st->rdb.num_parts++;
     s_st->dirty = TRUE;
 
@@ -2802,6 +2814,13 @@ static LONG do_addmbr(ULONG ln, char **tok, UWORD ntok)
         if (!s_st->s_mbr.parts[slot].present) break;
     if (slot >= MBR_MAX_PARTS)
         { sc_err(ln, GS(MSG_SCR_ADDMBR_FULL)); return RETURN_ERROR; }
+    if (MBR_RangePastEnd(hi_cyl, s_st->rdb.heads, s_st->rdb.sectors,
+                         s_st->bd->total_bytes / 512)) {
+        DP_SNPRINTF(s_msg, GS(MSG_SCR_ADDMBR_PAST_END_FMT),
+                    (unsigned long)MBR_LastCyl(s_st->rdb.heads, s_st->rdb.sectors,
+                                               s_st->bd->total_bytes / 512));
+        sc_err(ln, s_msg); return RETURN_ERROR;
+    }
     /* same rules as the GUI: RDB reserved area and RDB partitions too */
     if (MBR_RangeConflicts(lo_cyl, hi_cyl, &s_st->rdb, &s_st->s_mbr, 0xFF))
         { sc_err(ln, GS(MSG_SCR_ADDMBR_OVERLAP)); return RETURN_ERROR; }

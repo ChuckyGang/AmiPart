@@ -42,8 +42,11 @@ ULONG parse_dostype(const char *s);
 void  next_drive_name(const struct RDBInfo *rdb, char *buf);
 
 void  partition_advanced_dialog(struct PartInfo *pi);
+/* bd (may be NULL) is the disk being edited: used to read / raise the
+   PFS3 max. filename size of the partition while it is mounted. */
 BOOL  partition_dialog(struct PartInfo *pi, const char *title,
-                       const struct RDBInfo *rdb, BOOL is_new);
+                       const struct RDBInfo *rdb, BOOL is_new,
+                       struct BlockDev *bd);
 
 void  show_about(struct Window *win);
 BOOL  geometry_dialog(ULONG def_cyls, ULONG def_heads, ULONG def_secs,

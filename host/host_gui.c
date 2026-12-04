@@ -303,6 +303,31 @@ void ReleasePen(struct ColorMap *cm, ULONG pen)
     if (pen >= 4 && pen < 128 && hg_penref[pen] > 0) hg_penref[pen]--;
 }
 
+/* Palette read-back: 32 bits per gun (left-justified, replicated), as V39. */
+void GetRGB32(struct ColorMap *cm, ULONG first, ULONG ncolors, ULONG *table)
+{
+    ULONG i;
+    (void)cm;
+    for (i = 0; i < ncolors; i++) {
+        uint32_t c = hg_pal[(first + i) & 0xFF];
+        table[i * 3 + 0] = ((c >> 16) & 0xFF) * 0x01010101u;
+        table[i * 3 + 1] = ((c >>  8) & 0xFF) * 0x01010101u;
+        table[i * 3 + 2] = ( c        & 0xFF) * 0x01010101u;
+    }
+}
+
+ULONG GetRGB4(struct ColorMap *cm, LONG entry)
+{
+    uint32_t c;
+    (void)cm;
+    if (entry < 0 || entry > 255) return (ULONG)-1;
+    c = hg_pal[entry];
+    return ((c >> 12) & 0xF00) | ((c >> 8) & 0x0F0) | ((c >> 4) & 0x00F);
+}
+
+struct DrawInfo *GetScreenDrawInfo(struct Screen *scr) { (void)scr; return &hg_dri; }
+void FreeScreenDrawInfo(struct Screen *scr, struct DrawInfo *dri) { (void)scr; (void)dri; }
+
 /* ------------------------------------------------------------------ */
 /* Time                                                                 */
 /* ------------------------------------------------------------------ */

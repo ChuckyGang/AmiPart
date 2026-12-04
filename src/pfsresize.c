@@ -152,6 +152,73 @@ static BOOL pfs_read_cluster(struct BlockDev *bd, ULONG start,
     return TRUE;
 }
 
+/* ------------------------------------------------------------------ */
+/* PFS_ReadFNSize - maximum filename size from the disk                */
+/* ------------------------------------------------------------------ */
+#define PFS_RB_EXTENSION        88  /* ULONG: rootblock extension block */
+#define PFS_MODE_EXTENSION      32
+#define PFS_EXT_ID          0x4558  /* 'EX' */
+#define PFS_EXT_FNSIZE          56  /* UWORD in the extension block */
+
+LONG PFS_ReadFNSize(struct BlockDev *bd, const struct RDBInfo *rdb,
+                    const struct PartInfo *pi)
+{
+    static ULONG blk_l[128];    /* static: called from deep in the GUI */
+    UBYTE *blk = (UBYTE *)blk_l;
+    ULONG  heads, sectors, ppl, ext, rb, disktype, options;
+    UQUAD  first, nblocks;      /* logical blocks */
+
+    if (!bd || !rdb || !pi) return 0;
+    heads   = pi->heads   > 0 ? pi->heads   : rdb->heads;
+    sectors = pi->sectors > 0 ? pi->sectors : rdb->sectors;
+    if (heads == 0 || sectors == 0 || pi->high_cyl < pi->low_cyl) return 0;
+    /* Logical blocks of block_size bytes; the device reads 512-byte sectors. */
+    ppl     = (pi->block_size >= 1024) ? (pi->block_size / 512) : 1;
+    first   = (UQUAD)pi->low_cyl * heads * sectors;
+    nblocks = (UQUAD)(pi->high_cyl - pi->low_cyl + 1) * heads * sectors;
+    rb      = pi->reserved_blks > 0 ? pi->reserved_blks : 2;
+
+    if ((first + rb) * ppl > 0xFFFFFFFFUL) return 0;
+    if (!BlockDev_ReadBlock(bd, (ULONG)((first + rb) * ppl), blk)) return 0;
+    disktype = pfs_getl(blk, PFS_RB_DISKTYPE);
+    if (disktype != PFS_ID_PFS1 && disktype != PFS_ID_PFS2) return 0;
+    options = pfs_getl(blk, PFS_RB_OPTIONS);
+    ext     = pfs_getl(blk, PFS_RB_EXTENSION);
+
+    /* As the handler does on mount (init.c): no extension -> 32; values
+       out of range are clamped the same way. */
+    if ((options & PFS_MODE_EXTENSION) && ext > 0 && ext < nblocks &&
+        (first + ext) * ppl <= 0xFFFFFFFFUL &&
+        BlockDev_ReadBlock(bd, (ULONG)((first + ext) * ppl), blk) &&
+        pfs_getw(blk, 0) == PFS_EXT_ID) {
+        UWORD fs = pfs_getw(blk, PFS_EXT_FNSIZE);
+        if (fs >= 108) return 107;
+        if (fs >= 30)  return (LONG)fs;
+    }
+    return 32;
+}
+
+#ifdef AMIPART_HOST
+/* Linux builds: nothing is ever mounted there, so only the value on disk.
+   (Here rather than in host/amiga_shim.c, which the endian harness links
+   without this file.) */
+#include "quickformat.h"
+void PFS3_QueryFNSize(struct BlockDev *bd, const struct RDBInfo *rdb,
+                      const struct PartInfo *pi, struct PFS3FNState *st)
+{
+    memset(st, 0, sizeof(*st));
+    if (pi) st->disk = PFS_ReadFNSize(bd, rdb, pi);
+    st->state = PFS3FN_NOT_MOUNTED;
+}
+BOOL PFS3_SetFNSize(struct BlockDev *bd, const struct RDBInfo *rdb,
+                    const struct PartInfo *pi, LONG fnsize, LONG *err)
+{
+    (void)bd; (void)rdb; (void)pi; (void)fnsize;
+    if (err) *err = 0;
+    return FALSE;
+}
+#endif
+
 /* Write the rootblock cluster using the already-open bd device handle.
    A fresh OpenDevice for writing reports a tiny virtual device size in
    UAE/Amiberry and every write returns "out of bounds".  Re-using the

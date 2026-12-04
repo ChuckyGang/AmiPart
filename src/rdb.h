@@ -191,6 +191,8 @@ struct PartInfo {
     UBYTE want_format;     /* TRUE only for a new partition the user opted to format */
     UBYTE deldir_blocks;   /* PFS3 only: deldir blocks to enable after the format
                               (0 = leave disabled, max 32; 31 entries per block) */
+    UBYTE fnsize;          /* PFS3 only: max filename size to format with,
+                              30-107 (names up to fnsize-1 chars); 0 = 107 */
     UBYTE format_safe;     /* SAFE keyword: use the OS formatter (real handler)
                               instead of the internal one (nativefmt.c) */
     UBYTE is_new;          /* created this session, never written yet: RDB_Write
@@ -324,6 +326,12 @@ typedef void (*RDB_WriteProgressFn)(void *ud, ULONG done, ULONG total,
 void RDB_SetWriteProgressHook(RDB_WriteProgressFn fn, void *ud);
 
 typedef void (*RDB_CheckFn)(void *ud, const char *line);
+
+/* First 512-byte block after partition pi on the device (its own heads /
+   sectors / block size, falling back to the RDB's). */
+UQUAD RDB_PartEndBlock(const struct RDBInfo *rdb, const struct PartInfo *pi);
+/* First block after the RDB's last usable cylinder (hi_cyl). */
+UQUAD RDB_DiskEndBlock(const struct RDBInfo *rdb);
 /* Returns number of errors found (0 = PASS). */
 ULONG RDB_IntegrityCheck(struct BlockDev *bd, const struct RDBInfo *rdb,
                          RDB_CheckFn fn, void *ud);

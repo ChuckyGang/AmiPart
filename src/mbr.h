@@ -34,6 +34,7 @@ struct MBRPart {
     ULONG lba_start;     /* LBA start sector */
     ULONG lba_size;      /* size in sectors */
     char  name[8];       /* "MBR1".."MBR4" */
+    BOOL  past_end;      /* entry runs past the end of the device (read) */
 };
 
 struct MBRInfo {
@@ -75,6 +76,15 @@ UBYTE MBR_ParseType(const char *name);
 struct RDBInfo;
 BOOL  MBR_RangeConflicts(ULONG lo, ULONG hi, const struct RDBInfo *rdb,
                          const struct MBRInfo *mbr, UBYTE own_slot);
+
+/* TRUE if an MBR partition ending at cylinder hi (heads x sectors geometry)
+ * would run past the end of the device - disk_blocks 512-byte blocks, 0 =
+ * unknown - or past the 32-bit LBA an MBR entry can hold.  Emu68's SD/eMMC
+ * drivers turn a type 0x76 entry into a unit of exactly the entry's size,
+ * unchecked, so an oversized entry makes a unit larger than the card. */
+BOOL  MBR_RangePastEnd(ULONG hi, ULONG heads, ULONG sectors, UQUAD disk_blocks);
+/* Last whole cylinder of a device of disk_blocks blocks (0 if none fits). */
+ULONG MBR_LastCyl(ULONG heads, ULONG sectors, UQUAD disk_blocks);
 
 /* Number of present (non-empty) entries in the MBR. */
 UBYTE MBR_Count    (const struct MBRInfo *mbr);
