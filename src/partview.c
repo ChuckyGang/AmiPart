@@ -603,13 +603,16 @@ static void build_part_list(struct RDBInfo *rdb, WORD sel)
             FormatSize(bytes, sz);
             boot[0] = mp->active ? '*' : ' '; boot[1] = '\0';
 
+            /* kept although it lies on an Amiga partition: keep saying so */
             snprintf(part_strs[n], sizeof(part_strs[n]),
-                    "%c %-7s %9lu %9lu  %-12s  %9s   %s",
+                    "%c %-7s %9lu %9lu  %-12s  %9s   %s%s",
                     ((WORD)n == sel) ? '>' : ' ',
                     mp->name,
                     (unsigned long)lo_cyl,
                     (unsigned long)hi_cyl,
-                    tn, sz, boot);
+                    tn, sz, boot,
+                    MBR_PartOverlapsRDB(mp, rdb) >= 0
+                        ? GS(MSG_PV_MBR_OVERLAP_TAG) : "");
 
             part_is_mbr[n]   = TRUE;
             part_mbr_slot[n] = (UBYTE)i;
@@ -2723,6 +2726,59 @@ static void warn_past_device_end(struct BlockDev *bd, const struct RDBInfo *rdb,
     }
 }
 
+/* A PC partition table that still lists a partition on the blocks of an
+   Amiga partition (a disk that was FAT, then got an RDB beside the old
+   table: block 0 untouched, RDSK at block 1+).  Any PC mounts the old FAT
+   and writes into the Amiga partition, so say so when the disk is opened
+   and offer to take those entries out.  Returns TRUE if block 0 changed. */
+static BOOL warn_mbr_overlap(struct BlockDev *bd, const struct RDBInfo *rdb,
+                             struct MBRInfo *mbr)
+{
+    static char list[400], body[1100];
+    char  line[96], tn[12];
+    UBYTE mask;
+    ULONG len = 0;
+    UWORD i;
+    struct EasyStruct es;
+
+    if (!bd || !rdb || !mbr) return FALSE;
+    mask = MBR_OverlapMask(mbr, rdb);
+    if (!mask) return FALSE;
+
+    list[0] = '\0';
+    for (i = 0; i < MBR_MAX_PARTS; i++) {
+        const struct MBRPart *mp = &mbr->parts[i];
+        WORD  ov;
+        ULONG l;
+        if (!(mask & (1 << i))) continue;
+        ov = MBR_PartOverlapsRDB(mp, rdb);
+        MBR_TypeName(mp->type, tn);
+        DP_SNPRINTF(line, GS(MSG_PV_MBR_OVERLAP_LINE_FMT), mp->name, tn,
+                    (unsigned long)mp->lba_start,
+                    (unsigned long)(mp->lba_start + mp->lba_size - 1),
+                    rdb->parts[ov].drive_name);
+        l = (ULONG)strlen(line);
+        if (len + l < sizeof(list)) { strcpy(list + len, line); len += l; }
+    }
+    DP_SNPRINTF(body, GS(MSG_PV_MBR_OVERLAP_BODY_FMT), list);
+
+    es.es_StructSize   = sizeof(es);
+    es.es_Flags        = 0;
+    es.es_Title        = (UBYTE *)GS(MSG_PV_MBR_OVERLAP_TITLE);
+    es.es_TextFormat   = (UBYTE *)"%s";   /* names may contain '%' */
+    es.es_GadgetFormat = (UBYTE *)GS(MSG_PV_MBR_OVERLAP_GADGETS);
+    if (EasyRequest(NULL, &es, NULL, (IPTR)body) != 1) return FALSE;
+
+    if (!MBR_RemoveEntries(bd, mbr, mask)) {
+        es.es_TextFormat   = (UBYTE *)GS(MSG_PV_MBR_OVERLAP_FAILED);
+        es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+        EasyRequest(NULL, &es, NULL);
+        MBR_Read(bd, mbr);            /* show what is really there */
+        return FALSE;
+    }
+    return TRUE;
+}
+
 BOOL partview_run(const char *devname, ULONG unit)
 {
     struct BlockDev  *bd       = NULL;
@@ -2882,6 +2938,7 @@ BOOL partview_run(const char *devname, ULONG unit)
         if (MBR_Read(bd, &mbr_store))
             s_mbr = &mbr_store;
         warn_past_device_end(bd, rdb, s_mbr);
+        if (s_mbr) warn_mbr_overlap(bd, rdb, s_mbr);
     }
 
     build_part_list(rdb, sel);

@@ -1677,6 +1677,14 @@ UQUAD RDB_PartEndBlock(const struct RDBInfo *rdb, const struct PartInfo *pi)
     return (UQUAD)(pi->high_cyl + 1) * heads * secs * spb;
 }
 
+UQUAD RDB_PartStartBlock(const struct RDBInfo *rdb, const struct PartInfo *pi)
+{
+    ULONG heads = pi->heads   > 0 ? pi->heads   : rdb->heads;
+    ULONG secs  = pi->sectors > 0 ? pi->sectors : rdb->sectors;
+    ULONG spb   = (pi->block_size >= 1024) ? (pi->block_size / 512) : 1;
+    return (UQUAD)pi->low_cyl * heads * secs * spb;
+}
+
 UQUAD RDB_DiskEndBlock(const struct RDBInfo *rdb)
 {
     return (UQUAD)(rdb->hi_cyl + 1) * rdb->heads * rdb->sectors;

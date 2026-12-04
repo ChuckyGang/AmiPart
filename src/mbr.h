@@ -86,6 +86,20 @@ BOOL  MBR_RangePastEnd(ULONG hi, ULONG heads, ULONG sectors, UQUAD disk_blocks);
 /* Last whole cylinder of a device of disk_blocks blocks (0 if none fits). */
 ULONG MBR_LastCyl(ULONG heads, ULONG sectors, UQUAD disk_blocks);
 
+/* Stale MBR entries.  A disk that was a PC disk and then got an RDB put
+ * beside the old partition table (block 0 left alone, RDSK at block 1+)
+ * still lists the PC partition, on the very blocks an Amiga partition now
+ * uses: a PC mounts the old FAT and writes into the Amiga partition.
+ * MBR_PartOverlapsRDB returns the index of the first RDB partition whose
+ * device blocks the entry shares, or -1.  MBR_OverlapMask returns one bit
+ * per MBR slot (bit 0 = MBR1) for every such entry; 0 = nothing wrong.
+ * MBR_RemoveEntries clears the slots in mask and writes block 0 back (boot
+ * code kept); when no entry is left the 0x55AA signature goes too, so the
+ * disk is no longer taken for a PC disk.  mbr is updated to match. */
+WORD  MBR_PartOverlapsRDB(const struct MBRPart *mp, const struct RDBInfo *rdb);
+UBYTE MBR_OverlapMask(const struct MBRInfo *mbr, const struct RDBInfo *rdb);
+BOOL  MBR_RemoveEntries(struct BlockDev *bd, struct MBRInfo *mbr, UBYTE mask);
+
 /* Number of present (non-empty) entries in the MBR. */
 UBYTE MBR_Count    (const struct MBRInfo *mbr);
 

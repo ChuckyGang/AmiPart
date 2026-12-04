@@ -283,6 +283,53 @@ BOOL MBR_WriteEmpty(struct BlockDev *bd)
     return ok;
 }
 
+WORD MBR_PartOverlapsRDB(const struct MBRPart *mp, const struct RDBInfo *rdb)
+{
+    UQUAD mlo, mhi;
+    UWORD i;
+
+    if (!mp || !mp->present || mp->lba_size == 0) return -1;
+    if (!rdb || !rdb->valid) return -1;
+    mlo = mp->lba_start;
+    mhi = mlo + mp->lba_size - 1;
+    for (i = 0; i < rdb->num_parts; i++) {
+        const struct PartInfo *pi = &rdb->parts[i];
+        UQUAD plo = RDB_PartStartBlock(rdb, pi);
+        UQUAD pend = RDB_PartEndBlock(rdb, pi);      /* first block after */
+        if (pend <= plo) continue;
+        if (mlo < pend && plo <= mhi) return (WORD)i;
+    }
+    return -1;
+}
+
+UBYTE MBR_OverlapMask(const struct MBRInfo *mbr, const struct RDBInfo *rdb)
+{
+    UBYTE mask = 0;
+    UWORD i;
+    if (!mbr || !mbr->valid) return 0;
+    for (i = 0; i < MBR_MAX_PARTS; i++)
+        if (MBR_PartOverlapsRDB(&mbr->parts[i], rdb) >= 0)
+            mask |= (UBYTE)(1 << i);
+    return mask;
+}
+
+BOOL MBR_RemoveEntries(struct BlockDev *bd, struct MBRInfo *mbr, UBYTE mask)
+{
+    UWORD i;
+    if (!bd || !mbr || !mbr->valid) return FALSE;
+    for (i = 0; i < MBR_MAX_PARTS; i++) {
+        if (!(mask & (1 << i))) continue;
+        memset(&mbr->parts[i], 0, sizeof(mbr->parts[i]));
+        snprintf(mbr->parts[i].name, sizeof(mbr->parts[i].name), "MBR%u", i + 1);
+    }
+    if (MBR_Count(mbr) > 0)
+        return MBR_Write(bd, mbr);
+    /* nothing left: drop the table and its signature as well */
+    if (!BlockDev_EraseMBR(bd)) return FALSE;
+    mbr->valid = FALSE;
+    return TRUE;
+}
+
 static BOOL mbr_cyls_overlap(ULONG a_lo, ULONG a_hi, ULONG b_lo, ULONG b_hi)
 {
     return (BOOL)(a_lo <= b_hi && b_lo <= a_hi);

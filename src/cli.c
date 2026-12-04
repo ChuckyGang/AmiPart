@@ -947,7 +947,10 @@ static LONG cmd_info(const char *devname, ULONG unit)
                      ? pi->heads * pi->sectors
                      : s_rdb->heads * s_rdb->sectors;
         FormatDosType(pi->dos_type, dtbuf);
-        FormatSize((UQUAD)(pi->high_cyl - pi->low_cyl + 1) * blks * 512UL, szbuf);
+        /* blks counts blocks of the partition's own DE_SIZEBLOCK (HDToolBox
+           3.2 writes 1024 with a halved BlocksPerTrack for large disks) */
+        FormatSize((UQUAD)(pi->high_cyl - pi->low_cyl + 1) * blks
+                   * (pi->block_size >= 1024 ? pi->block_size : 512UL), szbuf);
         DP_SNPRINTF(outbuf, GS(MSG_CLI_INFO_PART_ROW),
                 (unsigned)i, pi->drive_name,
                 (ULONG)pi->low_cyl, (ULONG)pi->high_cyl,
@@ -1024,11 +1027,26 @@ static LONG cmd_info(const char *devname, ULONG unit)
                 mlo = MBR_LBAToCyl(mp->lba_start, s_rdb->heads, s_rdb->sectors);
                 mhi = MBR_LBAToCyl(mp->lba_start + mp->lba_size - 1,
                                     s_rdb->heads, s_rdb->sectors);
-                DP_SNPRINTF(outbuf, GS(MSG_CLI_INFO_MBR_ROW_FMT),
-                        mp->name, mlo, mhi, typebuf,
-                        mbr_row_flags(mp));
+                {
+                    /* an entry on the blocks of an Amiga partition is a
+                       leftover from before the RDB - say which one */
+                    static char fl[96];
+                    const char *base = mbr_row_flags(mp);
+                    WORD ov = MBR_PartOverlapsRDB(mp, s_rdb);
+                    if (ov >= 0) {
+                        char tag[48];
+                        DP_SNPRINTF(tag, GS(MSG_CLI_INFO_MBR_OVERLAP_FMT),
+                                    s_rdb->parts[ov].drive_name);
+                        DP_SNPRINTF(fl, "%s%s%s", base, base[0] ? ", " : "", tag);
+                        base = fl;
+                    }
+                    DP_SNPRINTF(outbuf, GS(MSG_CLI_INFO_MBR_ROW_FMT),
+                            mp->name, mlo, mhi, typebuf, base);
+                }
                 cli_puts(outbuf);
             }
+            if (MBR_OverlapMask(&mbr, s_rdb))
+                cli_puts(GS(MSG_CLI_INFO_MBR_OVERLAP_WARN));
         }
     }
 

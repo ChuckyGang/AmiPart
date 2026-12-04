@@ -330,6 +330,8 @@ typedef void (*RDB_CheckFn)(void *ud, const char *line);
 /* First 512-byte block after partition pi on the device (its own heads /
    sectors / block size, falling back to the RDB's). */
 UQUAD RDB_PartEndBlock(const struct RDBInfo *rdb, const struct PartInfo *pi);
+/* First 512-byte device block of the partition (same units as above). */
+UQUAD RDB_PartStartBlock(const struct RDBInfo *rdb, const struct PartInfo *pi);
 /* First block after the RDB's last usable cylinder (hi_cyl). */
 UQUAD RDB_DiskEndBlock(const struct RDBInfo *rdb);
 /* Returns number of errors found (0 = PASS). */

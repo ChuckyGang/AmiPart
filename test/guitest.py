@@ -168,6 +168,43 @@ def main():
             finally:
                 os.remove(dev)
 
+        # ---- old PC partition table on top of an Amiga partition ---------
+        # A disk that was FAT and then got an RDB beside the old table:
+        # the MBR still lists a partition on the blocks of DH0.
+        st = os.path.join(d, "stale.hdf")
+        for a in ("CREATE SIZE=200M", "INIT=NEWMBR FORCE",
+                  "ADDPART NAME=DH0 LOW=2 HIGH=300 TYPE=DOS3 FORCE"):
+            cli(st, a)
+        with open(st, "r+b") as f:
+            b0 = bytearray(f.read(512))
+            b0[446:462] = bytes([0, 0, 0, 0, 0x0B, 0, 0, 0]) + \
+                (2048).to_bytes(4, "little") + (300000).to_bytes(4, "little")
+            f.seek(0)
+            f.write(b0)
+        r = cli(st, "INFO")
+        check("stale MBR entry: INFO names the Amiga partition it lies on",
+              "SAME BLOCKS AS DH0" in r.stdout and "DELMBR" in r.stdout, r.stdout[-500:])
+        shutil.copy(st, os.path.join(d, "t.hdf"))
+        rc, out = gui(d, ["expect WARNING", "gadid 1", "expect Select Device", "gadid 6",
+                          "set 3 t.hdf", "expect Old PC partition table", "dump",
+                          "gad Keep", "expect t.hdf", "dump"])
+        check("stale MBR entry: asked when the disk is opened, Keep changes nothing",
+              rc == 0 and "same blocks as DH0" in out and "OVERLAP" in out
+              and same(st, os.path.join(d, "t.hdf")), out[-900:])
+        rc, out = gui(d, ["expect WARNING", "gadid 1", "expect Select Device", "gadid 6",
+                          "set 3 t.hdf", "expect Old PC partition table",
+                          "gad Remove", "expect t.hdf", "dump"])
+        with open(st, "rb") as f:
+            want = bytearray(f.read())
+        want[446:462] = bytes(16)
+        want[510:512] = bytes(2)            # last entry gone: no PC disk any more
+        with open(os.path.join(d, "t.hdf"), "rb") as f:
+            got = f.read()
+        r = cli(os.path.join(d, "t.hdf"), "INFO")
+        check("stale MBR entry: Remove clears only that entry and the signature",
+              rc == 0 and got == bytes(want) and "OVERLAP" not in out
+              and "DH0" in r.stdout and "MBR partitions" not in r.stdout, out[-900:])
+
         # ---- add in the free gap + write --------------------------------
         shutil.copy(base, os.path.join(d, "t.hdf"))
         rc, out = gui(d, open_image("t.hdf") + [

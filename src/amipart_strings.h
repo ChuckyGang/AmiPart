@@ -1622,8 +1622,16 @@
 #define MSG_CLI_INFO_PFSFN_NOT_MOUNTED 1616
 #define MSG_CLI_INFO_PFSFN_OTHER_FMT 1617
 #define MSG_CLI_INFO_PFSFN_NO_ANSWER_FMT 1618
+#define MSG_PV_MBR_OVERLAP_TITLE     1619
+#define MSG_PV_MBR_OVERLAP_LINE_FMT  1620
+#define MSG_PV_MBR_OVERLAP_BODY_FMT  1621
+#define MSG_PV_MBR_OVERLAP_GADGETS   1622
+#define MSG_PV_MBR_OVERLAP_FAILED    1623
+#define MSG_PV_MBR_OVERLAP_TAG       1624
+#define MSG_CLI_INFO_MBR_OVERLAP_FMT 1625
+#define MSG_CLI_INFO_MBR_OVERLAP_WARN 1626
 
-#define MSG_COUNT 1619
+#define MSG_COUNT 1627
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3254,5 +3262,13 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1616 MSG_CLI_INFO_PFSFN_NOT_MOUNTED */ "not mounted",
     /* 1617 MSG_CLI_INFO_PFSFN_OTHER_FMT */ "%s: is mounted from elsewhere (%s)",
     /* 1618 MSG_CLI_INFO_PFSFN_NO_ANSWER_FMT */ "mounted as %s:, the handler did not answer (error %ld)",
+    /* 1619 MSG_PV_MBR_OVERLAP_TITLE */ "Old PC partition table",
+    /* 1620 MSG_PV_MBR_OVERLAP_LINE_FMT */ "  %s (%s), blocks %lu-%lu: same blocks as %s\n",
+    /* 1621 MSG_PV_MBR_OVERLAP_BODY_FMT */ "Block 0 of this disk still holds a PC partition table\n(MBR) from before the disk was set up for the Amiga.\nIt lists a partition on blocks that an Amiga partition\nnow uses:\n\n%s\nA PC, Mac or Linux machine will take the disk for a PC\ndisk, mount the old partition and may write into the\nAmiga partition.\n\nRemove these entries from the PC partition table?\nOnly block 0 is changed. The RDB and the Amiga\npartitions are not touched.",
+    /* 1622 MSG_PV_MBR_OVERLAP_GADGETS */ "Remove|Keep",
+    /* 1623 MSG_PV_MBR_OVERLAP_FAILED */ "Could not write block 0.\nThe PC partition table is unchanged.",
+    /* 1624 MSG_PV_MBR_OVERLAP_TAG */ " OVERLAP",
+    /* 1625 MSG_CLI_INFO_MBR_OVERLAP_FMT */ "SAME BLOCKS AS %s",
+    /* 1626 MSG_CLI_INFO_MBR_OVERLAP_WARN */ "WARNING: the PC partition table (MBR) lists a partition on the blocks of\nan Amiga partition - a leftover from before the RDB was written. A PC\nwill mount it and may write into the Amiga partition. Remove the entry\nwith DELMBR NAME=MBRn.\n",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */
