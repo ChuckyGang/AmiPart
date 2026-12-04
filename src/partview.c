@@ -2377,14 +2377,25 @@ static void localize_partview_menu(void)
 /* Returns TRUE if any pending partition could NOT be mounted live (format  */
 /* skipped or failed) - the caller should then still require a reboot.      */
 /* ------------------------------------------------------------------ */
+#define PV_FMT_NOTE_MAX 6   /* more formats than this: one line each */
 static BOOL format_pending_partitions(struct Window *win, struct BlockDev *bd,
                                       struct RDBInfo *rdb)
 {
-    char  report[512];
+    /* Static: one line (or two, with the formatter's note) per partition.
+       The old 512-byte stack buffer held three OS-formatted PFS3 entries,
+       so the fourth was formatted but never listed (issue #18). */
+    static char report[6144];
     ULONG rlen = 0;
-    UWORD i;
+    UWORD i, pending = 0;
     int   any  = 0;
     BOOL  need_reboot = FALSE;
+    BOOL  cut  = FALSE;
+
+    /* Many partitions at once: leave out the per-partition note so the
+       requester still fits a 200-line screen. */
+    for (i = 0; i < rdb->num_parts; i++)
+        if (rdb->parts[i].want_format && rdb->parts[i].volume_name[0] != '\0')
+            pending++;
 
     report[0] = '\0';
     for (i = 0; i < rdb->num_parts; i++) {
@@ -2403,7 +2414,7 @@ static BOOL format_pending_partitions(struct Window *win, struct BlockDev *bd,
                 ULONG ll;
                 DP_SNPRINTF(line, GS(MSG_PV_FMT_FORMATTED),
                         mounted[0] ? mounted : pi->drive_name, pi->volume_name);
-                if (note[0]) {
+                if (note[0] && pending <= PV_FMT_NOTE_MAX) {
                     ll = strlen(line);
                     snprintf(line + ll, sizeof(line) - ll, "%s\n", note);
                 }
@@ -2414,8 +2425,13 @@ static BOOL format_pending_partitions(struct Window *win, struct BlockDev *bd,
                 need_reboot = TRUE;   /* not mounted - reboot to pick it up */
             }
         }
-        if (rlen + strlen(line) < sizeof(report) - 1)
+        if (rlen + strlen(line) < sizeof(report) - 5)
             rlen += (ULONG)sprintf(report + rlen, "%s", line);
+        else if (!cut) {
+            /* never drop entries silently */
+            rlen += (ULONG)sprintf(report + rlen, "...\n");
+            cut = TRUE;
+        }
         pi->want_format = 0;   /* handled - don't retry on the next write */
     }
 
@@ -2424,9 +2440,9 @@ static BOOL format_pending_partitions(struct Window *win, struct BlockDev *bd,
         es.es_StructSize   = sizeof(es);
         es.es_Flags        = 0;
         es.es_Title        = (UBYTE *)AMIPART_VERTITLE;
-        es.es_TextFormat   = (UBYTE *)report;
+        es.es_TextFormat   = (UBYTE *)"%s";   /* names may contain '%' */
         es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-        EasyRequest(win, &es, NULL);
+        EasyRequest(win, &es, NULL, (IPTR)report);
     }
     return need_reboot;
 }
@@ -2508,15 +2524,16 @@ static BOOL name_eq_ci(const char *a, const char *b)
 /* ------------------------------------------------------------------ */
 static BOOL unmount_deleted_partitions(struct Window *win, struct BlockDev *bd, struct RDBInfo *rdb)
 {
-    char  report[512];
+    static char report[2048];   /* one line per deleted partition */
     ULONG rlen = 0;
     UWORD i, k;
     int   any = 0;
     BOOL  need_reboot = FALSE;
+    BOOL  cut = FALSE;
 
 #ifdef AMIPART_HOST
     /* Nothing from this disk is mounted on the host: no report. */
-    (void)win; (void)bd; (void)rdb; (void)i; (void)k; (void)any; (void)rlen; (void)report;
+    (void)win; (void)bd; (void)rdb; (void)i; (void)k; (void)any; (void)rlen; (void)report; (void)cut;
     s_unmount_count = 0;
     if (!need_reboot) return FALSE;
 #endif
@@ -2540,8 +2557,13 @@ static BOOL unmount_deleted_partitions(struct Window *win, struct BlockDev *bd, 
             DP_SNPRINTF(line, GS(MSG_PV_STILL_MOUNTED), nm, err);
             need_reboot = TRUE;
         }
-        if (rlen + strlen(line) < sizeof(report) - 1)
+        if (rlen + strlen(line) < sizeof(report) - 5)
             rlen += (ULONG)sprintf(report + rlen, "%s", line);
+        else if (!cut) {
+            /* never drop entries silently */
+            rlen += (ULONG)sprintf(report + rlen, "...\n");
+            cut = TRUE;
+        }
     }
     s_unmount_count = 0;
 
@@ -2550,9 +2572,9 @@ static BOOL unmount_deleted_partitions(struct Window *win, struct BlockDev *bd, 
         es.es_StructSize   = sizeof(es);
         es.es_Flags        = 0;
         es.es_Title        = (UBYTE *)AMIPART_VERTITLE;
-        es.es_TextFormat   = (UBYTE *)report;
+        es.es_TextFormat   = (UBYTE *)"%s";   /* names may contain '%' */
         es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-        EasyRequest(win, &es, NULL);
+        EasyRequest(win, &es, NULL, (IPTR)report);
     }
     return need_reboot;
 }
