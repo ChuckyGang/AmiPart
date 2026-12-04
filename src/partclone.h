@@ -76,19 +76,22 @@ BOOL PartClone_RestoreToPart(struct BlockDev *bd, struct RDBInfo *rdb,
                              MoveProgressFn progress_fn, void *progress_ud,
                              char *err_buf, ULONG ebsz);
 
-/* Validate that a partition occupying cylinders [low..high] with geometry
-   h x s fits within drdb's disk and overlaps no partition except skip_idx
-   (pass -1 to check against all).  Overlap is checked in physical 512-byte
-   block space, so differing per-partition geometries compare correctly.
+/* Validate that a partition occupying cylinders [low..high], each cylinder
+   bpc 512-byte device blocks (heads x sectors x DE_SIZEBLOCK/512 of the
+   partition being placed - NOT necessarily the RDB's cylinder), fits within
+   drdb's usable area and overlaps no partition except skip_idx (pass -1 to
+   check against all).  Everything is compared in device blocks, so
+   partitions with their own geometry / block size compare correctly.
    Returns TRUE if the placement is valid. */
 BOOL PartClone_ValidateFootprint(const struct RDBInfo *drdb,
-                                 ULONG low, ULONG high, ULONG h, ULONG s,
+                                 ULONG low, ULONG high, ULONG bpc,
                                  int skip_idx, char *err_buf, ULONG ebsz);
 
-/* Find a starting cylinder for a NEW partition of cyl_span cylinders (with
-   geometry h x s) that fits a free gap on drdb.  Returns TRUE + *low_out. */
+/* Find a starting cylinder for a NEW partition of cyl_span cylinders of bpc
+   device blocks each that fits a free gap on drdb.  Returns TRUE + *low_out
+   (in cylinders of bpc blocks). */
 BOOL PartClone_FindGap(const struct RDBInfo *drdb, ULONG cyl_span,
-                       ULONG h, ULONG s, ULONG *low_out);
+                       ULONG bpc, ULONG *low_out);
 
 /* Does the destination disk need the filesystem driver for dostype copied
    from the source?  Returns:

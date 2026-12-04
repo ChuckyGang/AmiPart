@@ -281,7 +281,7 @@ ULONG RDB_LastMetaBlock(const struct RDBInfo *rdb);
 #define RDBW_INVALID   1   /* no valid RDB in memory                     */
 #define RDBW_COUNTS    2   /* num_parts / num_fs beyond the arrays       */
 #define RDBW_TRUNC     3   /* damaged chain not acknowledged             */
-#define RDBW_RANGE     4   /* a partition lies outside lo_cyl..hi_cyl    */
+#define RDBW_RANGE     4   /* a partition lies outside lo_cyl..hi_cyl (in blocks) */
 #define RDBW_OVERLAP   5   /* two partitions overlap                     */
 #define RDBW_OVERFLOW  6   /* metadata spills into the first partition   */
 #define RDBW_NOMEM     7
@@ -334,6 +334,30 @@ UQUAD RDB_PartEndBlock(const struct RDBInfo *rdb, const struct PartInfo *pi);
 UQUAD RDB_PartStartBlock(const struct RDBInfo *rdb, const struct PartInfo *pi);
 /* First block after the RDB's last usable cylinder (hi_cyl). */
 UQUAD RDB_DiskEndBlock(const struct RDBInfo *rdb);
+/* 512-byte device blocks in one cylinder of partition pi (its own heads /
+   sectors / DE_SIZEBLOCK, falling back to the RDB's); 0 = geometry unknown.
+   A partition's cylinder NUMBERS only mean something together with this:
+   compare [RDB_PartStartBlock, RDB_PartEndBlock) ranges, never cylinders of
+   two partitions (or of a partition and the RDB). */
+UQUAD RDB_PartCylBlocks(const struct RDBInfo *rdb, const struct PartInfo *pi);
+/* TRUE when device blocks [start, end) lie inside the RDB's usable cylinders
+   (lo_cyl..hi_cyl) - the rule RDB_Write applies to every partition. */
+BOOL  RDB_RangeUsable(const struct RDBInfo *rdb, UQUAD start, UQUAD end);
+/* Index of the first partition that shares a block with [start, end), or -1.
+   skip (may be NULL) is left out: the partition being edited / moved. */
+WORD  RDB_FindOverlap(const struct RDBInfo *rdb, UQUAD start, UQUAD end,
+                      const struct PartInfo *skip);
+/* Highest end cylinder (in pi's OWN cylinders) a partition with pi's geometry
+   starting at cylinder lo can have without running into the next partition
+   or past the RDB's last usable cylinder.  Below lo = no room at all. */
+ULONG RDB_PartMaxHighCyl(const struct RDBInfo *rdb, const struct PartInfo *pi,
+                         ULONG lo);
+/* Would RDB_Write(bd, rdb) be refused before it writes anything (partition
+   outside the usable area, overlap, metadata overflow, damaged chain...)?
+   Touches no disk block.  On FALSE the reason is in bd->last_write_fail etc.,
+   exactly as after RDB_Write - RDB_WriteFailText() explains it.  Call it
+   BEFORE changing anything on the disk that the table must follow. */
+BOOL  RDB_WriteCheck(struct BlockDev *bd, const struct RDBInfo *rdb);
 /* Returns number of errors found (0 = PASS). */
 ULONG RDB_IntegrityCheck(struct BlockDev *bd, const struct RDBInfo *rdb,
                          RDB_CheckFn fn, void *ud);

@@ -112,7 +112,8 @@ BOOL PART_CanMove(const struct RDBInfo *rdb, const struct PartInfo *pi,
                   char *err_buf)
 {
     ULONG cyl_count, new_high_cyl;
-    UWORD i;
+    UQUAD cb, start, len, disk_end;
+    WORD  hit;
 
     if (pi->high_cyl < pi->low_cyl) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PM_INVALID_CYL_RANGE),
@@ -120,9 +121,25 @@ BOOL PART_CanMove(const struct RDBInfo *rdb, const struct PartInfo *pi,
         return FALSE;
     }
 
-    cyl_count   = pi->high_cyl - pi->low_cyl + 1;
-    new_high_cyl = new_low_cyl + cyl_count - 1;
+    /* Everything below is decided in DEVICE BLOCKS (UQUAD): the partition
+       counts cylinders of its own size (heads / sectors / DE_SIZEBLOCK), the
+       RDB and the other partitions in theirs, and a huge target cylinder
+       must not wrap round to a small block number. */
+    cyl_count = pi->high_cyl - pi->low_cyl + 1;       /* 0 = wrapped: 2^32 */
+    cb        = RDB_PartCylBlocks(rdb, pi);
+    if (cb == 0 || cb > 0xFFFFFFFFULL) {
+        snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PM_INVALID_GEOMETRY),
+                (unsigned long)(pi->heads   > 0 ? pi->heads   : rdb->heads),
+                (unsigned long)(pi->sectors > 0 ? pi->sectors : rdb->sectors));
+        return FALSE;
+    }
+    if (cyl_count == 0) {
+        snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PM_INVALID_CYL_RANGE),
+                (unsigned long)pi->low_cyl, (unsigned long)pi->high_cyl);
+        return FALSE;
+    }
 
+    new_high_cyl = new_low_cyl + cyl_count - 1;       /* checked below */
     if (new_high_cyl_out) *new_high_cyl_out = new_high_cyl;
 
     if (new_low_cyl == pi->low_cyl) {
@@ -131,14 +148,22 @@ BOOL PART_CanMove(const struct RDBInfo *rdb, const struct PartInfo *pi,
         return FALSE;
     }
 
-    if (new_low_cyl < rdb->lo_cyl) {
+    disk_end = RDB_DiskEndBlock(rdb);
+    start    = (UQUAD)new_low_cyl * cb;               /* both < 2^32: exact */
+    len      = (UQUAD)cyl_count   * cb;
+
+    /* Below the first partitionable cylinder, or on the RDB's own blocks
+       (the only bound there is when rdb_LoCylinder is 0). */
+    if (start < (UQUAD)rdb->lo_cyl * rdb->heads * rdb->sectors ||
+        start <= (UQUAD)RDB_LastMetaBlock(rdb)) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE,
                 GS(MSG_PM_START_BELOW_LOWEST),
                 (unsigned long)new_low_cyl, (unsigned long)rdb->lo_cyl);
         return FALSE;
     }
 
-    if (new_high_cyl > rdb->hi_cyl) {
+    if (new_low_cyl > 0xFFFFFFFFUL - (cyl_count - 1) ||   /* end cyl wraps */
+        start >= disk_end || len > disk_end - start) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE,
                 GS(MSG_PM_END_EXCEEDS_DISK),
                 (unsigned long)new_high_cyl, (unsigned long)rdb->hi_cyl);
@@ -146,18 +171,23 @@ BOOL PART_CanMove(const struct RDBInfo *rdb, const struct PartInfo *pi,
     }
 
     /* Check for overlap with every other partition */
-    for (i = 0; i < rdb->num_parts; i++) {
-        const struct PartInfo *other = &rdb->parts[i];
-        if (other == pi) continue;
-        if (new_low_cyl <= other->high_cyl && new_high_cyl >= other->low_cyl) {
-            snprintf(err_buf, ENGINE_ERRBUF_SIZE,
-                    GS(MSG_PM_POSITION_OVERLAPS),
-                    (unsigned long)new_low_cyl, (unsigned long)new_high_cyl,
-                    other->drive_name,
-                    (unsigned long)other->low_cyl,
-                    (unsigned long)other->high_cyl);
-            return FALSE;
-        }
+    hit = RDB_FindOverlap(rdb, start, start + len, pi);
+    if (hit >= 0) {
+        const struct PartInfo *other = &rdb->parts[hit];
+        snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                GS(MSG_PM_POSITION_OVERLAPS),
+                (unsigned long)new_low_cyl, (unsigned long)new_high_cyl,
+                other->drive_name,
+                (unsigned long)other->low_cyl,
+                (unsigned long)other->high_cyl);
+        return FALSE;
+    }
+
+    /* The engines address the disk with 32-bit block numbers. */
+    if (start + len > 0xFFFFFFFFULL ||
+        RDB_PartEndBlock(rdb, pi) > 0xFFFFFFFFULL) {
+        snprintf(err_buf, ENGINE_ERRBUF_SIZE, "%s", GS(MSG_PM_BEYOND_32BIT));
+        return FALSE;
     }
 
     return TRUE;
@@ -218,15 +248,17 @@ BOOL PART_Move(struct BlockDev *bd, const struct RDBInfo *rdb,
         return FALSE;
     }
 
-    phys_base_old = old_low     * heads * sectors * phys_per_lb;
-    phys_base_new = new_low_cyl * heads * sectors * phys_per_lb;
-    phys_count    = cyl_count   * heads * sectors * phys_per_lb;
-
-    /* Re-validate (should have been checked by PART_CanMove already) */
+    /* Re-validate (should have been checked by PART_CanMove already).  It
+       also guarantees that old and new extent fit 32-bit block numbers, so
+       the products below cannot wrap. */
     {
         if (!PART_CanMove(rdb, pi, new_low_cyl, NULL, err_buf))
             return FALSE;
     }
+
+    phys_base_old = old_low     * heads * sectors * phys_per_lb;
+    phys_base_new = new_low_cyl * heads * sectors * phys_per_lb;
+    phys_count    = cyl_count   * heads * sectors * phys_per_lb;
 
     /* Never relocate a filesystem under a live handler. */
     if (!PART_TakeOffline(bd, rdb, pi, err_buf)) return FALSE;
@@ -467,8 +499,20 @@ BOOL PART_Zero(struct BlockDev *bd, const struct RDBInfo *rdb,
         return FALSE;
     }
 
+    /* 32-bit block numbers here (and in PART_TakeOffline): refuse what
+       would wrap round to the start of the disk. */
+    if (pi->high_cyl < pi->low_cyl ||
+        RDB_PartEndBlock(rdb, pi) > 0xFFFFFFFFULL) {
+        if (pi->high_cyl < pi->low_cyl)
+            snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PM_INVALID_CYL_RANGE),
+                    (unsigned long)pi->low_cyl, (unsigned long)pi->high_cyl);
+        else
+            snprintf(err_buf, ENGINE_ERRBUF_SIZE, "%s", GS(MSG_PM_BEYOND_32BIT));
+        return FALSE;
+    }
+
     /* The envelope counts in DE_SIZEBLOCK-sized blocks; the device in 512s
-       (same scale as PART_Move and rdb.c part_phys_span). */
+       (same scale as PART_Move and RDB_PartStartBlock). */
     /* Zeroing under a live handler: it would write its cached blocks back. */
     if (!PART_TakeOffline(bd, rdb, pi, err_buf)) return FALSE;
 

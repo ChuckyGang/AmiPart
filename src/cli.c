@@ -581,6 +581,35 @@ static BOOL cli_write_rdb(struct BlockDev *bd, struct RDBInfo *rdb)
     return ok;
 }
 
+/* GROW / SHRINK change the filesystem first and write the table after.
+   Apply RDB_Write's own rules to the NEW table before anything is touched,
+   so one that would be refused (overlap, range, metadata room, damaged
+   chain) stops the command while filesystem and table still agree. */
+static BOOL cli_resize_precheck(struct BlockDev *bd, struct RDBInfo *rdb,
+                                struct PartInfo *pi, ULONG new_hi)
+{
+    static char why[256];
+    ULONG old_hi = pi->high_cyl;
+    BOOL  ok;
+
+    pi->high_cyl = new_hi;
+    ok = RDB_WriteCheck(bd, rdb);
+    why[0] = '\0';
+    if (!ok) {
+        if (bd->last_write_refused_trunc) {
+            strncpy(why, GS(MSG_CLI_TRUNC_REFUSED), sizeof(why) - 1);
+            why[sizeof(why) - 1] = '\0';
+        } else
+            RDB_WriteFailText(bd, rdb, why, sizeof(why));
+    }
+    pi->high_cyl = old_hi;
+    if (!ok) {
+        DP_SNPRINTF(outbuf, GS(MSG_RESIZE_PRECHECK_FMT), why);
+        cli_puts(outbuf);
+    }
+    return ok;
+}
+
 static BOOL ask_yn(const char *question, BOOL force)
 {
     char buf[8];
@@ -1697,21 +1726,20 @@ static LONG cmd_grow(const char *devname, ULONG unit, BOOL force,
 
     heads    = pi->heads   > 0 ? pi->heads   : s_rdb->heads;
     sectors  = pi->sectors > 0 ? pi->sectors : s_rdb->sectors;
-    blks_cyl = heads * sectors;
+    /* 512-byte DEVICE blocks per cylinder: a partition with DE_SIZEBLOCK
+       1024+ (the OS 3.2 tools on large disks) counts its heads x sectors in
+       blocks of that size. */
+    blks_cyl = heads * sectors
+               * ((pi->block_size >= 1024) ? (pi->block_size / 512) : 1);
     if (blks_cyl == 0) {
         DP_SNPRINTF(outbuf, GS(MSG_SCR_GROW_BAD_SIZE_FMT), size_s);
         cli_puts(outbuf);
         RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_ERROR;
     }
 
-    /* Max cylinder we may grow into: disk end, capped by the next partition. */
-    gap_max = s_rdb->hi_cyl;
-    for (i = 0; i < s_rdb->num_parts; i++) {
-        struct PartInfo *ex = &s_rdb->parts[i];
-        if (ex == pi) continue;
-        if (ex->low_cyl > pi->high_cyl && ex->low_cyl - 1 < gap_max)
-            gap_max = ex->low_cyl - 1;
-    }
+    /* Max cylinder we may grow into: disk end, capped by the next partition
+       (found by device block - the neighbours may count other cylinders). */
+    gap_max = RDB_PartMaxHighCyl(s_rdb, pi, pi->low_cyl);
     if (gap_max <= pi->high_cyl) {
         DP_SNPRINTF(outbuf, GS(MSG_SCR_GROW_NO_SPACE_FMT), pi->drive_name);
         cli_puts(outbuf);
@@ -1749,6 +1777,10 @@ static LONG cmd_grow(const char *devname, ULONG unit, BOOL force,
     DP_SNPRINTF(outbuf, GS(MSG_SCR_GROW_PLAN_FMT),
             pi->drive_name, (ULONG)old_hi, (ULONG)new_hi, szbuf);
     cli_puts(outbuf);
+
+    if (!cli_resize_precheck(bd, s_rdb, pi, new_hi)) {
+        RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_ERROR;
+    }
 
     cli_puts(GS(MSG_RESIZE_NO_WARRANTY)); cli_puts("\n");
     DP_SNPRINTF(outbuf, GS(MSG_SCR_GROW_ASK), pi->drive_name);
@@ -1802,7 +1834,7 @@ static LONG cmd_grow(const char *devname, ULONG unit, BOOL force,
         /* Only remount if we unmounted; under NOUNMOUNT the handler was
            only Inhibited and has already been released by the grow routine. */
         if (!no_unmount)
-            RemountPartition(bd, pi, mnt, rmerr, sizeof(rmerr));
+            RemountPartition(bd, s_rdb, pi, mnt, rmerr, sizeof(rmerr));
         DP_SNPRINTF(outbuf, GS(MSG_SCR_GROW_FAIL_FMT), diag);
         cli_puts(outbuf);
         RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_ERROR;
@@ -1830,7 +1862,7 @@ static LONG cmd_grow(const char *devname, ULONG unit, BOOL force,
     if (fskind == CLI_GROW_FFS && !no_unmount) {
         DP_SNPRINTF(step, GS(MSG_GROW_PROG_REMOUNTING_FMT), pi->drive_name);
         cli_grow_progress(NULL, step);
-        if (RemountPartition(bd, pi, mnt, rmerr, sizeof(rmerr))) {
+        if (RemountPartition(bd, s_rdb, pi, mnt, rmerr, sizeof(rmerr))) {
             MaterializeVolume(mnt);
             DP_SNPRINTF(outbuf, GS(MSG_SCR_GROW_REMOUNTED_FMT), pi->drive_name);
             cli_puts(outbuf);
@@ -1967,7 +1999,11 @@ static LONG cmd_shrink(const char *devname, ULONG unit, BOOL force,
 
     heads    = pi->heads   > 0 ? pi->heads   : s_rdb->heads;
     sectors  = pi->sectors > 0 ? pi->sectors : s_rdb->sectors;
-    blks_cyl = heads * sectors;
+    /* 512-byte DEVICE blocks per cylinder: a partition with DE_SIZEBLOCK
+       1024+ (the OS 3.2 tools on large disks) counts its heads x sectors in
+       blocks of that size. */
+    blks_cyl = heads * sectors
+               * ((pi->block_size >= 1024) ? (pi->block_size / 512) : 1);
     ncyl     = pi->high_cyl - pi->low_cyl + 1;
     if (blks_cyl == 0 || ncyl == 0) {
         DP_SNPRINTF(outbuf, GS(MSG_SHR_BAD_SIZE_FMT), size_s);
@@ -2057,6 +2093,10 @@ static LONG cmd_shrink(const char *devname, ULONG unit, BOOL force,
             pi->drive_name, (ULONG)old_hi, (ULONG)new_hi, szbuf);
     cli_puts(outbuf);
 
+    if (!cli_resize_precheck(bd, s_rdb, pi, new_hi)) {
+        RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_ERROR;
+    }
+
     cli_puts(GS(MSG_RESIZE_NO_WARRANTY)); cli_puts("\n");
     DP_SNPRINTF(outbuf, GS(MSG_SHR_ASK), pi->drive_name);
     if (!ask_yn(outbuf, force)) {
@@ -2095,7 +2135,7 @@ static LONG cmd_shrink(const char *devname, ULONG unit, BOOL force,
         strncpy(diag, outbuf, sizeof(diag) - 1); diag[sizeof(diag) - 1] = '\0';
         pi->high_cyl = old_hi;
         if (!no_unmount)
-            RemountPartition(bd, pi, mnt, rmerr, sizeof(rmerr));
+            RemountPartition(bd, s_rdb, pi, mnt, rmerr, sizeof(rmerr));
         DP_SNPRINTF(outbuf, GS(MSG_SHR_FAIL_FMT), diag);
         cli_puts(outbuf);
         RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_ERROR;
@@ -2123,7 +2163,7 @@ static LONG cmd_shrink(const char *devname, ULONG unit, BOOL force,
     if (fskind == CLI_GROW_FFS && !no_unmount) {
         DP_SNPRINTF(step, GS(MSG_GROW_PROG_REMOUNTING_FMT), pi->drive_name);
         cli_grow_progress(NULL, step);
-        if (RemountPartition(bd, pi, mnt, rmerr, sizeof(rmerr))) {
+        if (RemountPartition(bd, s_rdb, pi, mnt, rmerr, sizeof(rmerr))) {
             MaterializeVolume(mnt);
             DP_SNPRINTF(outbuf, GS(MSG_SHR_REMOUNTED_FMT), pi->drive_name);
             cli_puts(outbuf);
@@ -2741,7 +2781,7 @@ static LONG cmd_zeropart(const char *devname, ULONG unit, BOOL force,
     struct PartInfo *pi = NULL;
     char   name[32], err_buf[ENGINE_ERRBUF_SIZE];
     UWORD  nlen, i;
-    ULONG  heads, sectors, total_blocks;
+    ULONG  total_blocks;
     BOOL   ok;
 
     if (!name_s || !name_s[0])
@@ -2781,9 +2821,9 @@ static LONG cmd_zeropart(const char *devname, ULONG unit, BOOL force,
         RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_OK;
     }
 
-    heads   = pi->heads   > 0 ? pi->heads   : s_rdb->heads;
-    sectors = pi->sectors > 0 ? pi->sectors : s_rdb->sectors;
-    total_blocks = (pi->high_cyl - pi->low_cyl + 1) * heads * sectors;
+    /* device blocks, as PART_Zero counts them */
+    total_blocks = (ULONG)(RDB_PartEndBlock(s_rdb, pi) -
+                           RDB_PartStartBlock(s_rdb, pi));
 
     DP_SNPRINTF(outbuf, GS(MSG_CLI_ZEROPART_WRITING_FMT),
                 pi->drive_name, (unsigned long)total_blocks);

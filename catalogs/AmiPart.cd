@@ -5036,3 +5036,18 @@ SAME BLOCKS AS %s
 MSG_CLI_INFO_MBR_OVERLAP_WARN
 WARNING: the PC partition table (MBR) lists a partition on the blocks of\nan Amiga partition - a leftover from before the RDB was written. A PC\nwill mount it and may write into the Amiga partition. Remove the entry\nwith DELMBR NAME=MBRn.\n
 ;
+MSG_RDBC_ERR_META_IN_PART_FMT
+  ERROR: RDB blocks reach block %lu, but partition %s starts at block %lu
+;
+MSG_RESIZE_PRECHECK_FMT
+The partition table would be refused afterwards -\nnothing was changed.\n%s
+;
+MSG_PM_BEYOND_32BIT
+The partition reaches past block 4294967295 (2 TB).\nThis operation cannot address it.
+;
+MSG_MOVE_BAD_CYL
+Enter the new start cylinder as a plain number.
+;
+MSG_QF_NO_GEOMETRY
+No heads / sectors known for this partition - cannot mount it.
+;

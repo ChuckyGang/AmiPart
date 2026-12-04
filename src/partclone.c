@@ -164,61 +164,72 @@ static ULONG pc_part_base(const struct PartInfo *pi, ULONG dh, ULONG ds)
 /* Footprint validation (physical 512-byte block space)               */
 /* ------------------------------------------------------------------ */
 BOOL PartClone_ValidateFootprint(const struct RDBInfo *drdb,
-                                 ULONG low, ULONG high, ULONG h, ULONG s,
+                                 ULONG low, ULONG high, ULONG bpc,
                                  int skip_idx, char *err_buf, ULONG ebsz)
 {
-    UWORD i;
-    (void)h; (void)s;
+    UQUAD start = (UQUAD)low * bpc;
+    UQUAD end   = ((UQUAD)high + 1) * bpc;
+    WORD  hit;
 
-    /* Mirror RDB_Write's own accept/reject rules EXACTLY (cylinder space,
-       against the RDB's usable lo_cyl/hi_cyl), so a placement this function
-       approves can never be bounced by RDB_Write after the data is already
-       copied - which is what happened when this checked physical blocks
-       against total cylinders instead of the RDB's reserved hi_cyl. */
-    if (high < low ||
-        (drdb->lo_cyl > 0 && low  < drdb->lo_cyl) ||
-        (drdb->hi_cyl > 0 && high > drdb->hi_cyl)) {
+    /* Same accept/reject rules as RDB_Write (device blocks, against the
+       RDB's usable lo_cyl..hi_cyl area and every other partition's real
+       extent), so a placement this function approves is not bounced by
+       RDB_Write after the data is already copied.  On top of that the
+       engines address 32-bit block numbers, and the RDB's own blocks are
+       off limits whatever rdb_LoCylinder says. */
+    if (high < low || bpc == 0 || end > 0xFFFFFFFFULL ||
+        !RDB_RangeUsable(drdb, start, end) ||
+        start <= (UQUAD)RDB_LastMetaBlock(drdb)) {
         snprintf(err_buf, ebsz, GS(MSG_PC_OVERLAP_FMT),
                  "disk end", (unsigned long)low, (unsigned long)high);
         return FALSE;
     }
-    for (i = 0; i < drdb->num_parts; i++) {
-        const struct PartInfo *p = &drdb->parts[i];
-        if ((int)i == skip_idx) continue;
-        if (low <= p->high_cyl && p->low_cyl <= high) {
-            snprintf(err_buf, ebsz, GS(MSG_PC_OVERLAP_FMT),
-                     p->drive_name, (unsigned long)p->low_cyl,
-                     (unsigned long)p->high_cyl);
-            return FALSE;
-        }
+    hit = RDB_FindOverlap(drdb, start, end,
+                          (skip_idx >= 0 && skip_idx < (int)drdb->num_parts)
+                          ? &drdb->parts[skip_idx] : NULL);
+    if (hit >= 0) {
+        const struct PartInfo *p = &drdb->parts[hit];
+        snprintf(err_buf, ebsz, GS(MSG_PC_OVERLAP_FMT),
+                 p->drive_name, (unsigned long)p->low_cyl,
+                 (unsigned long)p->high_cyl);
+        return FALSE;
     }
     return TRUE;
 }
 
 BOOL PartClone_FindGap(const struct RDBInfo *drdb, ULONG cyl_span,
-                       ULONG h, ULONG s, ULONG *low_out)
+                       ULONG bpc, ULONG *low_out)
 {
-    /* Scan candidate low cylinders from the RDB's low usable cyl upward,
-       jumping past each occupied partition; O(parts^2) but parts<=64. */
-    ULONG cand = drdb->lo_cyl;
+    /* Scan candidate start cylinders (of bpc blocks each) from the RDB's
+       first usable block upward, jumping past each partition in the way;
+       O(parts^2) but parts<=64. */
+    UQUAD disk_end = RDB_DiskEndBlock(drdb);
+    UQUAD from, cand;
     char  scratch[80];
-    while (cand + cyl_span - 1 <= drdb->hi_cyl) {
-        if (PartClone_ValidateFootprint(drdb, cand, cand + cyl_span - 1,
-                                        h, s, -1, scratch, sizeof(scratch))) {
-            *low_out = cand;
+    UWORD guard;
+
+    if (bpc == 0 || cyl_span == 0) return FALSE;
+    from = (UQUAD)drdb->lo_cyl * drdb->heads * drdb->sectors;
+    if (from <= (UQUAD)RDB_LastMetaBlock(drdb))
+        from = (UQUAD)RDB_LastMetaBlock(drdb) + 1;
+    cand = (from + bpc - 1) / bpc;                  /* round up to a cylinder */
+
+    for (guard = 0; guard <= drdb->num_parts; guard++) {
+        UQUAD start = cand * bpc;
+        UQUAD end   = start + (UQUAD)cyl_span * bpc;
+        WORD  hit;
+        if (cand > 0xFFFFFFFFULL || end > disk_end || end > 0xFFFFFFFFULL)
+            break;
+        if (PartClone_ValidateFootprint(drdb, (ULONG)cand,
+                                        (ULONG)cand + cyl_span - 1, bpc, -1,
+                                        scratch, sizeof(scratch))) {
+            *low_out = (ULONG)cand;
             return TRUE;
         }
-        /* advance past the nearest partition that starts at/after cand */
-        {
-            ULONG next = drdb->hi_cyl + 1;
-            UWORD i;
-            for (i = 0; i < drdb->num_parts; i++) {
-                ULONG phi = drdb->parts[i].high_cyl;
-                if (phi >= cand && phi + 1 < next) next = phi + 1;
-            }
-            if (next <= cand) break;
-            cand = next;
-        }
+        /* advance past the partition that is in the way */
+        hit = RDB_FindOverlap(drdb, start, end, NULL);
+        if (hit < 0) break;
+        cand = (RDB_PartEndBlock(drdb, &drdb->parts[hit]) + bpc - 1) / bpc;
     }
     return FALSE;
 }
@@ -443,8 +454,9 @@ BOOL PartClone_RestoreToPart(struct BlockDev *bd, struct RDBInfo *rdb,
                 return FALSE;
             }
         }
+        /* in the dump's cylinder size (== dst's, checked above) */
         if (!PartClone_ValidateFootprint(rdb, dst->low_cyl, new_high,
-                                         hh, ss, didx, err_buf, ebsz))
+                                         hh * ss * spb, didx, err_buf, ebsz))
             return FALSE;
         adopt_hh   = hh;            /* applied to dst only once the copy succeeded */
         adopt_ss   = ss;

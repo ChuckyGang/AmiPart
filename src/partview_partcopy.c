@@ -196,10 +196,9 @@ static WORD pcp_pick_partition_body(struct Window *parent, struct RDBInfo *drdb,
     for (i = 0; i < drdb->num_parts; i++) {
         struct PartInfo *p = &drdb->parts[i];
         char dt[16], sz[20];
-        ULONG hh = p->heads   > 0 ? p->heads   : drdb->heads;
-        ULONG ss = p->sectors > 0 ? p->sectors : drdb->sectors;
         FormatDosType(p->dos_type, dt);
-        FormatSize((UQUAD)(p->high_cyl - p->low_cyl + 1) * hh * ss * 512UL, sz);
+        FormatSize((RDB_PartEndBlock(drdb, p) - RDB_PartStartBlock(drdb, p))
+                   * 512ULL, sz);
         DP_SNPRINTF(rows[i], "%-10s %-8s %s", p->drive_name, dt, sz);
         nodes[i].ln_Name = rows[i];
         nodes[i].ln_Type = NT_USER; nodes[i].ln_Pri = 0;
@@ -421,7 +420,10 @@ static BOOL pcp_copy_body(struct Window *win, struct BlockDev *bd,
             pcp_msg(win, GS(MSG_PCP_TITLE), GS(MSG_PCP_DEST_NO_PARTS));
             RDB_FreeCode(drdb); BlockDev_Close(dest); return FALSE;
         }
-        if (!PartClone_FindGap(drdb, cyl_span, drdb->heads, drdb->sectors, &low)) {
+        /* dbpc = the NEW partition's cylinder in device blocks (destination
+           heads x sectors x the source's DE_SIZEBLOCK/512): the gap search
+           and the footprint check must count in that, not in RDB cylinders. */
+        if (!PartClone_FindGap(drdb, cyl_span, dbpc, &low)) {
             DP_SNPRINTF(body, GS(MSG_PC_NOGAP_FMT), (unsigned long)cyl_span);
             pcp_msg(win, GS(MSG_PCP_TITLE), body);
             RDB_FreeCode(drdb); BlockDev_Close(dest); return FALSE;
@@ -445,8 +447,7 @@ static BOOL pcp_copy_body(struct Window *win, struct BlockDev *bd,
         dpi->max_transfer = 0x0FFFFFFEUL;
         dpi->num_buffer = 30;
         if (!PartClone_ValidateFootprint(drdb, dpi->low_cyl, dpi->high_cyl,
-                                         dpi->heads, dpi->sectors, -1,
-                                         err, sizeof(err))) {
+                                         dbpc, -1, err, sizeof(err))) {
             pcp_msg(win, GS(MSG_PCP_TITLE), err);
             RDB_FreeCode(drdb); BlockDev_Close(dest); return FALSE;
         }
@@ -493,6 +494,16 @@ static BOOL pcp_copy_body(struct Window *win, struct BlockDev *bd,
             if (!PartClone_CopyFS(rdb, drdb, src->dos_type, err, sizeof(err)))
                 pcp_msg(win, GS(MSG_PCP_TITLE), err);   /* non-fatal; warn */
         }
+    }
+
+    /* The blocks are copied first and the table written after: make sure
+       now that the table will be accepted (overlap, room for a copied
+       filesystem driver, ...). */
+    if (!RDB_WriteCheck(dest, drdb)) {
+        RDB_WriteFailText(dest, drdb, err, sizeof(err));
+        DP_SNPRINTF(body, GS(MSG_PCP_FAIL_FMT), err[0] ? err : "RDB");
+        pcp_msg(win, GS(MSG_PCP_TITLE), body);
+        RDB_FreeCode(drdb); BlockDev_Close(dest); return FALSE;
     }
 
     BOOL wrote = FALSE;

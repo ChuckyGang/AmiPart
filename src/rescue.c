@@ -1131,10 +1131,9 @@ static void free_name(const struct RDBInfo *rdb, char *out)
 static void part_range(const struct RDBInfo *rdb, const struct PartInfo *pi,
                        UQUAD *lo, UQUAD *hi)
 {
-    UQUAD cb = (UQUAD)(pi->heads   ? pi->heads   : rdb->heads) *
-                      (pi->sectors ? pi->sectors : rdb->sectors);
-    *lo = cb * pi->low_cyl;
-    *hi = cb * ((UQUAD)pi->high_cyl + 1);
+    /* its own heads / sectors AND DE_SIZEBLOCK (1024+ counts double) */
+    *lo = RDB_PartStartBlock(rdb, pi);
+    *hi = RDB_PartEndBlock(rdb, pi);
 }
 
 /* Load the driver code behind a surviving FSHD block.  Strict: every LSEG
@@ -1337,12 +1336,18 @@ UWORD Rescue_Apply(struct BlockDev *bd, const struct RescueResult *r,
     for (i = 0; i < rdb->num_parts; i++) {
         struct PartInfo *pi = &rdb->parts[i];
         UQUAD lo, hi;
-        if (pi->low_cyl >= 1 && pi->low_cyl < rdb->lo_cyl) rdb->lo_cyl = pi->low_cyl;
-        if (pi->high_cyl > rdb->hi_cyl) {
-            rdb->hi_cyl = pi->high_cyl;
-            if (rdb->cylinders < pi->high_cyl + 1) rdb->cylinders = pi->high_cyl + 1;
-        }
+        UQUAD cb = (UQUAD)rdb->heads * rdb->sectors;
         part_range(rdb, pi, &lo, &hi);
+        /* in RDB cylinders, from the blocks the partition really covers (its
+           own cylinder numbers may count in another geometry / block size) */
+        if (cb > 0 && hi > lo) {
+            UQUAD lc = lo / cb, hc = (hi - 1) / cb;
+            if (lc >= 1 && lc < rdb->lo_cyl) rdb->lo_cyl = (ULONG)lc;
+            if (hc > rdb->hi_cyl && hc < 0xFFFFFFFFULL) {
+                rdb->hi_cyl = (ULONG)hc;
+                if (rdb->cylinders < rdb->hi_cyl + 1) rdb->cylinders = rdb->hi_cyl + 1;
+            }
+        }
         if (lo < first_part) first_part = (ULONG)lo;
     }
     /* RDB_Read keeps the list sorted by start; so do we. */

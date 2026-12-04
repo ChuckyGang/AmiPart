@@ -128,7 +128,8 @@ static void apply_patch(struct DeviceNode *node, const struct FsPatch *fp)
     if (p & 0x0100) node->dn_GlobalVec = fp->global_vec;
 }
 
-static BOOL mount_partition(struct BlockDev *bd, const struct PartInfo *pi,
+static BOOL mount_partition(struct BlockDev *bd, const struct RDBInfo *rdb,
+                            const struct PartInfo *pi,
                             BOOL exact_name, char *mounted_name,
                             char *errbuf, ULONG errlen)
 {
@@ -182,8 +183,16 @@ static BOOL mount_partition(struct BlockDev *bd, const struct PartInfo *pi,
         }
     }
 
-    eff_heads = pi->heads   > 0 ? pi->heads   : 1;
-    eff_secs  = pi->sectors > 0 ? pi->sectors : 1;
+    /* Same fallback chain as RDB_Write(): the partition's own heads /
+       sectors, else the RDB's (script ADDPART leaves them 0 = "the disk's").
+       Never 1 x 1: the handler would be started on block LowCyl of the disk
+       instead of on the partition. */
+    eff_heads = pi->heads   > 0 ? pi->heads   : (rdb ? rdb->heads   : 0);
+    eff_secs  = pi->sectors > 0 ? pi->sectors : (rdb ? rdb->sectors : 0);
+    if (eff_heads == 0 || eff_secs == 0) {
+        set_err(errbuf, errlen, GS(MSG_QF_NO_GEOMETRY));
+        return FALSE;
+    }
 
     /* name / exec-device / unit / flags, then the DosEnvec (indices 4 + DE_x).
        Mirrors RDB_Write()'s environment (rdb.c). */
@@ -238,13 +247,14 @@ static BOOL mount_partition(struct BlockDev *bd, const struct PartInfo *pi,
     return TRUE;
 }
 
-BOOL QuickFormat_Partition(struct BlockDev *bd, const struct PartInfo *pi,
+BOOL QuickFormat_Partition(struct BlockDev *bd, const struct RDBInfo *rdb,
+                           const struct PartInfo *pi,
                            char *mounted_name, char *errbuf, ULONG errlen)
 {
     char mnt[40];
     char withcolon[44];
 
-    if (!MountPartition(bd, pi, mnt, errbuf, errlen))
+    if (!MountPartition(bd, rdb, pi, mnt, errbuf, errlen))
         return FALSE;             /* errbuf already set */
     if (mounted_name) {
         strncpy(mounted_name, mnt, 39);
@@ -376,16 +386,18 @@ void MaterializeVolume(const char *name)
     me->pr_WindowPtr = oldwin;
 }
 
-BOOL MountPartition(struct BlockDev *bd, const struct PartInfo *pi,
+BOOL MountPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
+                    const struct PartInfo *pi,
                     char *mounted_name, char *errbuf, ULONG errlen)
 {
-    return mount_partition(bd, pi, FALSE, mounted_name, errbuf, errlen);
+    return mount_partition(bd, rdb, pi, FALSE, mounted_name, errbuf, errlen);
 }
 
-BOOL RemountPartition(struct BlockDev *bd, const struct PartInfo *pi,
+BOOL RemountPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
+                      const struct PartInfo *pi,
                       char *mounted_name, char *errbuf, ULONG errlen)
 {
-    return mount_partition(bd, pi, TRUE, mounted_name, errbuf, errlen);
+    return mount_partition(bd, rdb, pi, TRUE, mounted_name, errbuf, errlen);
 }
 
 BOOL UnmountDevice(const char *name, char *errbuf, ULONG errlen)

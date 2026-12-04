@@ -1157,7 +1157,7 @@ BOOL Format_Partition(struct BlockDev *bd, const struct RDBInfo *rdb,
         /* Mount it live so the new volume is usable right away (best effort:
            the format itself is complete either way). */
         QuickFormat_EnsureHandler(rdb, pi->dos_type, err2, sizeof(err2));
-        if (MountPartition(bd, pi, mnt, err2, sizeof(err2))) {
+        if (MountPartition(bd, rdb, pi, mnt, err2, sizeof(err2))) {
             const char *nm = mnt[0] ? mnt : pi->drive_name;
             MaterializeVolume(nm);
             if (mounted_name) { strncpy(mounted_name, nm, 39); mounted_name[39] = '\0'; }
@@ -1184,7 +1184,7 @@ BOOL Format_Partition(struct BlockDev *bd, const struct RDBInfo *rdb,
         BOOL ok;
         tnote[0] = '\0';
         ok = QuickFormat_EnsureHandler(rdb, pi->dos_type, err2, sizeof(err2)) &&
-             QuickFormat_Partition(bd, pi, mnt, err2, sizeof(err2));
+             QuickFormat_Partition(bd, rdb, pi, mnt, err2, sizeof(err2));
         if (!ok) {
             if (safe) {
                 set_err(errbuf, errlen, err2);

@@ -467,18 +467,20 @@ BOOL UnmountPartition(struct BlockDev *bd, const char *name,
     (void)bd; (void)name; (void)progress; (void)ud;
     (void)errbuf; (void)errlen; return TRUE;
 }
-BOOL MountPartition(struct BlockDev *bd, const struct PartInfo *pi,
+BOOL MountPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
+                    const struct PartInfo *pi,
                     char *mounted_name, char *errbuf, ULONG errlen)
 {
-    (void)bd; (void)pi;
+    (void)bd; (void)rdb; (void)pi;
     if (mounted_name) mounted_name[0] = 0;
     host_note(errbuf, errlen, "host build: volumes are not mounted");
     return FALSE;
 }
-BOOL RemountPartition(struct BlockDev *bd, const struct PartInfo *pi,
+BOOL RemountPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
+                      const struct PartInfo *pi,
                       char *mounted_name, char *errbuf, ULONG errlen)
 {
-    return MountPartition(bd, pi, mounted_name, errbuf, errlen);
+    return MountPartition(bd, rdb, pi, mounted_name, errbuf, errlen);
 }
 void MaterializeVolume(const char *name) { (void)name; }
 
@@ -490,10 +492,11 @@ BOOL QuickFormat_EnsureHandler(const struct RDBInfo *rdb, ULONG dostype,
     host_note(errbuf, errlen, "quick-format is not available in the host build");
     return FALSE;
 }
-BOOL QuickFormat_Partition(struct BlockDev *bd, const struct PartInfo *pi,
+BOOL QuickFormat_Partition(struct BlockDev *bd, const struct RDBInfo *rdb,
+                           const struct PartInfo *pi,
                            char *mounted_name, char *errbuf, ULONG errlen)
 {
-    (void)bd; (void)pi;
+    (void)bd; (void)rdb; (void)pi;
     if (mounted_name) mounted_name[0] = 0;
     host_note(errbuf, errlen, "quick-format is not available in the host build");
     return FALSE;

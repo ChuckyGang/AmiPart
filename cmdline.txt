@@ -325,9 +325,15 @@ GROW <drive> <size[KMG]|END>
   <size> is the amount to ADD (e.g. 100M); if it exceeds the free space
   after the partition it is clamped to the maximum.  END (or MAX) uses all
   the free space.  The RDB is written immediately (CLI, script and GUI alike);
-  FFS remounts live, SFS/PFS need a reboot.  Should the RDB write fail after
-  the filesystem was already resized, the exact recovery is printed - do not
-  use the disk before following it.  See SCRIPT COMMANDS for the full
+  FFS remounts live, SFS/PFS need a reboot.  Before the filesystem is
+  touched the new partition table is checked the way the write would check
+  it (overlaps, usable range, room for the RDB blocks); a table that would
+  be refused stops GROW and SHRINK with nothing changed.  Should the RDB
+  write still fail after the filesystem was resized (a device error), the
+  exact recovery is printed - do not use the disk before following it.
+  Sizes count the partition's own block size: a partition set up with
+  1024-byte blocks (DE_SIZEBLOCK, as the OS 3.2 tools do on large disks)
+  grows by the amount asked for.  See SCRIPT COMMANDS for the full
   description.
 
   NOUNMOUNT grows the volume in place instead of unmounting it first.  Use
@@ -446,9 +452,11 @@ PARTCLONE=<src> TO=<dst> [TODEV=<device>:<unit>]
   missing there.  Writes the destination RDB itself.
 
 CHECK
-  RDB integrity check: block checksums, partition overlaps (in physical
-  sectors, so odd block sizes are caught too), FSHD/LSEG chains.  Returns
-  WARN when problems were found.
+  RDB integrity check: block checksums, partition overlaps (in device
+  blocks, each partition with its own heads / sectors / block size, so
+  partitions that count other cylinders than the RDB compare correctly),
+  RDB blocks that reach into the first partition, FSHD/LSEG chains.
+  Returns WARN when problems were found.
 
 VERIFY <file> / VERIFYEXT <file>
   Compare the RDB on disk with a BACKUP / BACKUPEXT file.  Read-only.

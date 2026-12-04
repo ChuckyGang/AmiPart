@@ -1630,8 +1630,13 @@
 #define MSG_PV_MBR_OVERLAP_TAG       1624
 #define MSG_CLI_INFO_MBR_OVERLAP_FMT 1625
 #define MSG_CLI_INFO_MBR_OVERLAP_WARN 1626
+#define MSG_RDBC_ERR_META_IN_PART_FMT 1627
+#define MSG_RESIZE_PRECHECK_FMT      1628
+#define MSG_PM_BEYOND_32BIT          1629
+#define MSG_MOVE_BAD_CYL             1630
+#define MSG_QF_NO_GEOMETRY           1631
 
-#define MSG_COUNT 1627
+#define MSG_COUNT 1632
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3270,5 +3275,10 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1624 MSG_PV_MBR_OVERLAP_TAG */ " OVERLAP",
     /* 1625 MSG_CLI_INFO_MBR_OVERLAP_FMT */ "SAME BLOCKS AS %s",
     /* 1626 MSG_CLI_INFO_MBR_OVERLAP_WARN */ "WARNING: the PC partition table (MBR) lists a partition on the blocks of\nan Amiga partition - a leftover from before the RDB was written. A PC\nwill mount it and may write into the Amiga partition. Remove the entry\nwith DELMBR NAME=MBRn.\n",
+    /* 1627 MSG_RDBC_ERR_META_IN_PART_FMT */ "  ERROR: RDB blocks reach block %lu, but partition %s starts at block %lu",
+    /* 1628 MSG_RESIZE_PRECHECK_FMT */ "The partition table would be refused afterwards -\nnothing was changed.\n%s",
+    /* 1629 MSG_PM_BEYOND_32BIT */ "The partition reaches past block 4294967295 (2 TB).\nThis operation cannot address it.",
+    /* 1630 MSG_MOVE_BAD_CYL */ "Enter the new start cylinder as a plain number.",
+    /* 1631 MSG_QF_NO_GEOMETRY */ "No heads / sectors known for this partition - cannot mount it.",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

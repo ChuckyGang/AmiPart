@@ -353,14 +353,8 @@ static void pd_range_show(struct PDRange *r, struct Window *win,
 static ULONG pd_max_hi(const struct RDBInfo *rdb, const struct PartInfo *pi,
                        ULONG lo)
 {
-    ULONG max_hi = rdb->hi_cyl;
-    UWORD k;
-    for (k = 0; k < rdb->num_parts; k++) {
-        if (&rdb->parts[k] == pi) continue;
-        if (rdb->parts[k].low_cyl > lo && rdb->parts[k].low_cyl - 1 < max_hi)
-            max_hi = rdb->parts[k].low_cyl - 1;
-    }
-    return max_hi;
+    /* in device blocks: the neighbours may count cylinders of another size */
+    return RDB_PartMaxHighCyl(rdb, pi, lo);
 }
 
 /* Take one edited field (gid = Start, End or Size) into lo/hi.  A start
@@ -1147,8 +1141,10 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                         ULONG old_fs_bsz     = old_dev_bsz * old_spb;
                         ULONG new_dos_type   = dlg_fs_dostypes[cur_fs];
                         ULONG new_fs_bsz     = blocksize_values[cur_bsz];
-                        /* Keep device sector = 512; spb absorbs the multiple.
-                           (AmiPart only supports 512-byte device sectors.) */
+                        /* A CHANGED block size is stored as device sector
+                           512 + spb (spb absorbs the multiple).  An
+                           unchanged one leaves DE_SIZEBLOCK / DE_SECSPERBLK
+                           exactly as they are - see the commit below. */
                         ULONG new_dev_bsz    = 512;
                         ULONG new_spb        = new_fs_bsz / new_dev_bsz;
                         if (new_spb == 0) new_spb = 1;
@@ -1204,13 +1200,25 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                             es.es_Flags        = 0;
                             es.es_Title        = (UBYTE *)AMIPART_VERTITLE;
                             es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-                            if (cur_lo > cur_hi || cur_lo < rdb->lo_cyl ||
-                                cur_hi > rdb->hi_cyl) {
+                            /* Checked in DEVICE BLOCKS: this partition
+                               counts cylinders of rng.bpc blocks (its own
+                               heads / sectors / DE_SIZEBLOCK), the RDB and
+                               the other partitions may count in theirs. */
+                            UQUAD b_lo  = (UQUAD)cur_lo * rng.bpc;
+                            UQUAD b_end = ((UQUAD)cur_hi + 1) * rng.bpc;
+                            if (cur_lo > cur_hi ||
+                                (rng.bpc > 0 && rdb->heads > 0 && rdb->sectors > 0
+                                 ? !RDB_RangeUsable(rdb, b_lo, b_end)
+                                 : (cur_lo < rdb->lo_cyl || cur_hi > rdb->hi_cyl))) {
                                 es.es_TextFormat = (UBYTE *)GS(MSG_DLG_CYL_RANGE_FMT);
                                 EasyRequest(win, &es, NULL, (ULONG)rdb->lo_cyl,
                                             (ULONG)rdb->hi_cyl);
                                 break;   /* stay in the dialog */
                             }
+                            if (rng.bpc > 0) {
+                                WORD h = RDB_FindOverlap(rdb, b_lo, b_end, pi);
+                                if (h >= 0) hit = &rdb->parts[h];
+                            } else
                             for (q = 0; q < rdb->num_parts && !hit; q++) {
                                 const struct PartInfo *o = &rdb->parts[q];
                                 if (o == pi) continue;
@@ -1338,15 +1346,32 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                         si = (struct StringInfo *)name_gad->SpecialInfo;
                         strncpy(pi->drive_name, (char *)si->Buffer,
                                 sizeof(pi->drive_name)-1);
-                        pi->block_size        = new_dev_bsz;
-                        pi->sectors_per_block = new_spb;
+                        /* Block size untouched by the user: keep
+                           DE_SIZEBLOCK and DE_SECSPERBLK exactly as they
+                           are.  A partition written by the OS 3.2 tools has
+                           DE_SIZEBLOCK 1024 with a halved BlocksPerTrack;
+                           rewriting that as 512 + spb 2 would move and
+                           halve it on the disk.  A real change goes to
+                           512 + spb, and BlocksPerTrack is scaled so the
+                           partition stays on the same device blocks. */
+                        if (new_fs_bsz != old_fs_bsz) {
+                            if (old_dev_bsz >= 1024) {
+                                ULONG secs = pi->sectors > 0 ? pi->sectors
+                                                             : rdb->sectors;
+                                pi->sectors = secs * (old_dev_bsz / 512);
+                            }
+                            pi->block_size        = new_dev_bsz;
+                            pi->sectors_per_block = new_spb;
+                        }
                         /* Start / End as edited (unchanged unless the user
                            touched Start, End or Size - see pd_range_read()) */
                         pi->low_cyl  = cur_lo;
                         pi->high_cyl = cur_hi;
                         si = (struct StringInfo *)bootpri_gad->SpecialInfo;
                         pi->boot_pri = parse_long((char *)si->Buffer);
-                        pi->flags = 0;
+                        /* only the four bits that have a checkbox; any
+                           other flag bit in the PART block is kept */
+                        pi->flags &= ~0x0FUL;
                         if (  boot_gad->Flags      & GFLG_SELECTED) pi->flags |= 1UL; /* PBFF_BOOTABLE */
                         if (!(automount_gad->Flags & GFLG_SELECTED)) pi->flags |= 2UL; /* PBFF_NOMOUNT */
                         if (  dirscsi_gad->Flags   & GFLG_SELECTED) pi->flags |= 4UL;

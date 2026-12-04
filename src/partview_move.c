@@ -522,12 +522,35 @@ BOOL offer_move_partition(struct Window *win,
                     static char can_err[ENGINE_ERRBUF_SIZE];
                     ULONG new_hi_tmp;
 
-                    /* Read target cylinder from string gadget */
+                    BOOL  cyl_ok = FALSE;
+
+                    /* Read target cylinder from string gadget: digits only
+                       (spaces around them allowed), and it must fit 32 bits.
+                       "abc" used to mean cylinder 0 and "-1" 4294967295. */
                     new_lo = 0;
                     if (cyl_gad) {
                         struct StringInfo *si =
                             (struct StringInfo *)cyl_gad->SpecialInfo;
-                        if (si) new_lo = strtoul(si->Buffer, NULL, 10);
+                        const char *cs = si ? (const char *)si->Buffer : "";
+                        UQUAD cv = 0;
+                        while (*cs == ' ') cs++;
+                        while (*cs >= '0' && *cs <= '9' && cv <= 0xFFFFFFFFULL) {
+                            cv = cv * 10 + (UQUAD)(*cs++ - '0');
+                            cyl_ok = TRUE;
+                        }
+                        while (*cs == ' ') cs++;
+                        if (*cs || cv > 0xFFFFFFFFULL) cyl_ok = FALSE;
+                        new_lo = (ULONG)cv;
+                    }
+                    if (!cyl_ok) {
+                        struct EasyStruct es;
+                        es.es_StructSize   = sizeof(struct EasyStruct);
+                        es.es_Flags        = 0;
+                        es.es_Title        = (UBYTE *)GS(MSG_MOVE_CANNOT_MOVE_TITLE);
+                        es.es_TextFormat   = (UBYTE *)GS(MSG_MOVE_BAD_CYL);
+                        es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+                        EasyRequest(dlg, &es, NULL);
+                        break;
                     }
 
                     if (!backup_ok) {
@@ -541,14 +564,31 @@ BOOL offer_move_partition(struct Window *win,
                         break;
                     }
 
-                    if (!PART_CanMove(rdb, pi, new_lo, &new_hi_tmp, can_err)) {
+                    cyl_ok = PART_CanMove(rdb, pi, new_lo, &new_hi_tmp, can_err);
+                    if (cyl_ok) {
+                        /* The blocks move first and the table is written
+                           after: apply RDB_Write's rules to the new table
+                           now, while nothing has been touched. */
+                        ULONG keep_lo = pi->low_cyl, keep_hi = pi->high_cyl;
+                        pi->low_cyl  = new_lo;
+                        pi->high_cyl = new_hi_tmp;
+                        if (!RDB_WriteCheck(bd, rdb)) {
+                            cyl_ok = FALSE;
+                            RDB_WriteFailText(bd, rdb, can_err, sizeof(can_err));
+                            if (!can_err[0])
+                                strcpy(can_err, GS(MSG_RDBW_UNKNOWN));
+                        }
+                        pi->low_cyl  = keep_lo;
+                        pi->high_cyl = keep_hi;
+                    }
+                    if (!cyl_ok) {
                         struct EasyStruct es;
                         es.es_StructSize   = sizeof(struct EasyStruct);
                         es.es_Flags        = 0;
                         es.es_Title        = (UBYTE *)GS(MSG_MOVE_CANNOT_MOVE_TITLE);
-                        es.es_TextFormat   = (UBYTE *)can_err;
+                        es.es_TextFormat   = (UBYTE *)"%s";
                         es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-                        EasyRequest(dlg, &es, NULL);
+                        EasyRequest(dlg, &es, NULL, (IPTR)can_err);
                         break;
                     }
 
@@ -811,6 +851,34 @@ static void grow_say(struct GrowProgUD *pu, CONST_STRPTR fmt, const char *arg)
     ffs_grow_progress(pu, buf);
 }
 
+/* The resize engines change the filesystem first; the table is written
+   after.  Apply RDB_Write's own rules to the table as it will be written
+   (pi already carries the new end) BEFORE anything is touched: a table that
+   would be refused - an overlap elsewhere, no room for the RDB blocks, a
+   damaged chain - must stop the resize while filesystem and table agree. */
+static BOOL resize_table_ok(struct Window *win, struct BlockDev *bd,
+                            const struct RDBInfo *rdb)
+{
+    static char why[256], body[400];
+    struct EasyStruct es;
+
+    if (RDB_WriteCheck(bd, rdb)) return TRUE;
+    why[0] = '\0';
+    if (bd->last_write_refused_trunc) {
+        strncpy(why, RDB_TruncReasonStr(rdb->chain_trunc_reason), sizeof(why) - 1);
+        why[sizeof(why) - 1] = '\0';
+    } else
+        RDB_WriteFailText(bd, rdb, why, sizeof(why));
+    DP_SNPRINTF(body, GS(MSG_RESIZE_PRECHECK_FMT), why);
+    es.es_StructSize   = sizeof(es);
+    es.es_Flags        = 0;
+    es.es_Title        = (UBYTE *)AMIPART_VERTITLE;
+    es.es_TextFormat   = (UBYTE *)"%s";
+    es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+    EasyRequest(win, &es, NULL, (IPTR)body);
+    return FALSE;
+}
+
 int offer_ffs_grow(struct Window *win, struct BlockDev *bd,
                           const struct RDBInfo *rdb, struct PartInfo *pi,
                           ULONG old_hi)
@@ -829,6 +897,7 @@ int offer_ffs_grow(struct Window *win, struct BlockDev *bd,
     if (!FFS_IsSupportedType(pi->dos_type)) return GROW_NONE;
     if (!bd) return GROW_NONE;
     if (pv_refuse_pending(win)) { pi->high_cyl = old_hi; return GROW_ABORTED; }
+    if (!resize_table_ok(win, bd, rdb)) { pi->high_cyl = old_hi; return GROW_ABORTED; }
 
     es.es_StructSize   = sizeof(es);
     es.es_Flags        = 0;
@@ -933,7 +1002,7 @@ int offer_ffs_grow(struct Window *win, struct BlockDev *bd,
                 EasyRequest(win, &rf_es, NULL);
             }
             grow_say(&prog_ud, GS(MSG_GROW_PROG_REMOUNTING_FMT), pi->drive_name);
-            if (RemountPartition(bd, pi, mnt, rmerr, sizeof(rmerr))) {
+            if (RemountPartition(bd, rdb, pi, mnt, rmerr, sizeof(rmerr))) {
                 /* Grown and remounted with the new geometry - no reboot. */
                 /* Bring the volume online now so a lock orphaned during the
                    grow (e.g. Workbench's icon lock) revalidates silently
@@ -970,7 +1039,7 @@ int offer_ffs_grow(struct Window *win, struct BlockDev *bd,
             pi->high_cyl = old_hi;
             if (!no_unmount) {
                 grow_say(&prog_ud, GS(MSG_GROW_PROG_REMOUNTING_FMT), pi->drive_name);
-                RemountPartition(bd, pi, mnt, rmerr, sizeof(rmerr));
+                RemountPartition(bd, rdb, pi, mnt, rmerr, sizeof(rmerr));
             }
             if (prog_win) CloseWindow(prog_win);
             rc = GROW_ABORTED;
@@ -1001,6 +1070,7 @@ int offer_pfs_grow(struct Window *win, struct BlockDev *bd,
     if (!PFS_IsSupportedType(pi->dos_type)) return GROW_NONE;
     if (!bd) return GROW_NONE;
     if (pv_refuse_pending(win)) { pi->high_cyl = old_hi; return GROW_ABORTED; }
+    if (!resize_table_ok(win, bd, rdb)) { pi->high_cyl = old_hi; return GROW_ABORTED; }
 
     es.es_StructSize   = sizeof(es);
     es.es_Flags        = 0;
@@ -1080,6 +1150,7 @@ int offer_sfs_grow(struct Window *win, struct BlockDev *bd,
     if (!SFS_IsSupportedType(pi->dos_type)) return GROW_NONE;
     if (!bd) return GROW_NONE;
     if (pv_refuse_pending(win)) { pi->high_cyl = old_hi; return GROW_ABORTED; }
+    if (!resize_table_ok(win, bd, rdb)) { pi->high_cyl = old_hi; return GROW_ABORTED; }
 
     es.es_StructSize   = sizeof(es);
     es.es_Flags        = 0;
@@ -1196,11 +1267,15 @@ int offer_shrink(struct Window *win, struct BlockDev *bd,
     else if (SFS_IsSupportedType(pi->dos_type)) fskind = 3;
     else return GROW_NONE;
     if (pv_refuse_pending(win)) { pi->high_cyl = old_hi; return GROW_ABORTED; }
+    if (!resize_table_ok(win, bd, rdb)) { pi->high_cyl = old_hi; return GROW_ABORTED; }
 
     umerr[0] = rmerr[0] = '\0';
     heads    = pi->heads   > 0 ? pi->heads   : rdb->heads;
     sectors  = pi->sectors > 0 ? pi->sectors : rdb->sectors;
-    blks_cyl = heads * sectors;
+    /* 512-byte device blocks per cylinder (DE_SIZEBLOCK 1024+ counts its
+       heads x sectors in blocks of that size) - for the sizes shown */
+    blks_cyl = heads * sectors
+               * ((pi->block_size >= 1024) ? (pi->block_size / 512) : 1);
     if (blks_cyl == 0) return GROW_NONE;
 
     /* The scanners size the volume from pi->high_cyl - restore the OLD
@@ -1337,7 +1412,7 @@ int offer_shrink(struct Window *win, struct BlockDev *bd,
             } else if (fskind == 1 && !no_unmount) {
                 grow_say(&prog_ud, GS(MSG_GROW_PROG_REMOUNTING_FMT),
                          pi->drive_name);
-                if (RemountPartition(bd, pi, mnt, rmerr, sizeof(rmerr))) {
+                if (RemountPartition(bd, rdb, pi, mnt, rmerr, sizeof(rmerr))) {
                     grow_say(&prog_ud, GS(MSG_GROW_PROG_ONLINE), NULL);
                     MaterializeVolume(mnt);
                     rc = GROW_REMOUNTED;
@@ -1371,7 +1446,7 @@ int offer_shrink(struct Window *win, struct BlockDev *bd,
             if (!no_unmount) {
                 grow_say(&prog_ud, GS(MSG_GROW_PROG_REMOUNTING_FMT),
                          pi->drive_name);
-                RemountPartition(bd, pi, mnt, rmerr, sizeof(rmerr));
+                RemountPartition(bd, rdb, pi, mnt, rmerr, sizeof(rmerr));
             }
             if (prog_win) CloseWindow(prog_win);
             rc = GROW_ABORTED;

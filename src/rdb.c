@@ -1218,17 +1218,6 @@ BOOL RDB_GrowToDevice(const struct RDBInfo *rdb, const struct BlockDev *bd,
     return (BOOL)(*new_cyls > *old_cyls);
 }
 
-/* Physical span of a partition in 512-byte "cylinder units".  A partition
-   whose DE_SIZEBLOCK is not 512 is addressed by its handler in units of that
-   size, so on a 512-byte-sector disk it physically covers block_size/512
-   times its cylinder span.  Overlap checks must compare THESE. */
-static void part_phys_span(const struct PartInfo *pi, ULONG *lo, ULONG *hi)
-{
-    ULONG scale = (pi->block_size >= 1024) ? (pi->block_size / 512) : 1;
-    *lo = pi->low_cyl * scale;
-    *hi = (pi->high_cyl + 1) * scale - 1;
-}
-
 /* ------------------------------------------------------------------ */
 /* RDB_Read                                                            */
 /* ------------------------------------------------------------------ */
@@ -1669,25 +1658,129 @@ void RDB_FreeCode(struct RDBInfo *rdb)
 /* Partition / RDB extent in device blocks                             */
 /* ------------------------------------------------------------------ */
 
-UQUAD RDB_PartEndBlock(const struct RDBInfo *rdb, const struct PartInfo *pi)
+/* a * b, saturating at the UQUAD maximum: garbage geometry in a PART block
+   must give "far too big", never a small number that wrapped. */
+static UQUAD mul_sat(UQUAD a, UQUAD b)
+{
+    if (b != 0 && a > (~(UQUAD)0) / b) return ~(UQUAD)0;
+    return a * b;
+}
+
+UQUAD RDB_PartCylBlocks(const struct RDBInfo *rdb, const struct PartInfo *pi)
 {
     ULONG heads = pi->heads   > 0 ? pi->heads   : rdb->heads;
     ULONG secs  = pi->sectors > 0 ? pi->sectors : rdb->sectors;
     ULONG spb   = (pi->block_size >= 1024) ? (pi->block_size / 512) : 1;
-    return (UQUAD)(pi->high_cyl + 1) * heads * secs * spb;
+    return mul_sat(mul_sat(heads, secs), spb);
+}
+
+UQUAD RDB_PartEndBlock(const struct RDBInfo *rdb, const struct PartInfo *pi)
+{
+    return mul_sat(RDB_PartCylBlocks(rdb, pi), (UQUAD)pi->high_cyl + 1);
 }
 
 UQUAD RDB_PartStartBlock(const struct RDBInfo *rdb, const struct PartInfo *pi)
 {
-    ULONG heads = pi->heads   > 0 ? pi->heads   : rdb->heads;
-    ULONG secs  = pi->sectors > 0 ? pi->sectors : rdb->sectors;
-    ULONG spb   = (pi->block_size >= 1024) ? (pi->block_size / 512) : 1;
-    return (UQUAD)pi->low_cyl * heads * secs * spb;
+    return mul_sat(RDB_PartCylBlocks(rdb, pi), pi->low_cyl);
 }
 
 UQUAD RDB_DiskEndBlock(const struct RDBInfo *rdb)
 {
-    return (UQUAD)(rdb->hi_cyl + 1) * rdb->heads * rdb->sectors;
+    return mul_sat(mul_sat((UQUAD)rdb->hi_cyl + 1, rdb->heads), rdb->sectors);
+}
+
+/* First block of the RDB's first partitionable cylinder (0 = no bound). */
+static UQUAD rdb_area_start(const struct RDBInfo *rdb)
+{
+    return mul_sat(mul_sat(rdb->lo_cyl, rdb->heads), rdb->sectors);
+}
+
+BOOL RDB_RangeUsable(const struct RDBInfo *rdb, UQUAD start, UQUAD end)
+{
+    if (end <= start) return FALSE;
+    if (rdb->lo_cyl > 0 && start < rdb_area_start(rdb)) return FALSE;
+    if (rdb->hi_cyl > 0 && end > RDB_DiskEndBlock(rdb)) return FALSE;
+    return TRUE;
+}
+
+WORD RDB_FindOverlap(const struct RDBInfo *rdb, UQUAD start, UQUAD end,
+                     const struct PartInfo *skip)
+{
+    UWORD i;
+    for (i = 0; i < rdb->num_parts; i++) {
+        const struct PartInfo *pi = &rdb->parts[i];
+        UQUAD ps, pe;
+        if (pi == skip) continue;
+        ps = RDB_PartStartBlock(rdb, pi);
+        pe = RDB_PartEndBlock(rdb, pi);
+        if (pe <= ps) continue;
+        if (start < pe && ps < end) return (WORD)i;
+    }
+    return -1;
+}
+
+ULONG RDB_PartMaxHighCyl(const struct RDBInfo *rdb, const struct PartInfo *pi,
+                         ULONG lo)
+{
+    UQUAD cb    = RDB_PartCylBlocks(rdb, pi);
+    UQUAD first = mul_sat(cb, lo);
+    UQUAD limit = RDB_DiskEndBlock(rdb);
+    UQUAD cyls;
+    UWORD i;
+    if (cb == 0) return 0;
+    for (i = 0; i < rdb->num_parts; i++) {
+        const struct PartInfo *ex = &rdb->parts[i];
+        UQUAD s;
+        if (ex == pi) continue;
+        s = RDB_PartStartBlock(rdb, ex);
+        if (RDB_PartEndBlock(rdb, ex) <= s) continue;
+        if (s > first && s < limit) limit = s;
+    }
+    cyls = limit / cb;                       /* whole cylinders below limit */
+    if (cyls == 0) return 0;
+    if (cyls - 1 > 0xFFFFFFFFULL) return 0xFFFFFFFFUL;
+    return (ULONG)(cyls - 1);
+}
+
+/* Partition i inside the RDB's usable area?  Device blocks when the RDB has
+   a geometry to turn its cylinders into blocks with; else the cylinder
+   numbers are all there is. */
+static BOOL part_in_area(const struct RDBInfo *rdb, const struct PartInfo *pi)
+{
+    if (pi->low_cyl > pi->high_cyl) return FALSE;
+    if (rdb->heads == 0 || rdb->sectors == 0) {
+        if (rdb->lo_cyl > 0 && pi->low_cyl  < rdb->lo_cyl) return FALSE;
+        if (rdb->hi_cyl > 0 && pi->high_cyl > rdb->hi_cyl) return FALSE;
+        return TRUE;
+    }
+    return RDB_RangeUsable(rdb, RDB_PartStartBlock(rdb, pi),
+                           RDB_PartEndBlock(rdb, pi));
+}
+
+/* Do two partitions share device blocks?  (Same fallback as part_in_area.) */
+static BOOL parts_overlap(const struct RDBInfo *rdb, const struct PartInfo *a,
+                          const struct PartInfo *b)
+{
+    if (RDB_PartCylBlocks(rdb, a) == 0 || RDB_PartCylBlocks(rdb, b) == 0)
+        return (BOOL)(a->low_cyl <= b->high_cyl && b->low_cyl <= a->high_cyl);
+    return (BOOL)(RDB_PartStartBlock(rdb, a) < RDB_PartEndBlock(rdb, b) &&
+                  RDB_PartStartBlock(rdb, b) < RDB_PartEndBlock(rdb, a));
+}
+
+/* Lowest first block of any partition; FALSE when there is none to bound
+   the RDB's own blocks. */
+static BOOL lowest_part_start(const struct RDBInfo *rdb, UQUAD *start, UWORD *idx)
+{
+    BOOL  any = FALSE;
+    UWORD i;
+    for (i = 0; i < rdb->num_parts; i++) {
+        const struct PartInfo *pi = &rdb->parts[i];
+        UQUAD s;
+        if (RDB_PartCylBlocks(rdb, pi) == 0) continue;
+        s = RDB_PartStartBlock(rdb, pi);
+        if (!any || s < *start) { *start = s; *idx = i; any = TRUE; }
+    }
+    return any;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1774,7 +1867,9 @@ ULONG RDB_IntegrityCheck(struct BlockDev *bd, const struct RDBInfo *rdb,
         if (pi->low_cyl > pi->high_cyl)
             IC_ERRLINE(GS(MSG_RDBC_ERR_LOWCYL_GT_HIGHCYL),
                        (ULONG)pi->low_cyl, (ULONG)pi->high_cyl);
-        if (pi->high_cyl > rdb->hi_cyl)
+        if ((rdb->heads > 0 && rdb->sectors > 0)
+            ? RDB_PartEndBlock(rdb, pi) > RDB_DiskEndBlock(rdb)
+            : pi->high_cyl > rdb->hi_cyl)
             IC_ERRLINE(GS(MSG_RDBC_WARN_HIGHCYL_GT_DISK),
                        (ULONG)pi->high_cyl, (ULONG)rdb->hi_cyl);
         if (bd->total_bytes > 0 &&
@@ -1790,10 +1885,7 @@ ULONG RDB_IntegrityCheck(struct BlockDev *bd, const struct RDBInfo *rdb,
         UWORD ai, bi;
         for (ai = 0; ai < rdb->num_parts; ai++) {
             for (bi = ai + 1; bi < rdb->num_parts; bi++) {
-                ULONG alo, ahi, blo, bhi;
-                part_phys_span(&rdb->parts[ai], &alo, &ahi);
-                part_phys_span(&rdb->parts[bi], &blo, &bhi);
-                if (alo <= bhi && ahi >= blo) {
+                if (parts_overlap(rdb, &rdb->parts[ai], &rdb->parts[bi])) {
                     IC_ERRLINE(GS(MSG_RDBC_OVERLAP),
                                rdb->parts[ai].drive_name,
                                (ULONG)rdb->parts[ai].low_cyl,
@@ -1807,6 +1899,17 @@ ULONG RDB_IntegrityCheck(struct BlockDev *bd, const struct RDBInfo *rdb,
         }
         if (!any)
             IC_OUT(GS(MSG_RDBC_OVERLAP_PASS));
+    }
+
+    /* The RDB's own blocks must end before the first partition - whatever
+       rdb_LoCylinder says (0 on some foreign tables). */
+    {
+        UQUAD first;
+        UWORD fi;
+        ULONG meta = RDB_LastMetaBlock(rdb);
+        if (lowest_part_start(rdb, &first, &fi) && (UQUAD)meta >= first)
+            IC_ERRLINE(GS(MSG_RDBC_ERR_META_IN_PART_FMT), meta,
+                       rdb->parts[fi].drive_name, (ULONG)first);
     }
 
     /* --- FSHD + LSEG blocks --- */
@@ -2037,19 +2140,23 @@ static void wipe_new_boot_blocks(struct BlockDev *bd, struct RDBInfo *rdb)
 
     for (i = 0; i < rdb->num_parts; i++) {
         struct PartInfo *pi = &rdb->parts[i];
-        ULONG heads, sectors, spb, reserved, part_abs, n, k;
+        ULONG spb, reserved, part_abs, n, k;
+        UQUAD first, scale;
 
         if (!pi->is_new) continue;
         pi->is_new = 0;                              /* one shot per write */
 
-        heads   = pi->heads   > 0 ? pi->heads   : rdb->heads;
-        sectors = pi->sectors > 0 ? pi->sectors : rdb->sectors;
-        if (heads == 0 || sectors == 0) continue;
+        /* Where the partition really starts, in device blocks (its own
+           heads / sectors / DE_SIZEBLOCK). */
+        if (RDB_PartCylBlocks(rdb, pi) == 0) continue;
+        first = RDB_PartStartBlock(rdb, pi);
+        if (first > 0xFFFFFFFFULL - 16) continue;    /* not addressable here */
+        part_abs = (ULONG)first;
         spb      = pi->sectors_per_block > 0 ? pi->sectors_per_block : 1;
         reserved = pi->reserved_blks > 0 ? pi->reserved_blks : 2UL;
-        part_abs = pi->low_cyl * heads * sectors;
-        n        = reserved * spb;                   /* device blocks */
-        if (n > 16) n = 16;
+        scale    = (pi->block_size >= 1024) ? (pi->block_size / 512) : 1;
+        scale    = scale * spb * reserved;           /* device blocks */
+        n        = (scale > 16) ? 16 : (ULONG)scale;
 
         for (k = 0; k < n; k++) {
             if (!BlockDev_ReadBlock(bd, part_abs + k, rb)) break;
@@ -2066,18 +2173,13 @@ void RDB_SetWriteProgressHook(RDB_WriteProgressFn fn, void *ud)
     s_write_progress_ud = ud;
 }
 
-BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
+/* Everything RDB_Write refuses before it looks at the layout: no table,
+   counts, an unacknowledged damaged chain, a partition outside the usable
+   area, two partitions on the same blocks.  Sets the bd->last_write_* fields
+   RDB_WriteFailText() reads. */
+static BOOL write_validate(struct BlockDev *bd, const struct RDBInfo *rdb)
 {
-    struct RigidDiskBlock *rdsk;
-    struct PartitionBlock *pb;
-    UBYTE *big_buf;
-    ULONG *buf;
-    UWORD  i;
-    ULONG  part_blk, fshd_blk, lseg_blk;
-    ULONG  lseg_starts[MAX_FILESYSTEMS];
-    ULONG  last_used_blk;
-    ULONG  hi_blk;              /* rdb_HighRDSKBlock: last block in use */
-    ULONG  total_blocks;
+    UWORD i, j;
 
     if (bd) {
         bd->last_write_fail       = RDBW_NONE;
@@ -2105,36 +2207,94 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
         bd->last_io_err = 0;
         return FALSE;
     }
-    { UWORD _i;
-      for (_i = 0; _i < rdb->num_parts; _i++) {
-          const struct PartInfo *pi = &rdb->parts[_i];
-          bd->last_write_fail      = RDBW_RANGE;
-          bd->last_write_fail_part = _i;
-          if (pi->low_cyl > pi->high_cyl) return FALSE;
-          /* Reject partitions that start inside the RDB reserved area or run
-             past the last usable cylinder.  The CLI/script/GUI front-ends
-             check this too, but enforce it here so the write path is a
-             self-contained safety net. */
-          if (rdb->lo_cyl > 0 && pi->low_cyl < rdb->lo_cyl) return FALSE;
-          if (rdb->hi_cyl > 0 && pi->high_cyl > rdb->hi_cyl) return FALSE;
-      }
-      bd->last_write_fail = RDBW_NONE;
-      /* Overlap check: O(n²) but n <= MAX_PARTITIONS (64) so it is fine */
-      for (_i = 0; _i < rdb->num_parts; _i++) {
-          UWORD _j;
-          for (_j = _i + 1; _j < rdb->num_parts; _j++) {
-              ULONG alo, ahi, blo, bhi;
-              part_phys_span(&rdb->parts[_i], &alo, &ahi);
-              part_phys_span(&rdb->parts[_j], &blo, &bhi);
-              if (alo <= bhi && blo <= ahi) {
-                  bd->last_write_fail       = RDBW_OVERLAP;
-                  bd->last_write_fail_part  = _i;
-                  bd->last_write_fail_part2 = _j;
-                  return FALSE;
-              }
-          }
-      }
+    /* Reject partitions that start inside the RDB reserved area or run past
+       the last usable cylinder.  The CLI/script/GUI front-ends check this
+       too, but enforce it here so the write path is a self-contained safety
+       net.  Compared in DEVICE BLOCKS: a partition may have its own heads /
+       sectors / DE_SIZEBLOCK, so its cylinder numbers are not the RDB's. */
+    for (i = 0; i < rdb->num_parts; i++) {
+        if (!part_in_area(rdb, &rdb->parts[i])) {
+            bd->last_write_fail      = RDBW_RANGE;
+            bd->last_write_fail_part = i;
+            return FALSE;
+        }
     }
+    /* Overlap check: O(n^2) but n <= MAX_PARTITIONS (64) so it is fine */
+    for (i = 0; i < rdb->num_parts; i++) {
+        for (j = i + 1; j < rdb->num_parts; j++) {
+            if (parts_overlap(rdb, &rdb->parts[i], &rdb->parts[j])) {
+                bd->last_write_fail       = RDBW_OVERLAP;
+                bd->last_write_fail_part  = i;
+                bd->last_write_fail_part2 = j;
+                return FALSE;
+            }
+        }
+    }
+    return TRUE;
+}
+
+/* Guard: the RDB's own blocks (RDSK .. last_used_blk) must not spill into
+   partition data.  They have to end before the first partitionable cylinder
+   (blocks 0 .. lo_cyl * heads * sectors - 1 are the reserved area) AND before
+   the lowest partition start - the second bound is the only one there is on
+   a table whose rdb_LoCylinder is 0. */
+static BOOL write_fits(struct BlockDev *bd, const struct RDBInfo *rdb,
+                       ULONG last_used_blk)
+{
+    UQUAD avail = 0, first;
+    BOOL  bounded = FALSE;
+    UWORD fi;
+
+    if (rdb->heads > 0 && rdb->sectors > 0 && rdb->lo_cyl > 0) {
+        avail   = rdb_area_start(rdb);
+        bounded = TRUE;
+    }
+    if (lowest_part_start(rdb, &first, &fi) && (!bounded || first < avail)) {
+        avail   = first;
+        bounded = TRUE;
+    }
+    if (bounded && (UQUAD)last_used_blk >= avail) {
+        /* Store the actual numbers so the caller can show a useful message. */
+        bd->last_overflow_need  = last_used_blk + 1;
+        bd->last_overflow_avail = (ULONG)avail;
+        bd->last_write_fail     = RDBW_OVERFLOW;
+        bd->last_io_err = 0;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+BOOL RDB_WriteCheck(struct BlockDev *bd, const struct RDBInfo *rdb)
+{
+    ULONG end;
+    UWORD i;
+
+    if (!write_validate(bd, rdb)) return FALSE;
+    /* same layout arithmetic as RDB_Write: RDSK, PART and FSHD blocks, then
+       the LSEG chains */
+    end = rdb->rdb_block_lo + 1 + rdb->num_parts + rdb->num_fs;
+    for (i = 0; i < rdb->num_fs; i++) {
+        const struct FSInfo *fi = &rdb->filesystems[i];
+        if (fi->code && fi->code_size > 0)
+            end += (fi->code_size + 491UL) / 492UL;
+    }
+    return write_fits(bd, rdb, end - 1);
+}
+
+BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
+{
+    struct RigidDiskBlock *rdsk;
+    struct PartitionBlock *pb;
+    UBYTE *big_buf;
+    ULONG *buf;
+    UWORD  i;
+    ULONG  part_blk, fshd_blk, lseg_blk;
+    ULONG  lseg_starts[MAX_FILESYSTEMS];
+    ULONG  last_used_blk;
+    ULONG  hi_blk;              /* rdb_HighRDSKBlock: last block in use */
+    ULONG  total_blocks;
+
+    if (!write_validate(bd, rdb)) return FALSE;
 
     /* First partition block immediately after the RDB block */
     part_blk = rdb->rdb_block_lo + 1;
@@ -2160,21 +2320,7 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
     else
         last_used_blk = rdb->rdb_block_lo;
 
-    /* Guard: ensure metadata does not spill into the first partition cylinder.
-       The reserved area is blocks 0 .. (lo_cyl * heads * sectors) - 1.
-       If last_used_blk reaches or exceeds that boundary the write would
-       silently overwrite partition data. */
-    if (rdb->heads > 0 && rdb->sectors > 0 && rdb->lo_cyl > 0) {
-        ULONG reserved_end = rdb->lo_cyl * rdb->heads * rdb->sectors;
-        if (last_used_blk >= reserved_end) {
-            /* Store the actual numbers so the caller can show a useful message. */
-            bd->last_overflow_need  = last_used_blk + 1;
-            bd->last_overflow_avail = reserved_end;
-            bd->last_write_fail     = RDBW_OVERFLOW;
-            bd->last_io_err = 0;
-            return FALSE;
-        }
-    }
+    if (!write_fits(bd, rdb, last_used_blk)) return FALSE;
 
     /* Single contiguous buffer - all blocks filled in-memory first, then
        written one block at a time. */

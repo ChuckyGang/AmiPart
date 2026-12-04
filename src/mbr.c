@@ -370,14 +370,20 @@ BOOL MBR_RangeConflicts(ULONG lo, ULONG hi, const struct RDBInfo *rdb,
         return TRUE;
     }
 
-    /* RDB partitions (in physical units, see part_phys_span in rdb.c) */
+    /* RDB partitions, in device blocks: lo/hi are RDB cylinders, a partition
+       may count in its own heads / sectors / DE_SIZEBLOCK. */
     if (rdb && rdb->valid) {
-        for (i = 0; i < rdb->num_parts; i++) {
-            const struct PartInfo *pi = &rdb->parts[i];
-            ULONG scale = (pi->block_size >= 1024) ? (pi->block_size / 512) : 1;
-            if (mbr_cyls_overlap(lo, hi, pi->low_cyl * scale,
-                                 (pi->high_cyl + 1) * scale - 1))
+        if (rdb->heads > 0 && rdb->sectors > 0) {
+            UQUAD cb = (UQUAD)rdb->heads * rdb->sectors;
+            if (RDB_FindOverlap(rdb, cb * lo, cb * ((UQUAD)hi + 1), NULL) >= 0)
                 return TRUE;
+        } else {
+            /* no geometry to convert with: cylinder numbers are all we have */
+            for (i = 0; i < rdb->num_parts; i++) {
+                const struct PartInfo *pi = &rdb->parts[i];
+                if (mbr_cyls_overlap(lo, hi, pi->low_cyl, pi->high_cyl))
+                    return TRUE;
+            }
         }
     }
 

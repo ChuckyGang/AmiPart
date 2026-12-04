@@ -23,7 +23,8 @@
  *                  already in the mount list.
  *   errbuf/errlen - optional; on failure receives a short reason.
  */
-BOOL QuickFormat_Partition(struct BlockDev *bd, const struct PartInfo *pi,
+BOOL QuickFormat_Partition(struct BlockDev *bd, const struct RDBInfo *rdb,
+                           const struct PartInfo *pi,
                            char *mounted_name, char *errbuf, ULONG errlen);
 
 /* After a successful quick-format of a PFS-family partition, tune the live
@@ -86,15 +87,19 @@ BOOL QuickFormat_EnsureHandler(const struct RDBInfo *rdb, ULONG dostype,
 /* Mount the partition described by pi (with its current geometry) WITHOUT
  * formatting - used to remount after a resize so the handler picks up the new
  * cylinder range.  Returns TRUE on success; mounted_name (>=40 bytes, optional)
- * gets the DOS name used.  Real-device backend only. */
-BOOL MountPartition(struct BlockDev *bd, const struct PartInfo *pi,
+ * gets the DOS name used.  Real-device backend only.
+ * rdb supplies heads / sectors when the partition has none of its own (the
+ * same fallback RDB_Write uses); with neither known the mount is refused. */
+BOOL MountPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
+                    const struct PartInfo *pi,
                     char *mounted_name, char *errbuf, ULONG errlen);
 
 /* Same, but for the remount after a grow/shrink: the partition MUST come back
  * under its own drive name.  If that name is still in the DOS list (the old
  * handler was never taken offline) it refuses instead of mounting a second
  * handler under a DPFn name on the same partition. */
-BOOL RemountPartition(struct BlockDev *bd, const struct PartInfo *pi,
+BOOL RemountPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
+                      const struct PartInfo *pi,
                       char *mounted_name, char *errbuf, ULONG errlen);
 
 /* Unmount a DOS device by name (no colon) so a deleted partition doesn't need a
