@@ -61,6 +61,9 @@ static const char * const skip_devs[] = {
     "pronet.device", "quicknet.device", "quicknet2.device",
     "sernet.device", "silversurfer.device", "slip.device",
     "x-surf.device", "powerne2k.device","3c589.device",
+    /* accelerator-board network driver; exact name only - the same
+       board's warpATA.device / warpSD.device ARE disk drivers */
+    "warpnet.device",
     /* Audio */
     "audio.device", "ahi.device", "concierto.device",
     "player.device", "sdigi.device", "ssa_audio.device",
