@@ -1682,7 +1682,7 @@ static LONG cmd_grow(const char *devname, ULONG unit, BOOL force,
 {
     struct BlockDev *bd;
     struct PartInfo *pi = NULL;
-    char   name[32], szbuf[20], step[80], umerr[80], rmerr[80], mnt[40];
+    char   name[32], szbuf[20], step[80], rmerr[80], mnt[40];
     UWORD  nlen, i;
     ULONG  heads, sectors, blks_cyl, gap_max, old_hi, new_hi;
     int    fskind;
@@ -1789,7 +1789,7 @@ static LONG cmd_grow(const char *devname, ULONG unit, BOOL force,
         RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_OK;
     }
 
-    umerr[0] = rmerr[0] = '\0';
+    rmerr[0] = '\0';
     pi->high_cyl = new_hi;
 
     /* NOUNMOUNT: skip the full unmount (ACTION_DIE + RemDosEntry), which
@@ -1802,12 +1802,17 @@ static LONG cmd_grow(const char *devname, ULONG unit, BOOL force,
     if (!no_unmount) {
         DP_SNPRINTF(step, GS(MSG_GROW_PROG_UNMOUNTING_FMT), pi->drive_name);
         cli_grow_progress(NULL, step);
-        if (!UnmountPartition(bd, pi->drive_name,
-                              cli_grow_progress, NULL, umerr, sizeof(umerr))) {
+    }
+    /* Found by the blocks the partition has on disk, not by its name, and
+       (grow) the cylinders taken over are checked as well - see
+       PART_ResizeGate in partmove.h.  With NOUNMOUNT the volume stays
+       mounted only when the engine's Inhibit by name can reach it. */
+    {
+        int gate = PART_ResizeGate(bd, s_rdb, pi, old_hi, no_unmount, outbuf);
+        if (gate == PART_RSZ_BUSY || gate == PART_RSZ_REFUSED) {
             pi->high_cyl = old_hi;
-            DP_SNPRINTF(outbuf, GS(MSG_SCR_GROW_UNMOUNT_FAIL_FMT),
-                    pi->drive_name, umerr[0] ? umerr : GS(MSG_MOVE_IN_USE));
-            cli_puts(outbuf);
+            cli_puts(outbuf); cli_puts("\n");
+            cli_puts(GS(MSG_CLI_ABORTED_NO_CHANGES));
             RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_ERROR;
         }
     }
@@ -1951,7 +1956,7 @@ static LONG cmd_shrink(const char *devname, ULONG unit, BOOL force,
     struct BlockDev *bd;
     struct PartInfo *pi = NULL;
     struct ShrinkReport rep;
-    char   name[32], szbuf[20], step[80], umerr[80], rmerr[80], mnt[40];
+    char   name[32], szbuf[20], step[80], rmerr[80], mnt[40];
     char   scanerr[ENGINE_ERRBUF_SIZE];
     UWORD  nlen, i;
     ULONG  heads, sectors, blks_cyl, ncyl, bpc_fs, min_cyls, min_high;
@@ -2104,19 +2109,24 @@ static LONG cmd_shrink(const char *devname, ULONG unit, BOOL force,
         RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_OK;
     }
 
-    umerr[0] = rmerr[0] = '\0';
+    rmerr[0] = '\0';
     pi->high_cyl = new_hi;
 
     /* Same unmount / NOUNMOUNT model as GROW (see cmd_grow). */
     if (!no_unmount) {
         DP_SNPRINTF(step, GS(MSG_GROW_PROG_UNMOUNTING_FMT), pi->drive_name);
         cli_grow_progress(NULL, step);
-        if (!UnmountPartition(bd, pi->drive_name,
-                              cli_grow_progress, NULL, umerr, sizeof(umerr))) {
+    }
+    /* Found by the blocks the partition has on disk, not by its name, and
+       (grow) the cylinders taken over are checked as well - see
+       PART_ResizeGate in partmove.h.  With NOUNMOUNT the volume stays
+       mounted only when the engine's Inhibit by name can reach it. */
+    {
+        int gate = PART_ResizeGate(bd, s_rdb, pi, old_hi, no_unmount, outbuf);
+        if (gate == PART_RSZ_BUSY || gate == PART_RSZ_REFUSED) {
             pi->high_cyl = old_hi;
-            DP_SNPRINTF(outbuf, GS(MSG_SHR_UNMOUNT_FAIL_FMT),
-                    pi->drive_name, umerr[0] ? umerr : GS(MSG_MOVE_IN_USE));
-            cli_puts(outbuf);
+            cli_puts(outbuf); cli_puts("\n");
+            cli_puts(GS(MSG_CLI_ABORTED_NO_CHANGES));
             RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_ERROR;
         }
     }
@@ -2327,7 +2337,7 @@ static LONG cmd_partclone(const char *devname, ULONG unit, BOOL force,
     struct PartInfo *src, *dst;
     struct RDBInfo  *drdb;
     struct CliProg prog;
-    char   sname[32], dname[32], err[128], ddevname[64];
+    char   sname[32], dname[32], err[256], ddevname[64];
     ULONG  dunit = 0;
     BOOL   cross = (todev_s && todev_s[0]);
     LONG   rc = RETURN_ERROR;
@@ -2396,10 +2406,13 @@ static LONG cmd_partclone(const char *devname, ULONG unit, BOOL force,
     }
 
     prog.last_pct = 0; prog.last_blocks = 0; err[0] = '\0';
-    if (!PartClone_PartToPart(bd, src, dbd, drdb, dst,
+    /* The engine takes the destination offline and unmounts the source for
+       the copy; a source that is in use is refused (no live_src_fn). */
+    if (!PartClone_PartToPart(bd, s_rdb, src, dbd, drdb, dst, NULL, NULL,
                               cli_move_progress, &prog, err, sizeof(err))) {
         cli_puts(err); goto cleanup;
     }
+    if (err[0]) cli_puts(err);       /* a note on success (ends in \n) */
     /* Bring the filesystem driver along if the destination lacks it. */
     if (cross && PartClone_DestNeedsFS(s_rdb, drdb, src->dos_type) == 1) {
         char dt[16];
@@ -2856,6 +2869,7 @@ static LONG cmd_delpart(const char *devname, ULONG unit, BOOL force,
     char   name[32];
     UWORD  nlen, i, j;
     LONG   rc;
+    UQUAD  del_first, del_end;
 
     if (!name_s || !name_s[0])
         { cli_puts(GS(MSG_CLI_DELPART_NEED_NAME)); return RETURN_WARN; }
@@ -2886,6 +2900,10 @@ static LONG cmd_delpart(const char *devname, ULONG unit, BOOL force,
                 RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_OK;
             }
 
+            /* the blocks it has, to find its DOS device afterwards */
+            del_first = RDB_PartStartBlock(s_rdb, &s_rdb->parts[i]);
+            del_end   = RDB_PartEndBlock(s_rdb, &s_rdb->parts[i]);
+
             for (j = i; j + 1 < s_rdb->num_parts; j++)
                 s_rdb->parts[j] = s_rdb->parts[j + 1];
             s_rdb->num_parts--;
@@ -2894,16 +2912,29 @@ static LONG cmd_delpart(const char *devname, ULONG unit, BOOL force,
             rc = cli_write_rdb(bd, s_rdb) ? RETURN_OK : RETURN_ERROR;
             cli_puts(rc == RETURN_OK ? GS(MSG_CLI_OK) : GS(MSG_CLI_FAILED));
 
-            /* Unmount the deleted device so it's gone without a reboot. */
+            /* Unmount the deleted device so it's gone without a reboot: by
+               the blocks it had (it may be mounted under another name), then
+               by name.  If it will not go, its handler lives on with the old
+               layout: say so and return WARN, not OK. */
             if (rc == RETURN_OK) {
-                char err[80];
+                char err[96], who[48];
+                BOOL ok = TRUE;
                 err[0] = '\0';
-                if (UnmountPartition(bd, name, NULL, NULL, err, sizeof(err)))
+                if (del_end > del_first)
+                    ok = TakeRangeOfflineWhy(bd, del_first, del_end - 1,
+                                             who, sizeof(who), err, sizeof(err));
+                if (ok)
+                    ok = UnmountPartition(bd, name, NULL, NULL, err, sizeof(err));
+                if (ok) {
                     DP_SNPRINTF(outbuf, GS(MSG_CLI_UNMOUNTED), name);
-                else
+                    cli_puts(outbuf);
+                } else {
                     DP_SNPRINTF(outbuf, GS(MSG_CLI_STILL_MOUNTED),
                             name, err);
-                cli_puts(outbuf);
+                    cli_puts(outbuf);
+                    cli_puts(GS(MSG_CLI_DELPART_REBOOT));
+                    rc = RETURN_WARN;
+                }
             }
 
             RDB_FreeCode(s_rdb);
@@ -3132,6 +3163,18 @@ static LONG cmd_init(const char *devname, ULONG unit,
 
     bd = cli_open_target(devname, unit);
     if (!bd) return RETURN_ERROR;
+
+    /* NEW / NEWMBR replace the whole table: DOS devices mounted from this
+       disk keep the old layout.  Same refusal (and FORCE) as CLEARRDB.
+       NEWGEO keeps every partition where it is. */
+    if (!str_eq_ci(mode, "NEWGEO")) {
+        char mn[160];
+        if (MountedPartitionsOnDevice(bd, mn, sizeof(mn))) {
+            DP_SNPRINTF(outbuf, GS(MSG_CLI_DST_MOUNTED_FMT), devname, unit, mn);
+            cli_puts(outbuf);
+            if (!force) { cli_puts(GS(MSG_CLI_DST_MOUNTED_REFUSED)); BlockDev_Close(bd); return RETURN_ERROR; }
+        }
+    }
 
     if (str_eq_ci(mode, "NEW"))
         rc = cmd_init_new(bd, force);

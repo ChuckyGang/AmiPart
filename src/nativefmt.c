@@ -1108,6 +1108,11 @@ BOOL NativeFormat_Partition(struct BlockDev *bd, const struct RDBInfo *rdb,
     if (errbuf && errlen) errbuf[0] = '\0';
     if (!bd || !pi) { set_err(errbuf, errlen, "no device"); return FALSE; }
 
+    /* Nothing is written while a DOS device still covers these blocks - a
+       deleted partition that could not be unmounted, whatever its name. */
+    if (!QuickFormat_RangeFree(bd, rdb, pi, errbuf, errlen))
+        return FALSE;
+
     if (ffs_is_type(pi->dos_type))
         return ffs_format(bd, rdb, pi, errbuf, errlen);
     if (PFS_IsSupportedType(pi->dos_type))

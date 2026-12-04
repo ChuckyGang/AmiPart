@@ -22,6 +22,10 @@
  *                  (without colon).  May differ from pi->drive_name if that was
  *                  already in the mount list.
  *   errbuf/errlen - optional; on failure receives a short reason.
+ *
+ * Refuses when another DOS device still covers the partition's blocks and
+ * cannot be taken offline (QuickFormat_RangeFree); MountPartition and
+ * RemountPartition refuse in that case as well, without trying to unmount.
  */
 BOOL QuickFormat_Partition(struct BlockDev *bd, const struct RDBInfo *rdb,
                            const struct PartInfo *pi,
@@ -110,12 +114,21 @@ BOOL RemountPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
  * expansion.library needed, so it works in CLI/script mode too. */
 BOOL UnmountDevice(const char *name, char *errbuf, ULONG errlen);
 
-/* Count the DOS devices currently mounted from bd's exec device + unit (a
- * live handler process behind each).  names (optional, nsz bytes) receives
+/* Count the DOS devices on bd's exec device + unit, whether their handler
+ * process is running or has not been started yet (the first access starts it
+ * on the DosEnvec it was mounted with).  names (optional, nsz bytes) receives
  * their names separated by spaces.  Used before whole-disk overwrites
- * (COPYDISK, IMAGEIN): writing underneath live handlers corrupts or crashes.
- * Image files and NULL return 0. */
+ * (COPYDISK, IMAGEIN, CLEARRDB, INIT NEW): writing underneath them corrupts
+ * or crashes.  Image files and NULL return 0. */
 UWORD MountedPartitionsOnDevice(struct BlockDev *bd, char *names, ULONG nsz);
+
+/* Same, but only the devices whose DosEnvec shares a block with device
+ * blocks first..last (512-byte blocks, inclusive). */
+UWORD MountedOnRange(struct BlockDev *bd, UQUAD first, UQUAD last,
+                     char *names, ULONG nsz);
+
+/* TRUE when a DOS device of this name (no colon) exists - on any disk. */
+BOOL DosNameInUse(const char *name);
 
 /* Progress callback for UnmountPartition (same shape as the grow callbacks). */
 typedef void (*UnmountProgressFn)(void *ud, const char *msg);
@@ -135,13 +148,37 @@ BOOL UnmountPartition(struct BlockDev *bd, const char *name,
 
 /* Take whatever is mounted on blocks first..last (512-byte device blocks) of
  * bd's device+unit offline, before those blocks are overwritten or relocated.
- * The live DOS devices are found by their DosEnvec block range, not by name:
+ * The DOS devices are found by their DosEnvec block range, not by name:
  * a partition can be mounted under another name than its RDB entry (a clash
- * with another disk gets a suffix), and a same-named volume on another disk
- * must not count.  TRUE when nothing live remains on the range (or bd is an
- * image file); FALSE with errbuf set when a handler there is in use. */
-BOOL TakeRangeOffline(struct BlockDev *bd, ULONG first, ULONG last,
+ * with another disk gets a suffix, or the entry was renamed since), and a
+ * same-named volume on another disk must not count.  A device whose handler
+ * was never started is removed from the DOS list.  TRUE when nothing remains
+ * on the range (or bd is an image file); FALSE with errbuf set when a
+ * handler there is in use.
+ *
+ * THE RULE: every function that writes partition DATA (format, zero, clone,
+ * restore, move, resize) calls this - or TakePartOffline - on the blocks it
+ * is about to write, inside the engine, and gives up when it fails. */
+BOOL TakeRangeOffline(struct BlockDev *bd, UQUAD first, UQUAD last,
                       char *errbuf, ULONG errlen);
+
+/* Same; on failure who gets the name of the device that would not go and
+ * why the short reason ("volume in use ..."), for callers with their own
+ * wording. */
+BOOL TakeRangeOfflineWhy(struct BlockDev *bd, UQUAD first, UQUAD last,
+                         char *who, ULONG whosz, char *why, ULONG whysz);
+
+/* TakeRangeOffline on the blocks of partition *pi as it stands in memory
+ * ([RDB_PartStartBlock, RDB_PartEndBlock)). */
+BOOL TakePartOffline(struct BlockDev *bd, const struct RDBInfo *rdb,
+                     const struct PartInfo *pi, char *errbuf, ULONG errlen);
+
+/* The gate in front of a format (the formatters call it themselves): take
+ * everything on the partition's blocks offline; FALSE with "blocks still in
+ * use by <names> - reboot first" in errbuf when something there is busy. */
+BOOL QuickFormat_RangeFree(struct BlockDev *bd, const struct RDBInfo *rdb,
+                           const struct PartInfo *pi,
+                           char *errbuf, ULONG errlen);
 
 /* Bring a just-mounted volume online (Lock+UnLock its root) so that any lock
  * orphaned while it was briefly absent (e.g. during a resize) revalidates

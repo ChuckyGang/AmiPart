@@ -356,6 +356,21 @@ static void pcp_progress(void *ud, ULONG done, ULONG total, const char *phase)
     ProgressWin_Callback(ud, done, total);
 }
 
+/* The clone source is mounted and in use (the boot partition, typically):
+   the user decides whether a copy read under the live filesystem will do. */
+static BOOL pcp_live_src(void *ud, const char *name, const char *why)
+{
+    static char body[400];
+    struct EasyStruct es;
+    DP_SNPRINTF(body, GS(MSG_PCP_SRC_LIVE_ASK_FMT), name, why);
+    es.es_StructSize   = sizeof(es);
+    es.es_Flags        = 0;
+    es.es_Title        = (UBYTE *)GS(MSG_PCP_TITLE);
+    es.es_TextFormat   = (UBYTE *)"%s";
+    es.es_GadgetFormat = (UBYTE *)GS(MSG_PCP_SRC_LIVE_GADGETS);
+    return (BOOL)(EasyRequest((struct Window *)ud, &es, NULL, (IPTR)body) == 1);
+}
+
 static BOOL pcp_copy_body(struct Window *win, struct BlockDev *bd,
                           struct RDBInfo *rdb, struct PartInfo *src,
                           const char *cur_devname, ULONG cur_unit,
@@ -366,7 +381,7 @@ static BOOL pcp_copy_body(struct Window *win, struct BlockDev *bd,
     struct BlockDev *dest = NULL;
     WORD   dpi_idx;
     struct PartInfo *dpi;
-    char   body[400], err[128];
+    char   body[640], err[256];
 
     if (!src) { pcp_msg(win, GS(MSG_PCP_TITLE), GS(MSG_PV_PC_NO_SEL)); return FALSE; }
     if (!bd)  { pcp_msg(win, GS(MSG_PCP_TITLE), GS(MSG_IMG_DEV_NOT_ACCESSIBLE)); return FALSE; }
@@ -513,7 +528,10 @@ static BOOL pcp_copy_body(struct Window *win, struct BlockDev *bd,
         DP_SNPRINTF(prog.title, GS(MSG_PCP_PROG_FMT), dpi->drive_name);
         ProgressWin_Open(&prog, prog.title);
         err[0] = '\0';
-        ok = PartClone_PartToPart(bd, src, dest, drdb, dpi,
+        /* The engine takes the destination offline and unmounts the source
+           for the copy; pcp_live_src asks when the source is in use. */
+        ok = PartClone_PartToPart(bd, rdb, src, dest, drdb, dpi,
+                                  pcp_live_src, win,
                                   pcp_progress, &prog, err, sizeof(err));
         if (ok) {
             if (!RDB_Write(dest, drdb)) {
@@ -531,6 +549,11 @@ static BOOL pcp_copy_body(struct Window *win, struct BlockDev *bd,
                         src->drive_name, dpi->drive_name);
         else
             DP_SNPRINTF(body, GS(MSG_PCP_FAIL_FMT), err);
+        if (ok && err[0]) {          /* the engine's note on success */
+            ULONG l = strlen(body);
+            if (l + 3 < sizeof(body))
+                snprintf(body + l, sizeof(body) - l, "\n\n%s", err);
+        }
         pcp_msg(win, GS(MSG_PCP_TITLE), body);
     }
 

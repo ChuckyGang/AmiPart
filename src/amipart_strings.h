@@ -1635,8 +1635,18 @@
 #define MSG_PM_BEYOND_32BIT          1629
 #define MSG_MOVE_BAD_CYL             1630
 #define MSG_QF_NO_GEOMETRY           1631
+#define MSG_QF_RANGE_IN_USE_FMT      1632
+#define MSG_PM_RSZ_OTHER_NAME_FMT    1633
+#define MSG_PM_RSZ_NAME_ELSEWHERE_FMT 1634
+#define MSG_ZERO_PENDING_BODY        1635
+#define MSG_PC_SRC_LIVE_FMT          1636
+#define MSG_PCP_SRC_LIVE_ASK_FMT     1637
+#define MSG_PCP_SRC_LIVE_GADGETS     1638
+#define MSG_PC_SRC_NOT_REMOUNTED_FMT 1639
+#define MSG_PV_INIT_MOUNTED_FMT      1640
+#define MSG_CLI_DELPART_REBOOT       1641
 
-#define MSG_COUNT 1632
+#define MSG_COUNT 1642
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3280,5 +3290,15 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1629 MSG_PM_BEYOND_32BIT */ "The partition reaches past block 4294967295 (2 TB).\nThis operation cannot address it.",
     /* 1630 MSG_MOVE_BAD_CYL */ "Enter the new start cylinder as a plain number.",
     /* 1631 MSG_QF_NO_GEOMETRY */ "No heads / sectors known for this partition - cannot mount it.",
+    /* 1632 MSG_QF_RANGE_IN_USE_FMT */ "its blocks are still in use by the mounted device %s - reboot first",
+    /* 1633 MSG_PM_RSZ_OTHER_NAME_FMT */ "%s is mounted as %s and cannot be taken offline for the resize.\n%s",
+    /* 1634 MSG_PM_RSZ_NAME_ELSEWHERE_FMT */ "Another mounted device is also called %s.\nThe resize would lock that one instead of this partition.\nGive this partition another name first, then resize %s.",
+    /* 1635 MSG_ZERO_PENDING_BODY */ "There are changes that are not written yet, so the\npartitions shown may not be where the disk has them.\n\nPress Write (or Undo All) first, then zero the partition.",
+    /* 1636 MSG_PC_SRC_LIVE_FMT */ "Source %s is mounted and in use (%s).\nA copy taken now can be inconsistent. Close everything that\nuses it, or boot from another disk, then try again.",
+    /* 1637 MSG_PCP_SRC_LIVE_ASK_FMT */ "Source %s is mounted and in use (%s).\nFiles written while the copy runs can be damaged in the copy.\n\nClose all programs that write to it, then copy anyway?",
+    /* 1638 MSG_PCP_SRC_LIVE_GADGETS */ "Copy anyway|Cancel",
+    /* 1639 MSG_PC_SRC_NOT_REMOUNTED_FMT */ "Note: source %s was unmounted for the copy and could not be\nmounted again (%s) - reboot to get it back.\n",
+    /* 1640 MSG_PV_INIT_MOUNTED_FMT */ "This disk has MOUNTED partitions:\n%s\n\nTheir handlers still hold the old layout; a new table\nunderneath them can corrupt or crash.\nReboot without them first.",
+    /* 1641 MSG_CLI_DELPART_REBOOT */ "The table is written, but the deleted partition is still mounted.\nReboot before the disk is used again.\n",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

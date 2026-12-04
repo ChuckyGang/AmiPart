@@ -201,15 +201,83 @@ BOOL PART_CanMove(const struct RDBInfo *rdb, const struct PartInfo *pi,
 BOOL PART_TakeOffline(struct BlockDev *bd, const struct RDBInfo *rdb,
                       const struct PartInfo *pi, char *err_buf)
 {
-    ULONG heads   = pi->heads   > 0 ? pi->heads   : rdb->heads;
-    ULONG sectors = pi->sectors > 0 ? pi->sectors : rdb->sectors;
-    ULONG scale   = (pi->block_size >= 1024) ? (pi->block_size / 512) : 1;
-    ULONG bpc     = heads * sectors * scale;
     err_buf[0] = '\0';
-    if (bpc == 0) return TRUE;              /* callers report bad geometry */
-    return TakeRangeOffline(bd, pi->low_cyl * bpc,
-                            (pi->high_cyl + 1) * bpc - 1,
-                            err_buf, ENGINE_ERRBUF_SIZE);
+    return TakePartOffline(bd, rdb, pi, err_buf, ENGINE_ERRBUF_SIZE);
+}
+
+/* ------------------------------------------------------------------ */
+/* PART_ResizeGate - see partmove.h                                    */
+/* ------------------------------------------------------------------ */
+static BOOL pm_name_eq(const char *a, const char *b)
+{
+    for (; *a && *b; a++, b++) {
+        char ca = *a, cb = *b;
+        if (ca >= 'a' && ca <= 'z') ca = (char)(ca - 32);
+        if (cb >= 'a' && cb <= 'z') cb = (char)(cb - 32);
+        if (ca != cb) return FALSE;
+    }
+    return (BOOL)(*a == '\0' && *b == '\0');
+}
+
+int PART_ResizeGate(struct BlockDev *bd, const struct RDBInfo *rdb,
+                    const struct PartInfo *pi, ULONG old_hi,
+                    BOOL keep_mounted, char *err_buf)
+{
+    char  on[48];
+    UQUAD cb, first, old_end, new_end;
+    UWORD n;
+
+    err_buf[0] = '\0';
+    if (!bd || bd->backend != BD_DEVICE) return PART_RSZ_OFFLINE;
+    cb = RDB_PartCylBlocks(rdb, pi);
+    if (cb == 0) return PART_RSZ_OFFLINE;       /* engines report bad geometry */
+    first   = (UQUAD)pi->low_cyl * cb;
+    old_end = ((UQUAD)old_hi + 1) * cb;
+    new_end = ((UQUAD)pi->high_cyl + 1) * cb;
+    if (old_end <= first) return PART_RSZ_OFFLINE;
+
+    /* Grow: the cylinders taken over (old end .. new end) must be free of
+       any DOS device - a deleted or shrunk partition whose handler is still
+       there would keep writing into what is filesystem space afterwards. */
+    if (new_end > old_end &&
+        !TakeRangeOffline(bd, old_end, new_end - 1, err_buf, ENGINE_ERRBUF_SIZE))
+        return PART_RSZ_REFUSED;
+
+    /* The partition itself, as it is mounted now: found by the blocks it
+       has on disk (old extent), never by pi->drive_name - the name may have
+       been edited in the same step, or the volume may be mounted under a
+       suffixed name. */
+    n = MountedOnRange(bd, first, old_end - 1, on, sizeof(on));
+    if (n == 1 && pm_name_eq(on, pi->drive_name)) {
+        if (keep_mounted) return PART_RSZ_LIVE;
+        if (TakeRangeOffline(bd, first, old_end - 1, err_buf, ENGINE_ERRBUF_SIZE))
+            goto offline;
+        return PART_RSZ_BUSY;      /* in use; resizing in place is possible */
+    }
+    if (n > 0) {
+        /* Mounted under another name (or more than one device there): the
+           engines can only Inhibit pi->drive_name, so this one has to go
+           offline for real - no resize in place. */
+        if (!TakeRangeOffline(bd, first, old_end - 1, err_buf, ENGINE_ERRBUF_SIZE)) {
+            static char why[ENGINE_ERRBUF_SIZE];
+            strncpy(why, err_buf, sizeof(why) - 1);
+            why[sizeof(why) - 1] = '\0';
+            snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PM_RSZ_OTHER_NAME_FMT),
+                     pi->drive_name, on, why);
+            return PART_RSZ_REFUSED;
+        }
+    }
+
+offline:
+    /* Nothing is mounted on the partition's blocks now.  The engines still
+       Inhibit "<drive_name>:" - if a device of that name exists it is on
+       another disk (or another partition), and would be locked instead. */
+    if (DosNameInUse(pi->drive_name)) {
+        snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PM_RSZ_NAME_ELSEWHERE_FMT),
+                 pi->drive_name, pi->drive_name);
+        return PART_RSZ_REFUSED;
+    }
+    return PART_RSZ_OFFLINE;
 }
 
 /* ------------------------------------------------------------------ */
@@ -262,6 +330,13 @@ BOOL PART_Move(struct BlockDev *bd, const struct RDBInfo *rdb,
 
     /* Never relocate a filesystem under a live handler. */
     if (!PART_TakeOffline(bd, rdb, pi, err_buf)) return FALSE;
+    /* ...nor onto blocks a DOS device still covers: the table has nothing
+       there (PART_CanMove), but a partition deleted or shrunk without a
+       reboot may still be mounted on them. */
+    if (!TakeRangeOffline(bd, (UQUAD)phys_base_new,
+                          (UQUAD)phys_base_new + phys_count - 1,
+                          err_buf, ENGINE_ERRBUF_SIZE))
+        return FALSE;
 
     /* Allocate copy buffer: MOVE_CHUNK sectors */
     buf = (UBYTE *)AllocVec((ULONG)MOVE_CHUNK * 512, MEMF_PUBLIC);

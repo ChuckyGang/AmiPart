@@ -5051,3 +5051,33 @@ Enter the new start cylinder as a plain number.
 MSG_QF_NO_GEOMETRY
 No heads / sectors known for this partition - cannot mount it.
 ;
+MSG_QF_RANGE_IN_USE_FMT
+its blocks are still in use by the mounted device %s - reboot first
+;
+MSG_PM_RSZ_OTHER_NAME_FMT
+%s is mounted as %s and cannot be taken offline for the resize.\n%s
+;
+MSG_PM_RSZ_NAME_ELSEWHERE_FMT
+Another mounted device is also called %s.\nThe resize would lock that one instead of this partition.\nGive this partition another name first, then resize %s.
+;
+MSG_ZERO_PENDING_BODY
+There are changes that are not written yet, so the\npartitions shown may not be where the disk has them.\n\nPress Write (or Undo All) first, then zero the partition.
+;
+MSG_PC_SRC_LIVE_FMT
+Source %s is mounted and in use (%s).\nA copy taken now can be inconsistent. Close everything that\nuses it, or boot from another disk, then try again.
+;
+MSG_PCP_SRC_LIVE_ASK_FMT
+Source %s is mounted and in use (%s).\nFiles written while the copy runs can be damaged in the copy.\n\nClose all programs that write to it, then copy anyway?
+;
+MSG_PCP_SRC_LIVE_GADGETS
+Copy anyway|Cancel
+;
+MSG_PC_SRC_NOT_REMOUNTED_FMT
+Note: source %s was unmounted for the copy and could not be\nmounted again (%s) - reboot to get it back.\n
+;
+MSG_PV_INIT_MOUNTED_FMT
+This disk has MOUNTED partitions:\n%s\n\nTheir handlers still hold the old layout; a new table\nunderneath them can corrupt or crash.\nReboot without them first.
+;
+MSG_CLI_DELPART_REBOOT
+The table is written, but the deleted partition is still mounted.\nReboot before the disk is used again.\n
+;

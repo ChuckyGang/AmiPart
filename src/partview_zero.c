@@ -129,6 +129,18 @@ void offer_zero_partition(struct Window *win, struct BlockDev *bd,
     es.es_StructSize   = sizeof(es);
     es.es_Flags        = 0;
     es.es_Title        = (UBYTE *)GS(MSG_ZERO_CONFIRM_TITLE);
+
+    /* With edits that are not written yet the table on screen is not the
+       table on disk: this entry may be a partition that does not exist
+       there (yet), lying on the blocks of one whose delete was never
+       written.  Same rule as grow / shrink / move (pv_refuse_pending). */
+    if (pv_other_edits_pending) {
+        es.es_TextFormat   = (UBYTE *)GS(MSG_ZERO_PENDING_BODY);
+        es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+        EasyRequest(win, &es, NULL);
+        return;
+    }
+
     es.es_GadgetFormat = (UBYTE *)GS(MSG_ZERO_CONFIRM_GADGETS);
 
     DP_SNPRINTF(confirm_body, GS(MSG_ZERO_CONFIRM_BODY_FMT),

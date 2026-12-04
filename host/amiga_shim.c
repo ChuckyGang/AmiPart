@@ -449,10 +449,41 @@ UWORD MountedPartitionsOnDevice(struct BlockDev *bd, char *names, ULONG nsz)
 {   /* the kernel refuses O_EXCL on a mounted disk, so nothing we open is */
     (void)bd; if (names && nsz) names[0] = 0; return 0;
 }
-BOOL TakeRangeOffline(struct BlockDev *bd, ULONG first, ULONG last,
+BOOL TakeRangeOffline(struct BlockDev *bd, UQUAD first, UQUAD last,
                       char *errbuf, ULONG errlen)
 {   /* nothing is ever mounted on the host */
     (void)bd; (void)first; (void)last;
+    if (errbuf && errlen) errbuf[0] = 0;
+    return TRUE;
+}
+BOOL TakeRangeOfflineWhy(struct BlockDev *bd, UQUAD first, UQUAD last,
+                         char *who, ULONG whosz, char *why, ULONG whysz)
+{
+    (void)bd; (void)first; (void)last;
+    if (who && whosz) who[0] = 0;
+    if (why && whysz) why[0] = 0;
+    return TRUE;
+}
+UWORD MountedOnRange(struct BlockDev *bd, UQUAD first, UQUAD last,
+                     char *names, ULONG nsz)
+{
+    (void)bd; (void)first; (void)last;
+    if (names && nsz) names[0] = 0;
+    return 0;
+}
+BOOL DosNameInUse(const char *name) { (void)name; return FALSE; }
+BOOL TakePartOffline(struct BlockDev *bd, const struct RDBInfo *rdb,
+                     const struct PartInfo *pi, char *errbuf, ULONG errlen)
+{
+    (void)bd; (void)rdb; (void)pi;
+    if (errbuf && errlen) errbuf[0] = 0;
+    return TRUE;
+}
+BOOL QuickFormat_RangeFree(struct BlockDev *bd, const struct RDBInfo *rdb,
+                           const struct PartInfo *pi,
+                           char *errbuf, ULONG errlen)
+{
+    (void)bd; (void)rdb; (void)pi;
     if (errbuf && errlen) errbuf[0] = 0;
     return TRUE;
 }

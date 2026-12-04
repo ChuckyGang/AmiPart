@@ -34,6 +34,8 @@ BOOL NativeFormat_Supported(ULONG dostype);
 /* Write an empty volume of pi->dos_type labelled pi->volume_name into the
  * partition described by pi (geometry from pi, falling back to rdb).  Works
  * on both backends (BD_DEVICE and BD_FILE).  Nothing is mounted.
+ * Every DOS device that still covers these blocks is taken offline first
+ * (QuickFormat_RangeFree); if one is in use nothing is written.
  * Returns TRUE on success; errbuf (optional) gets a short reason otherwise. */
 BOOL NativeFormat_Partition(struct BlockDev *bd, const struct RDBInfo *rdb,
                             const struct PartInfo *pi,

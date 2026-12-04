@@ -27,7 +27,7 @@ typedef void (*MoveProgressFn)(void *ud,
 
 /*
  * Take a partition offline before its blocks are overwritten or relocated
- * (move, zero, restore): a live handler would keep writing to the old
+ * (move, zero, restore, clone): a live handler would keep writing to the old
  * contents and corrupt the result.  Unmounts whatever DOS device is live on
  * this partition's blocks on bd's device+unit (quickformat.h
  * TakeRangeOffline).  TRUE when it is offline (or was not mounted / bd is an
@@ -36,6 +36,38 @@ typedef void (*MoveProgressFn)(void *ud,
  */
 BOOL PART_TakeOffline(struct BlockDev *bd, const struct RDBInfo *rdb,
                       const struct PartInfo *pi, char *err_buf);
+
+/*
+ * The gate in front of every grow / shrink engine call (GUI, CLI, script).
+ * pi carries the NEW high_cyl, old_hi the one on disk.  The resize engines
+ * write filesystem blocks themselves and protect them only by
+ * Inhibit("<pi->drive_name>:") - which does nothing when the volume is
+ * mounted under another name (renamed in the same Edit, or a suffixed name),
+ * and locks the wrong volume when another disk has a device of that name.
+ * So before an engine runs:
+ *   - the cylinders a grow takes over are taken offline by block range;
+ *   - the partition's own DOS device is looked up by the blocks it has on
+ *     disk (low_cyl..old_hi), not by name.
+ * keep_mounted = FALSE: unmount it.  keep_mounted = TRUE (NOUNMOUNT, or the
+ * user accepted "resize in place"): leave it mounted if - and only if - it
+ * is mounted as pi->drive_name, so that the engine's Inhibit reaches it.
+ *
+ * PART_RSZ_OFFLINE  nothing is mounted on these blocks (any more): run the
+ *                   engine, remount afterwards.
+ * PART_RSZ_LIVE     keep_mounted only: still mounted, as pi->drive_name.
+ * PART_RSZ_BUSY     keep_mounted FALSE only: mounted as pi->drive_name and
+ *                   in use; err_buf says why.  A resize in place is possible
+ *                   (call again with keep_mounted = TRUE).
+ * PART_RSZ_REFUSED  the engine must not run; err_buf says why.
+ * err_buf: at least ENGINE_ERRBUF_SIZE bytes.  Image files: always OFFLINE.
+ */
+#define PART_RSZ_OFFLINE 0
+#define PART_RSZ_LIVE    1
+#define PART_RSZ_BUSY    2
+#define PART_RSZ_REFUSED 3
+int PART_ResizeGate(struct BlockDev *bd, const struct RDBInfo *rdb,
+                    const struct PartInfo *pi, ULONG old_hi,
+                    BOOL keep_mounted, char *err_buf);
 
 /*
  * Check whether moving partition pi to new_low_cyl is valid.

@@ -17,6 +17,7 @@
 #include "ffsresize.h"      /* FFS_IsSupportedType */
 #include "sfs_util.h"
 #include "partclone.h"
+#include "quickformat.h"    /* MountedOnRange, TakeRangeOfflineWhy, MountPartition */
 #include "locale_support.h"
 
 #define PC_CHUNK_BLOCKS 256          /* device blocks per copy batch */
@@ -472,7 +473,13 @@ BOOL PartClone_RestoreToPart(struct BlockDev *bd, struct RDBInfo *rdb,
     }
     {   /* the destination is about to be overwritten: no live handler */
         static char offl[ENGINE_ERRBUF_SIZE];
-        if (!PART_TakeOffline(bd, rdb, dst, offl)) {
+        /* dst as it is now, and the blocks the dump will be written to
+           (the footprint it adopts can reach past dst's present end) */
+        if (!PART_TakeOffline(bd, rdb, dst, offl) ||
+            (h.block_count > 0 &&
+             !TakeRangeOffline(bd, (UQUAD)dst_base,
+                               (UQUAD)dst_base + h.block_count - 1,
+                               offl, sizeof(offl)))) {
             strncpy(err_buf, offl, ebsz - 1);
             err_buf[ebsz - 1] = '\0';
             return FALSE;
@@ -735,13 +742,16 @@ static void pc_relabel_pfs(struct BlockDev *bd, ULONG part_base,
 /* ------------------------------------------------------------------ */
 /* Direct partition -> partition                                       */
 /* ------------------------------------------------------------------ */
-BOOL PartClone_PartToPart(struct BlockDev *sbd, const struct PartInfo *src,
+BOOL PartClone_PartToPart(struct BlockDev *sbd, const struct RDBInfo *srdb,
+                          const struct PartInfo *src,
                           struct BlockDev *dbd, struct RDBInfo *drdb,
                           struct PartInfo *dst,
+                          PartCloneLiveSrcFn live_src_fn, void *live_src_ud,
                           MoveProgressFn progress_fn, void *progress_ud,
                           char *err_buf, ULONG ebsz)
 {
     ULONG zeroed = 0;   /* unreadable source blocks written as zeros */
+    BOOL  src_unmounted = FALSE;   /* we took the source offline: remount */
 #define PROG(d,t,ph) do { if (progress_fn) progress_fn(progress_ud,(d),(t),(ph)); } while(0)
     UBYTE *buf = NULL;
     ULONG  src_base, src_count, dst_base, dst_blocks, done = 0;
@@ -802,6 +812,35 @@ BOOL PartClone_PartToPart(struct BlockDev *sbd, const struct PartInfo *src,
                      dst->drive_name, (unsigned long)last);
             FreeVec(buf);
             return FALSE;
+        }
+    }
+
+    /* The source: a mounted handler holds blocks it has not written yet.
+       Unmount it for the copy (ACTION_DIE flushes); it is mounted again at
+       the end.  In use: the caller decides, refused by default. */
+    {
+        UQUAD sfirst = src_base, slast = (UQUAD)src_base + src_count - 1;
+        if (MountedOnRange(sbd, sfirst, slast, NULL, 0)) {
+            char who[48], why[96];
+            if (TakeRangeOfflineWhy(sbd, sfirst, slast, who, sizeof(who),
+                                    why, sizeof(why))) {
+                src_unmounted = TRUE;
+            } else if (!live_src_fn || !live_src_fn(live_src_ud, who, why)) {
+                snprintf(err_buf, ebsz, GS(MSG_PC_SRC_LIVE_FMT), who, why);
+                goto out;
+            }
+        }
+    }
+
+    /* The destination is about to be overwritten: nothing may be mounted
+       on its blocks - whatever its name, and whether or not its handler has
+       been started. */
+    {
+        static char offl[ENGINE_ERRBUF_SIZE];
+        if (!PART_TakeOffline(dbd, drdb, dst, offl)) {
+            strncpy(err_buf, offl, ebsz - 1);
+            err_buf[ebsz - 1] = '\0';
+            goto out;
         }
     }
 
@@ -941,6 +980,23 @@ BOOL PartClone_PartToPart(struct BlockDev *sbd, const struct PartInfo *src,
     ok = TRUE;
 out:
     if (buf) FreeVec(buf);
+    if (src_unmounted) {
+        /* Not RemountPartition: the source may have been mounted under a
+           suffixed name; the mount itself refuses blocks that are still
+           covered by another device. */
+        char mnt[40], why[96];
+        mnt[0] = why[0] = '\0';
+        if (MountPartition(sbd, srdb, src, mnt, why, sizeof(why))) {
+            MaterializeVolume(mnt);
+        } else if (err_buf && ebsz) {
+            ULONG l = strlen(err_buf);
+            if (l + 2 < ebsz) {
+                if (l && err_buf[l - 1] != '\n') err_buf[l++] = '\n';
+                snprintf(err_buf + l, ebsz - l, GS(MSG_PC_SRC_NOT_REMOUNTED_FMT),
+                         src->drive_name, why[0] ? why : "?");
+            }
+        }
+    }
     return ok;
 #undef PROG
 }

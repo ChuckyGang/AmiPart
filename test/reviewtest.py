@@ -12,6 +12,16 @@ Groups:
                 range checks, ADDMBR, GROW/SHRINK sizes, the Edit dialog,
                 the Move dialog, RESCUE; RDB blocks reaching into the
                 first partition when rdb_LoCylinder is 0.
+  livehandler   nothing writes into a partition under a live filesystem
+                handler.  The handlers themselves exist only on the Amiga
+                (the host build has nothing mounted), so what is tested
+                here is what shows without one: after WRITE the deleted
+                partitions are taken offline before any new one is
+                formatted, also when the name is used again; script
+                PARTCLONE with TODEV= naming the open disk is a same-disk
+                clone; GUI Zero is refused while edits are unwritten; and
+                the gated commands (DELPART, GROW, SHRINK, PARTCLONE, INIT)
+                still work and return OK when nothing is mounted.
 
 Build first:  make linux linux-gui
 Run:          python3 test/reviewtest.py        (from the repo root)
@@ -61,11 +71,12 @@ def cli(d, img, args):
     return p.returncode, p.stdout + p.stderr
 
 
-def script(d, lines, extra="FORCE"):
+def script(d, lines, extra="FORCE", env=None):
     """host/amipart SCRIPT=<file> FORCE; returns (returncode, output)."""
     with open(os.path.join(d, "s.txt"), "w", encoding="latin-1") as f:
         f.write("\n".join(lines) + "\n")
     p = subprocess.run([CLI, "SCRIPT=s.txt"] + extra.split(), cwd=d,
+                       env=dict(os.environ, **env) if env else None,
                        stdin=subprocess.DEVNULL, capture_output=True,
                        text=True, errors="replace", timeout=300)
     return p.returncode, p.stdout + p.stderr
@@ -470,6 +481,138 @@ def group_blockranges(d):
 
 
 # =====================================================================
+# livehandler
+# =====================================================================
+
+def group_livehandler(d):
+    t = os.path.join(d, "t.hdf")
+    base = os.path.join(d, "lh-base.hdf")
+    CYL = 1008                      # blocks per cylinder of a 200M image
+
+    if os.path.exists(base):
+        os.remove(base)
+    for a in ("CREATE SIZE=200M", "INIT NEW FORCE",
+              "ADDPART NAME=DH0 LOW=2 HIGH=100 TYPE=DOS3 VOLNAME=Sys FORCE",
+              "ADDPART NAME=DH1 LOW=101 HIGH=250 TYPE=DOS3 VOLNAME=Work FORCE"):
+        rc, out = cli(d, "lh-base.hdf", a)
+        if rc != 0:
+            check("livehandler: test image", False, a + ": " + out[-300:])
+            return
+
+    def fresh():
+        shutil.copy(base, t)
+
+    def case_1():
+        # WRITE: deleted partitions go offline BEFORE a new one is formatted,
+        # and a deleted partition whose name is used again is not skipped.
+        fresh()
+        rc, out = script(d, ["OPEN FILE:t.hdf 0",
+                             "DELPART NAME=DH1",
+                             "ADDPART NAME=DH1 LOW=101 HIGH=200 TYPE=DOS3 VOLNAME=New",
+                             "ADDPART NAME=DH2 LOW=201 HIGH=300 TYPE=DOS3 VOLNAME=Two",
+                             "DELPART NAME=DH0",
+                             "WRITE", "CLOSE"])
+        u1, u0 = out.find("DH1 unmounted"), out.find("DH0 unmounted")
+        f = out.find("Formatted ")
+        check("script WRITE: a deleted partition whose name is re-used is taken offline too",
+              rc == 0 and u1 >= 0, out[-600:])
+        check("script WRITE: deleted partitions go offline before a new one is formatted",
+              rc == 0 and 0 <= u1 < f and 0 <= u0 < f and out.count("Formatted ") == 2,
+              out[-600:])
+        rc2, out2 = cli(d, "t.hdf", "CHECK")
+        check("script WRITE: the table and the new volumes are as before the reordering",
+              rc2 == 0 and data(t)[101 * CYL * 512:101 * CYL * 512 + 4] == b"DOS\x03"
+              and data(t)[201 * CYL * 512:201 * CYL * 512 + 4] == b"DOS\x03", out2[-300:])
+
+    def case_2():
+        # script PARTCLONE TODEV=<the open disk>: a same-disk clone, with the
+        # same-disk guards.  A regular file stands in for the device.
+        fresh()
+        shim = {"AMIPART_SHIM_DRIVER": "warpata"}
+        before = data(t)
+        rc, out = script(d, ["OPEN %s 0" % t,
+                             "PARTCLONE DH0 TO=DH0 TODEV=%s:0" % t, "CLOSE"], env=shim)
+        check("script PARTCLONE TODEV=<open disk>: source onto itself is refused",
+              rc != 0 and "same partition" in out and data(t) == before, out[-500:])
+        rc, out = script(d, ["OPEN %s 0" % t,
+                             "PARTCLONE DH0 TO=DH1 TODEV=%s:0" % t,
+                             "INFO", "CLOSE"], env=shim)
+        now = data(t)
+        check("script PARTCLONE TODEV=<open disk>: DH0 -> DH1 clones, the script's own table follows",
+              rc == 0 and "cloned" in out
+              and now[101 * CYL * 512:101 * CYL * 512 + 4] == b"DOS\x03"
+              and now[:2 * CYL * 512] != b"" and cli(d, "t.hdf", "CHECK")[0] == 0,
+              out[-600:])
+
+    def case_3():
+        # the gated commands still do their work with nothing mounted
+        fresh()
+        rc, out = cli(d, "t.hdf", "PARTCLONE=DH0 TO=DH1 FORCE")
+        check("CLI PARTCLONE: clones and returns OK", rc == 0 and "Cloned DH0 -> DH1" in out, out[-400:])
+        fresh()
+        rc, out = cli(d, "t.hdf", "GROW DH1 20M FORCE")
+        rc3 = cli(d, "t.hdf", "CHECK")[0]
+        fresh()                     # (a grown FFS wants its validator first)
+        rc2, out2 = cli(d, "t.hdf", "SHRINK DH1 SIZE=-10M FORCE")
+        check("CLI GROW / SHRINK: run and return OK", rc == 0 and rc2 == 0
+              and rc3 == 0 and cli(d, "t.hdf", "CHECK")[0] == 0,
+              out[-300:] + out2[-300:])
+        fresh()
+        rc, out = cli(d, "t.hdf", "DELPART NAME=DH1 FORCE")
+        check("CLI DELPART: returns OK when the partition could be taken offline",
+              rc == 0 and "DH1 unmounted" in out and "Reboot before" not in out, out[-300:])
+        rc, out = cli(d, "t.hdf", "INIT NEW FORCE")
+        rc2, out2 = cli(d, "t.hdf", "INIT NEWMBR FORCE")
+        check("CLI INIT NEW / NEWMBR: no refusal when nothing is mounted",
+              rc == 0 and rc2 == 0 and "MOUNTED" not in out + out2, out[-300:] + out2[-300:])
+
+    def case_4():
+        # GUI Zero Partition: refused while other edits are unwritten
+        fresh()
+        mark = b"MARK" * 128
+        with open(t, "r+b") as f:
+            f.seek(2 * CYL * 512 + 8 * 512)
+            f.write(mark)
+        before = data(t)
+        rc, out = gui(d, gui_open("t.hdf") + [
+            "lvrow 1 1", "gadid 5", "expect Delete", "gadid 1",   # delete DH1: pending
+            "lvrow 1 0", "menu 1 16",                             # DH0, Zero Partition
+            "expect not written yet", "gadid 1",
+            "expect UNSAVED", "dump"])
+        check("GUI Zero: refused while edits are not written, nothing zeroed",
+              rc == 0 and "zeroed" not in out and data(t) == before, out[-500:])
+        # without pending edits it still asks and zeroes
+        rc, out = gui(d, gui_open("t.hdf") + [
+            "lvrow 1 0", "menu 1 16", "expect ALL DATA WILL BE", "gadid 1",
+            "expect zeroed", "gadid 1"])
+        now = data(t)
+        check("GUI Zero: with no pending edits it asks, then zeroes the partition",
+              rc == 0 and now[2 * CYL * 512:101 * CYL * 512] == bytes(99 * CYL * 512)
+              and now[101 * CYL * 512:] == before[101 * CYL * 512:], out[-500:])
+
+    def case_5():
+        # GUI Write: delete + add with the same name + format still gives a
+        # valid table and a formatted volume (unmount now runs first)
+        fresh()
+        rc, out = gui(d, gui_open("t.hdf") + [
+            "lvrow 1 1", "gadid 5", "expect Delete", "gadid 1",
+            "gadid 7", "expect Write partition table", "gadid 1"])
+        rc2, out2 = cli(d, "t.hdf", "INFO")
+        check("GUI delete + Write: table written, no failure from the new order",
+              rc == 0 and rc2 == 0 and "DH0" in out2 and "DH1" not in out2,
+              out[-400:] + out2[-300:])
+
+    for fn, title in (
+            (case_1, 'script WRITE: unmount before format'),
+            (case_2, 'script PARTCLONE TODEV= the open disk'),
+            (case_3, 'gated commands with nothing mounted'),
+            (case_4, 'GUI Zero with pending edits'),
+            (case_5, 'GUI Write order'),
+    ):
+        attempt(title, fn)
+
+
+# =====================================================================
 
 def main():
     if not os.path.exists(CLI):
@@ -477,6 +620,7 @@ def main():
     d = tempfile.mkdtemp(prefix="amipart-reviewtest-")
     try:
         group_blockranges(d)
+        group_livehandler(d)
     finally:
         shutil.rmtree(d, ignore_errors=True)
     print("ALL PASS" if fails == 0 else "%d FAILED" % fails)

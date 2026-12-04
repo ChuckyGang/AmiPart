@@ -149,6 +149,11 @@ INIT NEW
   If an existing RDB is found, a Y/N question is shown before
   overwriting.  FORCE auto-answers Y to all questions.
 
+  INIT NEW and INIT NEWMBR replace the whole table, so they refuse a disk
+  that has mounted partitions (their filesystems would carry on with the
+  old layout) unless FORCE is given - the same rule as CLEARRDB.  Reboot
+  without those partitions mounted, or use FORCE and reboot right after.
+
   Example:  AmiPart DEV uaehf.device:3 INIT NEW
             AmiPart DEV uaehf.device:3 INIT NEW FORCE
 
@@ -342,6 +347,17 @@ GROW <drive> <size[KMG]|END>
   volume is then left locked and a REBOOT is mandatory before it is usable -
   do not access it before rebooting.
 
+  Mounted volumes are found by the blocks they occupy on this device and
+  unit, not by name.  GROW and SHRINK stop with nothing changed (return
+  code ERROR) when
+  - the partition's volume is in use and NOUNMOUNT was not given;
+  - a volume is still mounted on the cylinders a GROW would take over (a
+    partition that was deleted or shrunk without a reboot) and is in use;
+  - the volume is mounted under another name than the partition has in the
+    RDB and is in use (NOUNMOUNT cannot lock it then);
+  - another disk has a mounted device of the same name (the resize would
+    lock that one): give the partition another name first.
+
   Examples:
     AmiPart DEV uaehf.device:3 GROW DH1 100M
     AmiPart DEV uaehf.device:3 GROW DH1 END FORCE
@@ -428,7 +444,10 @@ CLEARRDB
 DELPART NAME=<drive>
   Remove the named partition from the RDB and write the table.  The data
   blocks are not touched.  Asks Y/N first (FORCE skips it); the partition's
-  DOS device is unmounted afterwards when it is not in use.
+  DOS device is unmounted afterwards when it is not in use.  When it is in
+  use it stays mounted with the old layout: the table is written, a message
+  says so, and the return code is WARN (5) - reboot before the disk is
+  used again.
 
   Example:  AmiPart DEV scsi.device:0 DELPART NAME=DH2 FORCE
 
@@ -450,6 +469,11 @@ PARTCLONE=<src> TO=<dst> [TODEV=<device>:<unit>]
   second disk via TODEV=.  Larger destinations grow the FFS/SFS copy to
   fill; the filesystem driver is copied to the destination RDB when it is
   missing there.  Writes the destination RDB itself.
+  Whatever is mounted on the destination's blocks is unmounted first; if it
+  is in use nothing is written.  A mounted source is unmounted for the copy
+  and mounted again afterwards; a source that is in use (the boot
+  partition) is refused - boot from another disk to clone it.  TODEV=
+  naming the source disk itself is a same-disk clone.
 
 CHECK
   RDB integrity check: block checksums, partition overlaps (in device
@@ -562,7 +586,9 @@ INFO
 
 INIT NEW
   Create a fresh RDB on the opened device, auto-detecting geometry.
-  Overwrites any existing RDB (warns unless FORCE is set).
+  Overwrites any existing RDB (warns unless FORCE is set).  Refuses a disk
+  with mounted partitions unless FORCE is set, like CLEARRDB (also with
+  MBR).
 
 INIT NEW MBR
   Like INIT NEW, but for a combined MBR+RDB disk: an empty PC partition
@@ -704,6 +730,9 @@ PARTCLONE <src> TO=<dst> [TODEV=<device>:<unit>]
   copied to the destination RDB when it is missing there.  Writes the
   destination RDB itself - no separate WRITE needed.  Reboot before
   using the destination.  In DRYRUN mode, prints the plan only.
+  Mounted volumes: as on the command line (destination unmounted first or
+  nothing written; a source in use is refused).  TODEV= naming the open
+  disk is a same-disk clone.
 
     OPEN scsi.device 0
     PARTCLONE DH1 TO=DH2                     ; same disk
@@ -754,6 +783,8 @@ GROW <drive> <size[KMG]|END> [NOUNMOUNT]
   In DRYRUN mode it prints the plan and changes nothing.
   For that reason GROW, SHRINK, PARTIN and same-disk PARTCLONE refuse to
   run while earlier changes are still unwritten: put a WRITE before them.
+  Mounted volumes are found by their blocks, not by name; see GROW in the
+  command-line section for when GROW and SHRINK refuse to run.
 
   NOUNMOUNT skips the unmount step, which the boot partition (and any volume
   with open files/locks) cannot satisfy.  The filesystem is still grown with
@@ -849,6 +880,12 @@ WRITE
   Commit all pending in-memory changes to disk.
   Without WRITE, ADDPART/ADDFS do not touch the disk.
   In DRYRUN mode, prints what would be written instead.
+  After the table is written, the volumes of deleted partitions are
+  unmounted first (found by the blocks they had, so also when a new
+  partition uses the name again); then the new partitions with a VOLNAME
+  are formatted.  A new partition whose blocks are still covered by a
+  volume that could not be unmounted is NOT formatted ("blocks are still
+  in use by ..."): WRITE returns an error; reboot, then format it.
 
 CLOSE
   Close the current device.  Warns if there are uncommitted changes.

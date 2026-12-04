@@ -108,13 +108,30 @@ int  PartClone_DestNeedsFS(const struct RDBInfo *srdb,
 BOOL PartClone_CopyFS(const struct RDBInfo *srdb, struct RDBInfo *drdb,
                       ULONG dostype, char *err_buf, ULONG ebsz);
 
+/* Asked when the clone SOURCE is mounted and cannot be taken offline (in
+   use - e.g. the boot partition): name = the DOS device, why = the reason.
+   TRUE = read it anyway (the copy can be inconsistent), FALSE = give up. */
+typedef BOOL (*PartCloneLiveSrcFn)(void *ud, const char *name, const char *why);
+
 /* Direct clone of partition src -> partition dst (same disk: sbd==dbd; or
    two disks).  dst must be at least as large as src.  dst's DosEnvec is set
    from src; SFS offsets fixed up for dst's location.  The caller writes
-   whichever RDB(s) changed.  Returns TRUE on success. */
-BOOL PartClone_PartToPart(struct BlockDev *sbd, const struct PartInfo *src,
+   whichever RDB(s) changed.  Returns TRUE on success.
+
+   Mounted volumes (found by block range on their device + unit, never by
+   name):
+   - destination: every DOS device on dst's blocks is taken offline before
+     the first block is written; if one is in use nothing is written.
+   - source (srdb = the RDB src belongs to): unmounted for the copy, so that
+     what is read is what the handler flushed, and mounted again afterwards.
+     If it is in use: live_src_fn decides (NULL = refuse).
+   On success err_buf is "" or holds a note for the user (unreadable source
+   blocks written as zeros; source could not be mounted again). */
+BOOL PartClone_PartToPart(struct BlockDev *sbd, const struct RDBInfo *srdb,
+                          const struct PartInfo *src,
                           struct BlockDev *dbd, struct RDBInfo *drdb,
                           struct PartInfo *dst,
+                          PartCloneLiveSrcFn live_src_fn, void *live_src_ud,
                           MoveProgressFn progress_fn, void *progress_ud,
                           char *err_buf, ULONG ebsz);
 

@@ -879,6 +879,19 @@ static BOOL resize_table_ok(struct Window *win, struct BlockDev *bd,
     return FALSE;
 }
 
+/* PART_ResizeGate said no (partmove.h): say why.  text is the gate's own
+   message and may contain a drive name - never the format string. */
+static void resize_refused(struct Window *win, const char *text)
+{
+    struct EasyStruct es;
+    es.es_StructSize   = sizeof(es);
+    es.es_Flags        = 0;
+    es.es_Title        = (UBYTE *)GS(MSG_MOVE_BUSY_TITLE);
+    es.es_TextFormat   = (UBYTE *)"%s";
+    es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+    EasyRequest(win, &es, NULL, (IPTR)text);
+}
+
 int offer_ffs_grow(struct Window *win, struct BlockDev *bd,
                           const struct RDBInfo *rdb, struct PartInfo *pi,
                           ULONG old_hi)
@@ -932,7 +945,20 @@ int offer_ffs_grow(struct Window *win, struct BlockDev *bd,
            we can't unmount, so we refuse and leave everything untouched
            (growing under a live handler corrupts the volume). */
         grow_say(&prog_ud, GS(MSG_GROW_PROG_UNMOUNTING_FMT), pi->drive_name);
-        can_remount = UnmountPartition(bd, pi->drive_name, NULL, NULL, umerr, sizeof(umerr));
+        /* The mounted volume is found by the blocks the partition has on
+           disk - not by pi->drive_name, which this very Edit may have
+           changed - and the cylinders taken over are cleared as well
+           (partmove.h PART_ResizeGate). */
+        {
+            int gate = PART_ResizeGate(bd, rdb, pi, old_hi, FALSE, errbuf);
+            if (gate == PART_RSZ_REFUSED) {
+                if (prog_win) CloseWindow(prog_win);
+                pi->high_cyl = old_hi;             /* undo the size change */
+                resize_refused(win, errbuf);
+                return GROW_ABORTED;
+            }
+            can_remount = (BOOL)(gate == PART_RSZ_OFFLINE);
+        }
         if (!can_remount) {
             /* The volume can't be unmounted (boot partition, or open files).
                Offer to grow it in place instead: the FFS grow still inhibits
@@ -1089,9 +1115,20 @@ int offer_pfs_grow(struct Window *win, struct BlockDev *bd,
         struct Window *prog_win =
             grow_open_progress(win, GS(MSG_MOVE_GROW_PFS_PROG_TITLE),
                                &prog_ud, 6);  /* PFS_PROGRESS call count */
+        BOOL result;
 
-        BOOL result = PFS_GrowPartition(bd, rdb, pi, old_hi, errbuf,
-                                        ffs_grow_progress, &prog_ud);
+        /* The engine protects its writes with Inhibit("<drive_name>:")
+           only.  The gate leaves the volume mounted when that reaches it,
+           unmounts it when it is mounted under another name (renamed in
+           this Edit), and clears the cylinders taken over. */
+        if (PART_ResizeGate(bd, rdb, pi, old_hi, TRUE, errbuf) == PART_RSZ_REFUSED) {
+            if (prog_win) CloseWindow(prog_win);
+            pi->high_cyl = old_hi;
+            resize_refused(win, errbuf);
+            return GROW_ABORTED;
+        }
+        result = PFS_GrowPartition(bd, rdb, pi, old_hi, errbuf,
+                                   ffs_grow_progress, &prog_ud);
         if (result) {
             BOOL wrote_rdb;
             struct EasyStruct ok_es;
@@ -1170,9 +1207,17 @@ int offer_sfs_grow(struct Window *win, struct BlockDev *bd,
         struct Window *prog_win =
             grow_open_progress(win, GS(MSG_MOVE_GROW_SFS_PROG_TITLE),
                                &prog_ud, 16);
+        BOOL result;
 
-        BOOL result = SFS_GrowPartition(bd, rdb, pi, old_hi, 0, errbuf,
-                                        ffs_grow_progress, &prog_ud);
+        /* same gate as offer_pfs_grow */
+        if (PART_ResizeGate(bd, rdb, pi, old_hi, TRUE, errbuf) == PART_RSZ_REFUSED) {
+            if (prog_win) CloseWindow(prog_win);
+            pi->high_cyl = old_hi;
+            resize_refused(win, errbuf);
+            return GROW_ABORTED;
+        }
+        result = SFS_GrowPartition(bd, rdb, pi, old_hi, 0, errbuf,
+                                   ffs_grow_progress, &prog_ud);
         if (result) {
             BOOL wrote_rdb;
             struct EasyStruct ok_es;
@@ -1360,7 +1405,17 @@ int offer_shrink(struct Window *win, struct BlockDev *bd,
         /* Offline like the CLI: unmount for every filesystem; a busy
            volume gets the same shrink-in-place offer as the grow. */
         grow_say(&prog_ud, GS(MSG_GROW_PROG_UNMOUNTING_FMT), pi->drive_name);
-        can_remount = UnmountPartition(bd, pi->drive_name, NULL, NULL, umerr, sizeof(umerr));
+        /* by block range, not by name - see offer_ffs_grow */
+        {
+            int gate = PART_ResizeGate(bd, rdb, pi, old_hi, FALSE, errbuf);
+            if (gate == PART_RSZ_REFUSED) {
+                if (prog_win) CloseWindow(prog_win);
+                pi->high_cyl = old_hi;
+                resize_refused(win, errbuf);
+                return GROW_ABORTED;
+            }
+            can_remount = (BOOL)(gate == PART_RSZ_OFFLINE);
+        }
         if (!can_remount) {
             struct EasyStruct offer_es;
             static char offer_msg[256];

@@ -195,6 +195,11 @@ static WORD g_part_sel = -1;
    RDB write (kept here rather than on the stack - see s_unmount_count reset in
    partview_run). */
 static char  s_unmount_names[MAX_PARTITIONS][32];
+/* ...and the device blocks each one had when it was deleted (first, last;
+   last < first = unknown): the DOS device is looked up by these, so that a
+   new partition re-using the name does not hide it. */
+static UQUAD s_unmount_first[MAX_PARTITIONS];
+static UQUAD s_unmount_last[MAX_PARTITIONS];
 static UWORD s_unmount_count;
 
 /* Current MBR (updated whenever MBR is read/written this session). */
@@ -531,6 +536,25 @@ BOOL pv_refuse_pending(struct Window *win)
     es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
     EasyRequest(win, &es, NULL);
     return TRUE;
+}
+
+/* Init RDB replaces the whole table.  DOS devices mounted from this disk
+   keep the old layout: same warning (and the same way on) as Clear RDB.
+   TRUE = go on. */
+static BOOL init_mounted_ok(struct Window *win, struct BlockDev *bd)
+{
+    static char body[400];
+    char mn[160];
+    struct EasyStruct es;
+
+    if (!bd || !MountedPartitionsOnDevice(bd, mn, sizeof(mn))) return TRUE;
+    DP_SNPRINTF(body, GS(MSG_PV_INIT_MOUNTED_FMT), mn);
+    es.es_StructSize   = sizeof(es);
+    es.es_Flags        = 0;
+    es.es_Title        = (UBYTE *)GS(MSG_PV_INIT_TITLE);
+    es.es_TextFormat   = (UBYTE *)"%s";
+    es.es_GadgetFormat = (UBYTE *)GS(MSG_DC_MOUNTED_GADGETS);
+    return (BOOL)(EasyRequest(win, &es, NULL, (IPTR)body) == 1);
 }
 
 static struct BlockDev *reopen_after_raw_write(struct BlockDev *bd,
@@ -2522,8 +2546,13 @@ static BOOL name_eq_ci(const char *a, const char *b)
 /* ------------------------------------------------------------------ */
 /* unmount_deleted_partitions - after a successful RDB write, unmount any   */
 /* partition deleted this session so the change takes effect without a      */
-/* reboot.  Skips names that were re-added.  Returns TRUE if any device     */
-/* could not be unmounted (in use) - the caller should still require reboot.*/
+/* reboot.  Call it BEFORE format_pending_partitions: a new partition must  */
+/* not be formatted or mounted while the handler of a deleted one is still  */
+/* alive on its blocks.  The device is found by the blocks the deleted      */
+/* partition had, so re-using its name for a new partition changes nothing; */
+/* a name that was not re-used is unmounted by name as well.  Returns TRUE  */
+/* if any device could not be unmounted (in use) - the caller should still  */
+/* require a reboot (and the formatters refuse those blocks themselves).    */
 /* ------------------------------------------------------------------ */
 static BOOL unmount_deleted_partitions(struct Window *win, struct BlockDev *bd, struct RDBInfo *rdb)
 {
@@ -2543,18 +2572,26 @@ static BOOL unmount_deleted_partitions(struct Window *win, struct BlockDev *bd, 
     report[0] = '\0';
     for (i = 0; i < s_unmount_count; i++) {
         const char *nm = s_unmount_names[i];
-        char  line[128], err[80];
-        BOOL  re_added = FALSE;
+        char  line[200], err[96], who[48];
+        BOOL  re_added = FALSE, ok;
 
         if (!nm[0]) continue;
         for (k = 0; k < rdb->num_parts; k++)
             if (name_eq_ci(rdb->parts[k].drive_name, nm)) { re_added = TRUE; break; }
-        if (re_added) continue;   /* name reused by a new partition - leave it */
 
         any = 1;
         err[0] = '\0';
-        /* device+unit qualified: a same-named DH0 on another disk is left alone */
-        if (UnmountPartition(bd, nm, NULL, NULL, err, sizeof(err))) {
+        /* By the blocks it had - whatever it is mounted as, and whether or
+           not the name is in use again.  Then by name (device+unit
+           qualified: a same-named DH0 on another disk is left alone), unless
+           a partition of the new table carries that name now. */
+        ok = TRUE;
+        if (s_unmount_last[i] >= s_unmount_first[i])
+            ok = TakeRangeOfflineWhy(bd, s_unmount_first[i], s_unmount_last[i],
+                                     who, sizeof(who), err, sizeof(err));
+        if (ok && !re_added)
+            ok = UnmountPartition(bd, nm, NULL, NULL, err, sizeof(err));
+        if (ok) {
             DP_SNPRINTF(line, GS(MSG_PV_UNMOUNTED), nm);
         } else {
             DP_SNPRINTF(line, GS(MSG_PV_STILL_MOUNTED), nm, err);
@@ -3455,9 +3492,10 @@ BOOL partview_run(const char *devname, ULONG unit)
                             if (RDB_Write(bd, rdb)) {
                                 dirty = FALSE;
                                 /* same post-write steps as Back > Write */
-                                if (format_pending_partitions(win, bd, rdb))
-                                    needs_reboot = TRUE;
+                                /* deleted ones first: see unmount_deleted_partitions */
                                 if (unmount_deleted_partitions(win, bd, rdb))
+                                    needs_reboot = TRUE;
+                                if (format_pending_partitions(win, bd, rdb))
                                     needs_reboot = TRUE;
                                 if (needs_reboot) {
                                     offer_reboot(win, GS(MSG_PV_REBOOT_WRITTEN));
@@ -4206,6 +4244,7 @@ BOOL partview_run(const char *devname, ULONG unit)
 
                                 { BOOL add_mbr = FALSE;
                                   choice = init_rdb_dialog(win, msg, TRUE, &add_mbr);
+                                  if (choice == 1 && !init_mounted_ok(win, bd)) choice = 0;
                                 if (choice == 1) {
                                     /* Re-init */
                                     BOOL  had_parts = FALSE;
@@ -4303,6 +4342,7 @@ BOOL partview_run(const char *devname, ULONG unit)
 
                                 { BOOL add_mbr2 = FALSE;
                                   choice = init_rdb_dialog(win, msg_nordb, FALSE, &add_mbr2);
+                                  if (choice == 1 && !init_mounted_ok(win, bd)) choice = 0;
                                 if (choice == 1) {
                                     /* Yes */
                                     RDB_InitFresh(rdb, real_cyls, real_heads, real_secs);
@@ -4457,6 +4497,13 @@ BOOL partview_run(const char *devname, ULONG unit)
                                     strncpy(s_unmount_names[s_unmount_count],
                                             rdb->parts[sel].drive_name, 31);
                                     s_unmount_names[s_unmount_count][31] = '\0';
+                                    {
+                                        UQUAD b0 = RDB_PartStartBlock(rdb, &rdb->parts[sel]);
+                                        UQUAD b1 = RDB_PartEndBlock(rdb, &rdb->parts[sel]);
+                                        if (b1 <= b0) { b0 = 1; b1 = 1; }   /* unknown */
+                                        s_unmount_first[s_unmount_count] = b0;
+                                        s_unmount_last[s_unmount_count]  = b1 - 1;
+                                    }
                                     s_unmount_count++;
                                 }
                                 for (j=(UWORD)sel; j+1 < rdb->num_parts; j++)
@@ -4654,9 +4701,10 @@ BOOL partview_run(const char *devname, ULONG unit)
 
                         if (write_ok) {
                             dirty = FALSE;
-                            if (format_pending_partitions(win, bd, rdb))
-                                needs_reboot = TRUE;
+                            /* deleted ones first: see unmount_deleted_partitions */
                             if (unmount_deleted_partitions(win, bd, rdb))
+                                needs_reboot = TRUE;
+                            if (format_pending_partitions(win, bd, rdb))
                                 needs_reboot = TRUE;
                             /* Only offer to erase an MBR that we didn't put there
                                ourselves (s_mbr->valid means we wrote/read it).
@@ -4693,9 +4741,10 @@ BOOL partview_run(const char *devname, ULONG unit)
                             if (r == 1 && bd) {          /* Write */
                                 if (RDB_Write(bd, rdb)) {
                                     dirty = FALSE;
-                                    if (format_pending_partitions(win, bd, rdb))
-                                        needs_reboot = TRUE;
+                                    /* deleted ones first: see unmount_deleted_partitions */
                                     if (unmount_deleted_partitions(win, bd, rdb))
+                                        needs_reboot = TRUE;
+                                    if (format_pending_partitions(win, bd, rdb))
                                         needs_reboot = TRUE;
                                     if (needs_reboot) {
                                         offer_reboot(win, GS(MSG_PV_REBOOT_WRITTEN));

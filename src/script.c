@@ -76,6 +76,11 @@ struct ScriptState {
     BOOL             dryrun;     /* suppress actual disk writes          */
     /* Names of partitions deleted since the last WRITE, to unmount after it. */
     char             unmount_names[MAX_PARTITIONS][32];
+    /* ...and the device blocks each had (first, last; last < first =
+       unknown): the DOS device is looked up by these, so a new partition
+       re-using the name does not hide it. */
+    UQUAD            unmount_first[MAX_PARTITIONS];
+    UQUAD            unmount_last[MAX_PARTITIONS];
     UWORD            unmount_count;
     struct MBRInfo   s_mbr;          /* in-memory MBR (block 0)              */
     /* ADDMBR/DELMBR after INIT NEW MBR but before WRITE: the MBR is not on
@@ -645,6 +650,16 @@ static LONG do_init(ULONG ln, char **tok, UWORD ntok)
         ULONG cyls, heads, sects;
         char  szbuf[20];
 
+        /* The whole table is replaced: DOS devices mounted from this disk
+           keep the old layout.  Same refusal (and FORCE) as CLEARRDB. */
+        { char mn[160];
+          if (MountedPartitionsOnDevice(s_st->bd, mn, sizeof(mn))) {
+              DP_SNPRINTF(s_msg, GS(MSG_CLI_DST_MOUNTED_FMT), s_st->bd->devname,
+                          (unsigned long)s_st->bd->unit, mn);
+              sc_puts(s_msg);
+              if (!s_st->force) { sc_err(ln, GS(MSG_CLI_DST_MOUNTED_REFUSED)); return RETURN_ERROR; }
+          } }
+
         if (s_st->rdb.valid) {
             DP_SNPRINTF(s_msg, GS(MSG_SCR_INIT_EXISTING_RDB_FMT),
                     ln, (ULONG)s_st->rdb.cylinders,
@@ -978,6 +993,13 @@ static LONG do_delpart(ULONG ln, char **tok, UWORD ntok)
                 strncpy(s_st->unmount_names[s_st->unmount_count],
                         s_st->rdb.parts[i].drive_name, 31);
                 s_st->unmount_names[s_st->unmount_count][31] = '\0';
+                {
+                    UQUAD b0 = RDB_PartStartBlock(&s_st->rdb, &s_st->rdb.parts[i]);
+                    UQUAD b1 = RDB_PartEndBlock(&s_st->rdb, &s_st->rdb.parts[i]);
+                    if (b1 <= b0) { b0 = 1; b1 = 1; }   /* unknown */
+                    s_st->unmount_first[s_st->unmount_count] = b0;
+                    s_st->unmount_last[s_st->unmount_count]  = b1 - 1;
+                }
                 s_st->unmount_count++;
             }
             for (j = i; j + 1 < s_st->rdb.num_parts; j++)
@@ -1552,7 +1574,8 @@ static LONG do_partclone(ULONG ln, char **tok, UWORD ntok)
     struct BlockDev *dbd = NULL;
     struct RDBInfo  *drdb;
     const char *dst_s, *todev_s;
-    char  sname[32], err[128];
+    char  sname[32], err[256], ddevname[64];
+    ULONG dunit = 0;
     BOOL  cross;
     LONG  rc = RETURN_ERROR;
 
@@ -1582,8 +1605,6 @@ static LONG do_partclone(ULONG ln, char **tok, UWORD ntok)
     if (!sc_confirm_now("PARTCLONE")) return RETURN_ERROR;
 
     if (cross) {
-        char  ddevname[64];
-        ULONG dunit = 0;
         const char *colon = NULL;
         const char *p;
         for (p = todev_s; *p; p++) if (*p == ':') { colon = p; break; }
@@ -1599,6 +1620,14 @@ static LONG do_partclone(ULONG ln, char **tok, UWORD ntok)
             strncpy(ddevname, todev_s, 63); ddevname[63] = '\0';
         }
 
+        /* TODEV naming the open disk itself = a same-disk clone (as on the
+           command line): a second handle and a second copy of the table
+           would defeat the src == dst check below and leave the script's
+           own table stale. */
+        if (ci_eq(ddevname, s_st->bd->devname) && dunit == s_st->bd->unit)
+            cross = FALSE;
+    }
+    if (cross) {
         dbd = BlockDev_Open(ddevname, dunit);
         if (!dbd) { sc_err(ln, GS(MSG_SCR_PARTCLONE_TODEV_ERR)); return RETURN_ERROR; }
         drdb = (struct RDBInfo *)AllocVec(sizeof(*drdb), MEMF_PUBLIC | MEMF_CLEAR);
@@ -1629,10 +1658,14 @@ static LONG do_partclone(ULONG ln, char **tok, UWORD ntok)
         { sc_puts(GS(MSG_PC_CLONE_SAME)); goto clone_cleanup; }
 
     err[0] = '\0';
-    if (!PartClone_PartToPart(s_st->bd, src, dbd, drdb, dst,
+    /* The engine takes the destination offline and unmounts the source for
+       the copy; a source that is in use is refused (no live_src_fn). */
+    if (!PartClone_PartToPart(s_st->bd, &s_st->rdb, src, dbd, drdb, dst,
+                              NULL, NULL,
                               script_move_progress, NULL, err, sizeof(err))) {
         sc_puts(err); goto clone_cleanup;
     }
+    if (err[0]) sc_puts(err);        /* a note on success (ends in \n) */
     /* Bring the filesystem driver along if the destination lacks it. */
     if (cross && PartClone_DestNeedsFS(&s_st->rdb, drdb, src->dos_type) == 1) {
         char dt[16];
@@ -1811,7 +1844,7 @@ static LONG do_grow(ULONG ln, char **tok, UWORD ntok)
     struct PartInfo *pi = NULL;
     const char *sizestr;
     char  name[32];
-    char  szbuf[20], step[80], umerr[80], rmerr[80], mnt[40];
+    char  szbuf[20], step[80], rmerr[80], mnt[40];
     UWORD nlen, i;
     ULONG heads, sectors, blks_cyl;
     ULONG gap_max, old_hi, new_hi;
@@ -1927,7 +1960,7 @@ static LONG do_grow(ULONG ln, char **tok, UWORD ntok)
     if (!sc_ask_yn(s_msg)) { sc_puts(GS(MSG_SCR_ABORTED)); return RETURN_ERROR; }
 
     /* Commit the new size in memory, then run the grow offline. */
-    umerr[0] = rmerr[0] = '\0';
+    rmerr[0] = '\0';
     pi->high_cyl = new_hi;
 
     /* Unmount first - the grow writes filesystem blocks directly and must not
@@ -1937,12 +1970,16 @@ static LONG do_grow(ULONG ln, char **tok, UWORD ntok)
     if (!no_unmount) {
         DP_SNPRINTF(step, GS(MSG_GROW_PROG_UNMOUNTING_FMT), pi->drive_name);
         script_grow_progress(NULL, step);
-        if (!UnmountPartition(s_st->bd, pi->drive_name,
-                              script_grow_progress, NULL, umerr, sizeof(umerr))) {
+    }
+    /* By the blocks the partition has on disk, not by its name; a grow also
+       clears the cylinders it takes over (partmove.h PART_ResizeGate). */
+    {
+        int gate = PART_ResizeGate(s_st->bd, &s_st->rdb, pi, old_hi,
+                                   no_unmount, s_msg);
+        if (gate == PART_RSZ_BUSY || gate == PART_RSZ_REFUSED) {
             pi->high_cyl = old_hi;                 /* undo */
-            DP_SNPRINTF(s_msg, GS(MSG_SCR_GROW_UNMOUNT_FAIL_FMT),
-                    pi->drive_name, umerr[0] ? umerr : GS(MSG_MOVE_IN_USE));
-            sc_puts(s_msg);
+            sc_puts(s_msg); sc_puts("\n");
+            sc_puts(GS(MSG_SCR_ABORTED));
             return RETURN_ERROR;
         }
     }
@@ -2042,7 +2079,7 @@ static LONG do_shrink(ULONG ln, char **tok, UWORD ntok)
     struct PartInfo *pi = NULL;
     struct ShrinkReport rep;
     const char *sizestr;
-    char  name[32], szbuf[20], step[80], umerr[80], rmerr[80], mnt[40];
+    char  name[32], szbuf[20], step[80], rmerr[80], mnt[40];
     char  scanerr[ENGINE_ERRBUF_SIZE];
     UWORD nlen, i;
     ULONG heads, sectors, blks_cyl, ncyl, bpc_fs, min_cyls, min_high;
@@ -2184,18 +2221,22 @@ static LONG do_shrink(ULONG ln, char **tok, UWORD ntok)
     DP_SNPRINTF(s_msg, GS(MSG_SHR_ASK), pi->drive_name);
     if (!sc_ask_yn(s_msg)) { sc_puts(GS(MSG_SCR_ABORTED)); return RETURN_ERROR; }
 
-    umerr[0] = rmerr[0] = '\0';
+    rmerr[0] = '\0';
     pi->high_cyl = new_hi;
 
     if (!no_unmount) {
         DP_SNPRINTF(step, GS(MSG_GROW_PROG_UNMOUNTING_FMT), pi->drive_name);
         script_grow_progress(NULL, step);
-        if (!UnmountPartition(s_st->bd, pi->drive_name,
-                              script_grow_progress, NULL, umerr, sizeof(umerr))) {
-            pi->high_cyl = old_hi;
-            DP_SNPRINTF(s_msg, GS(MSG_SHR_UNMOUNT_FAIL_FMT),
-                    pi->drive_name, umerr[0] ? umerr : GS(MSG_MOVE_IN_USE));
-            sc_puts(s_msg);
+    }
+    /* By the blocks the partition has on disk, not by its name; a grow also
+       clears the cylinders it takes over (partmove.h PART_ResizeGate). */
+    {
+        int gate = PART_ResizeGate(s_st->bd, &s_st->rdb, pi, old_hi,
+                                   no_unmount, s_msg);
+        if (gate == PART_RSZ_BUSY || gate == PART_RSZ_REFUSED) {
+            pi->high_cyl = old_hi;                 /* undo */
+            sc_puts(s_msg); sc_puts("\n");
+            sc_puts(GS(MSG_SCR_ABORTED));
             return RETURN_ERROR;
         }
     }
@@ -2629,8 +2670,42 @@ static LONG do_write(ULONG ln)
     sc_puts(GS(MSG_SCR_OK_DOT));
     s_st->dirty = FALSE;
 
+    /* Unmount the partitions deleted since the last WRITE - BEFORE any new
+       partition is formatted or mounted: the handler of a deleted one must
+       not be alive on those blocks.  Found by the blocks the deleted
+       partition had, so a new partition with the same name changes nothing;
+       a name that is not in the new table is unmounted by name as well. */
+    {
+        UWORD u, k;
+        for (u = 0; u < s_st->unmount_count; u++) {
+            const char *nm = s_st->unmount_names[u];
+            BOOL re_added = FALSE, ok = TRUE;
+            char err[96], who[48];
+            if (!nm[0]) continue;
+            for (k = 0; k < s_st->rdb.num_parts; k++)
+                if (ci_eq(s_st->rdb.parts[k].drive_name, nm)) { re_added = TRUE; break; }
+            err[0] = '\0';
+            if (s_st->unmount_last[u] >= s_st->unmount_first[u])
+                ok = TakeRangeOfflineWhy(s_st->bd, s_st->unmount_first[u],
+                                         s_st->unmount_last[u],
+                                         who, sizeof(who), err, sizeof(err));
+            if (ok && !re_added)
+                ok = UnmountPartition(s_st->bd, nm, NULL, NULL, err, sizeof(err));
+            if (ok)
+                DP_SNPRINTF(s_msg, GS(MSG_SCR_UNMOUNTED_FMT), nm);
+            else
+                DP_SNPRINTF(s_msg, GS(MSG_SCR_STILL_MOUNTED_FMT),
+                        nm, err);
+            sc_puts(s_msg);
+        }
+        s_st->unmount_count = 0;
+    }
+
     /* Quick-format any partition that was given a VOLNAME: internal
-       formatter by default, OS formatter with SAFE (see nativefmt.h). */
+       formatter by default, OS formatter with SAFE (see nativefmt.h).  The
+       formatters refuse blocks a DOS device still covers (one that could
+       not be unmounted above): that partition is reported as not
+       formatted and needs a reboot first. */
     BOOL fmt_failed = FALSE;
     {
         UWORD i;
@@ -2657,27 +2732,6 @@ static LONG do_write(ULONG ln)
         }
     }
 
-    /* Unmount partitions deleted since the last WRITE (skip names re-added). */
-    {
-        UWORD u, k;
-        for (u = 0; u < s_st->unmount_count; u++) {
-            const char *nm = s_st->unmount_names[u];
-            BOOL re_added = FALSE;
-            char err[80];
-            if (!nm[0]) continue;
-            for (k = 0; k < s_st->rdb.num_parts; k++)
-                if (ci_eq(s_st->rdb.parts[k].drive_name, nm)) { re_added = TRUE; break; }
-            if (re_added) continue;
-            err[0] = '\0';
-            if (UnmountPartition(s_st->bd, nm, NULL, NULL, err, sizeof(err)))
-                DP_SNPRINTF(s_msg, GS(MSG_SCR_UNMOUNTED_FMT), nm);
-            else
-                DP_SNPRINTF(s_msg, GS(MSG_SCR_STILL_MOUNTED_FMT),
-                        nm, err);
-            sc_puts(s_msg);
-        }
-        s_st->unmount_count = 0;
-    }
     /* The table is written, but a script must not carry on (to REBOOT, to
        copying files) as if its new volumes existed. */
     return fmt_failed ? RETURN_ERROR : RETURN_OK;

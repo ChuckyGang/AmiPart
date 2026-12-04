@@ -151,6 +151,21 @@ static BOOL mount_partition(struct BlockDev *bd, const struct RDBInfo *rdb,
         return FALSE;
     }
 
+    /* Never start a handler on blocks another DOS device still covers (a
+       deleted or resized partition that could not be unmounted, whatever
+       its name): two handlers on the same blocks destroy both volumes. */
+    if (rdb) {
+        char  on[48];
+        UQUAD first = RDB_PartStartBlock(rdb, pi);
+        UQUAD end   = RDB_PartEndBlock(rdb, pi);
+        if (end > first && MountedOnRange(bd, first, end - 1, on, sizeof(on))) {
+            char msg[160];
+            DP_SNPRINTF(msg, GS(MSG_QF_RANGE_IN_USE_FMT), on[0] ? on : "?");
+            set_err(errbuf, errlen, msg);
+            return FALSE;
+        }
+    }
+
     /* Resolve the filesystem handler before allocating anything, so we can bail
        cleanly when the dostype isn't registered (e.g. a PFS3/SFS the running
        system never loaded). */
@@ -254,6 +269,9 @@ BOOL QuickFormat_Partition(struct BlockDev *bd, const struct RDBInfo *rdb,
     char mnt[40];
     char withcolon[44];
 
+    if (mounted_name) mounted_name[0] = '\0';
+    if (!QuickFormat_RangeFree(bd, rdb, pi, errbuf, errlen))
+        return FALSE;
     if (!MountPartition(bd, rdb, pi, mnt, errbuf, errlen))
         return FALSE;             /* errbuf already set */
     if (mounted_name) {
@@ -847,23 +865,29 @@ BOOL QuickFormat_EnsureHandler(const struct RDBInfo *rdb, ULONG dostype,
     return TRUE;
 }
 
-/* Name (C string, no colon) of one live DOS device on bd's device+unit whose
-   DosEnvec range overlaps device blocks first..last.  FALSE if there is none.
-   Same walk as MountedPartitionsOnDevice below. */
-static BOOL live_device_on_range(struct BlockDev *bd, ULONG first, ULONG last,
-                                 char *name, ULONG nsz)
+/* DOS devices on bd's device+unit whose DosEnvec range shares a block with
+   device blocks first..last: their number, and their names (C strings, no
+   colon, separated by spaces) in names.  A device whose handler has not been
+   started yet (dol_Task == NULL) counts as well: the first access to it
+   starts a handler on the old DosEnvec.  Same walk as
+   MountedPartitionsOnDevice below. */
+UWORD MountedOnRange(struct BlockDev *bd, UQUAD first, UQUAD last,
+                     char *names, ULONG nsz)
 {
     struct DosList *dl;
-    BOOL found = FALSE;
+    UWORD n = 0;
+    ULONG used = 0;
+
+    if (names && nsz) names[0] = '\0';
+    if (!bd || bd->backend != BD_DEVICE) return 0;
 
     dl = LockDosList(LDF_DEVICES | LDF_READ);
-    while (!found && (dl = NextDosEntry(dl, LDF_DEVICES)) != NULL) {
+    while ((dl = NextDosEntry(dl, LDF_DEVICES)) != NULL) {
         struct FileSysStartupMsg *fssm;
         const UBYTE *devb, *nm;
         const ULONG *env;
-        ULONG bpc, scale, lo, hi;
+        UQUAD bpc, lo, hi;
 
-        if (!dl->dol_Task) continue;                    /* no handler = not live */
         if ((ULONG)dl->dol_misc.dol_handler.dol_Startup < 1024) continue;
         fssm = (struct FileSysStartupMsg *)
                BADDR(dl->dol_misc.dol_handler.dol_Startup);
@@ -875,48 +899,111 @@ static BOOL live_device_on_range(struct BlockDev *bd, ULONG first, ULONG last,
 
         env = (const ULONG *)BADDR(fssm->fssm_Environ);
         if (!env || env[DE_TABLESIZE] < DE_UPPERCYL) continue;
-        bpc   = env[DE_NUMHEADS] * env[DE_BLKSPERTRACK];
-        scale = (env[DE_SIZEBLOCK] >= 256) ? env[DE_SIZEBLOCK] / 128 : 1;  /* longs -> 512s */
-        lo    = env[DE_LOWCYL] * bpc * scale;
-        hi    = (env[DE_UPPERCYL] + 1) * bpc * scale - 1;
+        /* 512-byte device blocks per cylinder (DE_SIZEBLOCK is in longs) */
+        bpc = (UQUAD)env[DE_NUMHEADS] * env[DE_BLKSPERTRACK] *
+              ((env[DE_SIZEBLOCK] >= 256) ? env[DE_SIZEBLOCK] / 128 : 1);
+        if (bpc == 0 || env[DE_UPPERCYL] < env[DE_LOWCYL]) continue;
+        lo = (UQUAD)env[DE_LOWCYL] * bpc;
+        hi = ((UQUAD)env[DE_UPPERCYL] + 1) * bpc - 1;
         if (lo > last || hi < first) continue;
 
+        n++;
         nm = (const UBYTE *)BADDR(dl->dol_Name);
-        if (nm && nm[0] && (ULONG)nm[0] < nsz) {
-            memcpy(name, nm + 1, nm[0]);
-            name[nm[0]] = '\0';
-            found = TRUE;
+        if (names && nm && nm[0] && used + (ULONG)nm[0] + 2 < nsz) {
+            if (used) names[used++] = ' ';
+            memcpy(names + used, nm + 1, nm[0]);
+            used += nm[0];
+            names[used] = '\0';
         }
     }
     UnLockDosList(LDF_DEVICES | LDF_READ);
-    return found;
+    return n;
 }
 
-BOOL TakeRangeOffline(struct BlockDev *bd, ULONG first, ULONG last,
-                      char *errbuf, ULONG errlen)
+BOOL DosNameInUse(const char *name)
 {
-    char  name[40], why[96], msg[200];
-    UWORD tries;
+    return (name && name[0]) ? name_in_use(name) : FALSE;
+}
 
-    set_err(errbuf, errlen, "");
+BOOL TakeRangeOfflineWhy(struct BlockDev *bd, UQUAD first, UQUAD last,
+                         char *who, ULONG whosz, char *why, ULONG whysz)
+{
+    char  names[48], reason[96];
+    UWORD tries, k;
+
+    set_err(who, whosz, "");
+    set_err(why, whysz, "");
     if (!bd || bd->backend != BD_DEVICE) return TRUE;
+    if (last < first) return TRUE;
+    names[0] = '\0';
 
     /* More than one device can sit on the range (stale table entries);
-       each successful unmount removes one, so this terminates. */
-    for (tries = 0; tries < 8; tries++) {
-        if (!live_device_on_range(bd, first, last, name, sizeof(name)))
+       each successful unmount removes one, so this terminates.  names holds
+       as many as fit; the first one is taken offline each time round. */
+    for (tries = 0; tries < MAX_PARTITIONS + 8; tries++) {
+        if (!MountedOnRange(bd, first, last, names, sizeof(names)))
             return TRUE;
-        why[0] = '\0';
-        if (!UnmountPartition(bd, name, NULL, NULL, why, sizeof(why))) {
-            DP_SNPRINTF(msg, GS(MSG_PM_MOUNTED_BUSY_FMT), name,
-                        why[0] ? why : GS(MSG_MOVE_IN_USE));
-            set_err(errbuf, errlen, msg);
+        if (!names[0]) break;              /* a device without a usable name */
+        for (k = 0; names[k] && names[k] != ' '; k++) ;
+        names[k] = '\0';
+        reason[0] = '\0';
+        /* A device whose handler was never started has no process to ask:
+           UnmountPartition then only removes its DOS list entry. */
+        if (!UnmountPartition(bd, names, NULL, NULL, reason, sizeof(reason))) {
+            set_err(who, whosz, names);
+            set_err(why, whysz, reason[0] ? reason : GS(MSG_MOVE_IN_USE));
             return FALSE;
         }
     }
-    DP_SNPRINTF(msg, GS(MSG_PM_MOUNTED_BUSY_FMT), name, GS(MSG_MOVE_IN_USE));
+    set_err(who, whosz, names[0] ? names : "?");
+    set_err(why, whysz, GS(MSG_MOVE_IN_USE));
+    return FALSE;
+}
+
+BOOL TakeRangeOffline(struct BlockDev *bd, UQUAD first, UQUAD last,
+                      char *errbuf, ULONG errlen)
+{
+    char who[48], why[96], msg[200];
+
+    set_err(errbuf, errlen, "");
+    if (TakeRangeOfflineWhy(bd, first, last, who, sizeof(who), why, sizeof(why)))
+        return TRUE;
+    DP_SNPRINTF(msg, GS(MSG_PM_MOUNTED_BUSY_FMT), who, why);
     set_err(errbuf, errlen, msg);
     return FALSE;
+}
+
+BOOL QuickFormat_RangeFree(struct BlockDev *bd, const struct RDBInfo *rdb,
+                           const struct PartInfo *pi,
+                           char *errbuf, ULONG errlen)
+{
+    char  why[200], on[48], msg[160];
+    UQUAD first, end;
+
+    if (TakePartOffline(bd, rdb, pi, why, sizeof(why))) {
+        set_err(errbuf, errlen, "");
+        return TRUE;
+    }
+    on[0] = '\0';
+    first = RDB_PartStartBlock(rdb, pi);
+    end   = RDB_PartEndBlock(rdb, pi);
+    if (end > first) MountedOnRange(bd, first, end - 1, on, sizeof(on));
+    DP_SNPRINTF(msg, GS(MSG_QF_RANGE_IN_USE_FMT), on[0] ? on : "?");
+    set_err(errbuf, errlen, msg);
+    return FALSE;
+}
+
+BOOL TakePartOffline(struct BlockDev *bd, const struct RDBInfo *rdb,
+                     const struct PartInfo *pi, char *errbuf, ULONG errlen)
+{
+    UQUAD first, end;
+
+    set_err(errbuf, errlen, "");
+    if (!bd || bd->backend != BD_DEVICE || !rdb || !pi) return TRUE;
+    first = RDB_PartStartBlock(rdb, pi);
+    end   = RDB_PartEndBlock(rdb, pi);
+    if (end <= first) return TRUE;          /* callers report bad geometry */
+    return TakeRangeOffline(bd, first, end - 1, errbuf, errlen);
 }
 
 UWORD MountedPartitionsOnDevice(struct BlockDev *bd, char *names, ULONG nsz)
@@ -933,7 +1020,8 @@ UWORD MountedPartitionsOnDevice(struct BlockDev *bd, char *names, ULONG nsz)
         struct FileSysStartupMsg *fssm;
         const UBYTE *devb, *nm;
 
-        if (!dl->dol_Task) continue;                    /* no handler = not live */
+        /* no dol_Task = handler not started yet: it counts, the first
+           access starts it on the DosEnvec it was mounted with */
         if ((ULONG)dl->dol_misc.dol_handler.dol_Startup < 1024) continue;
         fssm = (struct FileSysStartupMsg *)
                BADDR(dl->dol_misc.dol_handler.dol_Startup);
