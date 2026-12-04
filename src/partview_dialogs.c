@@ -287,9 +287,10 @@ ULONG parse_dostype(const char *s)
 #define PDLG_ENDCYL      19
 #define PDLG_FNSIZE      20
 
-/* Rows: Name, Start cyl, End cyl, Blocks, SizeMB, FS, BlockSize, Max. name
-   length, BootPri, Bootable+Automount, DirSCSI+SyncSCSI */
-#define PDLG_ROWS 11
+/* Rows: Name, Start+End cyl, Blocks, SizeMB, FS, BlockSize+Max. name length,
+   BootPri+Bootable+Automount, DirSCSI+SyncSCSI.  Short fields share a row so
+   the Add dialog (11 rows) still fits a 640x200 screen with Topaz 8. */
+#define PDLG_ROWS 8
 /* New partitions add three more rows: Volume name, Do not format + deldir,
    OS format. */
 #define PDLG_NEW_EXTRA_ROWS 3
@@ -809,24 +810,48 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
         UWORD lbl_w   = 110;
         UWORD gad_x   = bor_l + lbl_w;
         UWORD gad_w   = inner_w - lbl_w - pad;
-        UWORD win_h   = bor_t + pad
-                      + (UWORD)dlg_rows * (row_h + pad)
-                      + row_h + pad
-                      + bor_b;
+        /* Rows with two fields (Start | End, Block size | Max. name length):
+           the second field's label takes lbl2 pixels between them. */
+        UWORD lbl2, col_w, col2_x, col2_w;
+        UWORD cw      = GUI_CharW(scr);
+        UWORD boot_tw = GUI_TextW(scr, GS(MSG_DLG_BOOTABLE));
+        /* Vertical gap between rows: tightened when the window would not
+           fit the screen (large screen font on a 200/256-line screen). */
+        UWORD vpad    = pad;
+        UWORD win_h;
+#define PD_WIN_H() ((UWORD)(bor_t + vpad + (UWORD)dlg_rows * (row_h + vpad) \
+                            + row_h + vpad + bor_b))
+        win_h = PD_WIN_H();
+        if (win_h > (UWORD)scr->Height) { vpad = 1; win_h = PD_WIN_H(); }
+#undef PD_WIN_H
 
         {   /* measure labels in the screen font (issue #14/4) */
             static const LONG lids[] = { MSG_DLG_NAME, MSG_DLG_START_CYL,
-                MSG_DLG_END_CYL, MSG_DLG_BLOCKS, MSG_DLG_SIZE_MB,
-                MSG_DLG_FILESYSTEM, MSG_DLG_BLOCK_SIZE, MSG_DLG_FNSIZE,
+                MSG_DLG_BLOCKS, MSG_DLG_SIZE_MB,
+                MSG_DLG_FILESYSTEM, MSG_DLG_BLOCK_SIZE,
                 MSG_DLG_BOOT_PRIORITY, MSG_DLG_VOLUME_NAME, MSG_DLG_DELDIR };
-            UWORD t = GUI_MaxLabelW(scr, lids, 11);
+            UWORD t = GUI_MaxLabelW(scr, lids, 9);
             if (t > lbl_w) lbl_w = t;
-            t = (UWORD)(bor_l + lbl_w + GUI_CharW(scr) * 20 + pad + bor_r);
+            lbl2 = GUI_TextW(scr, GS(MSG_DLG_END_CYL));
+            t    = GUI_TextW(scr, GS(MSG_DLG_FNSIZE));
+            if (t > lbl2) lbl2 = t;
+            lbl2 += cw * 2;
+            /* two fields of at least 9 characters each */
+            t = (UWORD)(bor_l + lbl_w + lbl2 + cw * 9 * 2 + pad + bor_r);
+            if (t > win_w) win_w = t;
+            /* Boot priority field + Bootable + Automount on one row */
+            t = (UWORD)(bor_l + lbl_w + 8 + 52 + cw * 2
+                        + 26 + 6 + boot_tw + cw * 2
+                        + 26 + 6 + GUI_TextW(scr, GS(MSG_DLG_AUTOMOUNT))
+                        + pad + bor_r);
             if (t > win_w) win_w = t;
             win_w   = GUI_FitW(scr, win_w);
             inner_w = win_w - bor_l - bor_r;
             gad_x   = bor_l + lbl_w;
             gad_w   = inner_w - lbl_w - pad;
+            col_w   = (gad_w > lbl2) ? (UWORD)((gad_w - lbl2) / 2) : 0;
+            col2_x  = gad_x + col_w + lbl2;
+            col2_w  = gad_w - col_w - lbl2;
         }
         gctx = CreateContext(&glist);
         if (!gctx) goto cleanup;
@@ -839,7 +864,7 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
             ng.ng_VisualInfo = vi;
             ng.ng_TextAttr   = scr->Font;
 
-#define ROW_Y(r) ((WORD)(bor_t + pad + (r) * (row_h + pad)))
+#define ROW_Y(r) ((WORD)(bor_t + vpad + (r) * (row_h + vpad)))
 #define STR_GAD(gid, lbl, initstr, maxch, pgad) \
     ng.ng_LeftEdge=gad_x; ng.ng_TopEdge=ROW_Y(row); \
     ng.ng_Width=gad_w;    ng.ng_Height=row_h; \
@@ -862,8 +887,19 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
 
             /* Start / End cylinder, the blocks they cover, and the size -
                kept in step by pd_range_read()/pd_range_show(). */
-            STR_GAD(PDLG_STARTCYL, GS(MSG_DLG_START_CYL), rng.start_s, 10, &rng.start)
-            STR_GAD(PDLG_ENDCYL,   GS(MSG_DLG_END_CYL),   rng.end_s,   10, &rng.end)
+            ng.ng_TopEdge=ROW_Y(row); ng.ng_Height=row_h; ng.ng_Flags=PLACETEXT_LEFT;
+            { struct TagItem st[]={{GTST_String,(IPTR)rng.start_s},
+                                   {GTST_MaxChars,10},{TAG_DONE,0}};
+              ng.ng_LeftEdge=gad_x; ng.ng_Width=col_w;
+              ng.ng_GadgetText=GS(MSG_DLG_START_CYL); ng.ng_GadgetID=PDLG_STARTCYL;
+              rng.start=CreateGadgetA(STRING_KIND,prev,&ng,st);
+              if (!rng.start) { goto cleanup; } prev=rng.start;
+              st[0].ti_Data=(IPTR)rng.end_s;
+              ng.ng_LeftEdge=col2_x; ng.ng_Width=col2_w;
+              ng.ng_GadgetText=GS(MSG_DLG_END_CYL); ng.ng_GadgetID=PDLG_ENDCYL;
+              rng.end=CreateGadgetA(STRING_KIND,prev,&ng,st);
+              if (!rng.end) { goto cleanup; } prev=rng.end; }
+            row++;
             ng.ng_LeftEdge=gad_x; ng.ng_TopEdge=ROW_Y(row);
             ng.ng_Width=gad_w; ng.ng_Height=row_h;
             ng.ng_GadgetText=GS(MSG_DLG_BLOCKS); ng.ng_GadgetID=0; ng.ng_Flags=PLACETEXT_LEFT;
@@ -885,20 +921,19 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
               if (!prev) goto cleanup; }
             row++;
 
-            /* Block Size (cycle) */
+            /* Block Size (cycle), with Max. name length next to it */
             ng.ng_LeftEdge=gad_x; ng.ng_TopEdge=ROW_Y(row);
-            ng.ng_Width=gad_w; ng.ng_Height=row_h;
+            ng.ng_Width=col_w; ng.ng_Height=row_h;
             ng.ng_GadgetText=GS(MSG_DLG_BLOCK_SIZE); ng.ng_GadgetID=PDLG_BLOCKSIZE;
             ng.ng_Flags=PLACETEXT_LEFT;
             { struct TagItem bs[]={{GTCY_Labels,(IPTR)blocksize_labels},
                                    {GTCY_Active,(ULONG)cur_bsz},{TAG_DONE,0}};
               prev=CreateGadgetA(CYCLE_KIND,prev,&ng,bs);
               if (!prev) goto cleanup; }
-            row++;
 
             /* Max. name length (PFS3 only; see fn_str above) */
-            ng.ng_LeftEdge=gad_x+8; ng.ng_TopEdge=ROW_Y(row);
-            ng.ng_Width=52;       ng.ng_Height=row_h;
+            ng.ng_LeftEdge=col2_x; ng.ng_TopEdge=ROW_Y(row);
+            ng.ng_Width=col2_w;   ng.ng_Height=row_h;
             ng.ng_GadgetText=GS(MSG_DLG_FNSIZE); ng.ng_GadgetID=PDLG_FNSIZE;
             ng.ng_Flags=PLACETEXT_LEFT;
             { struct TagItem fst[]={ {GTST_String,(IPTR)fn_str}, {GTST_MaxChars,3},
@@ -917,26 +952,26 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                                       {GTST_MaxChars,4}, {TAG_DONE,0} };
               bootpri_gad=CreateGadgetA(STRING_KIND,prev,&ng,bpst);
               if (!bootpri_gad) { goto cleanup; } prev=bootpri_gad; }
-            row++;
 
-            /* Row 5: Bootable [x]   Automount [x] */
+            /* ... and on the same row: Bootable [x]   Automount [x] */
             {
                 BOOL is_bootable  = (BOOL)((pi->flags & 1) != 0);  /* PBFF_BOOTABLE */
                 BOOL is_automount = (BOOL)((pi->flags & 2) == 0);  /* !PBFF_NOMOUNT */
-                UWORD half = (inner_w - pad * 3) / 2;
+                UWORD cb_x = gad_x + 8 + 52 + cw * 2;
+                UWORD half = 26 + 6 + boot_tw + cw * 2;   /* box + label + gap */
                 struct TagItem cbt[] = { { GTCB_Checked, 0 }, { TAG_DONE, 0 } };
 
                 cbt[0].ti_Data = (ULONG)is_bootable;
-                ng.ng_LeftEdge=bor_l+pad; ng.ng_TopEdge=ROW_Y(row);
-                ng.ng_Width=half; ng.ng_Height=row_h;
+                ng.ng_LeftEdge=cb_x; ng.ng_TopEdge=ROW_Y(row);
+                ng.ng_Width=26; ng.ng_Height=row_h;
                 ng.ng_GadgetText=GS(MSG_DLG_BOOTABLE); ng.ng_GadgetID=PDLG_BOOTABLE;
                 ng.ng_Flags=PLACETEXT_RIGHT;
                 boot_gad=CreateGadgetA(CHECKBOX_KIND,prev,&ng,cbt);
                 if (!boot_gad) { goto cleanup; } prev=boot_gad;
 
                 cbt[0].ti_Data=(ULONG)is_automount;
-                ng.ng_LeftEdge=bor_l+pad+half+pad; ng.ng_TopEdge=ROW_Y(row);
-                ng.ng_Width=half; ng.ng_Height=row_h;
+                ng.ng_LeftEdge=cb_x+half; ng.ng_TopEdge=ROW_Y(row);
+                ng.ng_Width=26; ng.ng_Height=row_h;
                 ng.ng_GadgetText=GS(MSG_DLG_AUTOMOUNT); ng.ng_GadgetID=PDLG_AUTOMOUNT;
                 ng.ng_Flags=PLACETEXT_RIGHT;
                 automount_gad=CreateGadgetA(CHECKBOX_KIND,prev,&ng,cbt);
@@ -1023,7 +1058,7 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
 
             /* Three buttons: OK / Advanced... / Cancel */
             {
-                UWORD btn_y  = bor_t + pad + (UWORD)dlg_rows * (row_h + pad);
+                UWORD btn_y  = bor_t + vpad + (UWORD)dlg_rows * (row_h + vpad);
                 UWORD third  = (inner_w - pad * 2 - pad * 2) / 3;
                 struct TagItem bt[] = { { TAG_DONE, 0 } };
                 ng.ng_TopEdge=btn_y; ng.ng_Height=row_h;
