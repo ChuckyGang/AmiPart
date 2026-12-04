@@ -171,7 +171,412 @@ static ULONG ffs_checksum(const ULONG *buf, ULONG nlongs)
 }
 
 /* ------------------------------------------------------------------ */
+/* Helpers shared by grow, shrink and the shrink report                 */
+/* ------------------------------------------------------------------ */
+
+/* Append to an engine message (err_buf holds ENGINE_ERRBUF_SIZE bytes). */
+static void ffs_msg_append(char *err_buf, const char *text)
+{
+    ULONG len = (ULONG)strlen(err_buf);
+    if (len + 1 < ENGINE_ERRBUF_SIZE)
+        snprintf(err_buf + len, ENGINE_ERRBUF_SIZE - len, "%s", text);
+}
+
+/* A block number taken from the disk may only be used when it lies inside
+   the volume and outside the reserved (boot) blocks. */
+static BOOL ffs_ptr_ok(ULONG p, ULONG reserved, ULONG blocks)
+{
+    return (p >= reserved && p < blocks) ? TRUE : FALSE;
+}
+
+/* Where the filesystem itself puts the root (init.asm):
+   RootKey = (Reserved + HighestBlock) / 2, HighestBlock = blocks - 1.
+   Every place that looks for or writes a root uses this one formula. */
+static ULONG ffs_root_key(ULONG reserved, ULONG blocks)
+{
+    return (reserved + blocks - 1) / 2;
+}
+
+/* A root block with a correct checksum? */
+static BOOL ffs_is_root(const ULONG *buf, ULONG nlongs)
+{
+    return (buf[RL_TYPE] == T_SHORT &&
+            buf[RL_SEC_TYPE(nlongs)] == (ULONG)ST_ROOT &&
+            ffs_checksum(buf, nlongs) == 0) ? TRUE : FALSE;
+}
+
+/* The Amiga boot block is 1024 bytes (two 512-byte device blocks) whatever
+   the FS block size is; its checksum covers exactly those 256 longs.  With
+   one reserved 512-byte block only that block belongs to it.  bb must hold
+   BOOT_LONGS longs; it is native-endian in memory like every other block. */
+#define BOOT_LONGS 256
+static ULONG ffs_boot_secs(ULONG reserved, ULONG spb)
+{
+    return (reserved * spb >= 2) ? 2 : 1;
+}
+
+static BOOL ffs_boot_read(struct BlockDev *bd, ULONG part_abs, ULONG secs,
+                          ULONG *bb)
+{
+    ULONG i;
+    memset(bb, 0, BOOT_LONGS * 4);
+    for (i = 0; i < secs; i++)
+        if (!BlockDev_ReadBlock(bd, part_abs + i, (UBYTE *)bb + i * 512))
+            return FALSE;
+    BE32_SWAB_BUF(bb, BOOT_LONGS);
+    return TRUE;
+}
+
+/* Sum with end-around carry over the whole boot block.  A boot block with
+   a correct checksum sums to 0xFFFFFFFF. */
+static ULONG ffs_boot_sum(const ULONG *bb)
+{
+    ULONG sum = 0, i;
+    for (i = 0; i < BOOT_LONGS; i++) {
+        ULONG prev = sum;
+        sum += bb[i];
+        if (sum < prev) sum++;
+    }
+    return sum;
+}
+
+/* Store the root block number in bb[2] and write the boot block back.  The
+   checksum is renewed only when it was correct before: a boot block that
+   was never checksummed (a plain formatted hard disk partition) must not
+   suddenly look like a bootable one. */
+static BOOL ffs_boot_set_root(struct BlockDev *bd, ULONG part_abs, ULONG secs,
+                              ULONG *bb, ULONG new_root)
+{
+    BOOL had_sum = (ffs_boot_sum(bb) == 0xFFFFFFFFUL) ? TRUE : FALSE;
+    BOOL ok = TRUE;
+    ULONG i;
+    bb[BL_ROOT_BLK] = new_root;
+    if (had_sum) {
+        bb[1] = 0;
+        bb[1] = ~ffs_boot_sum(bb);
+    }
+    BE32_SWAB_BUF(bb, BOOT_LONGS);
+    for (i = 0; i < secs; i++)
+        if (!BlockDev_WriteBlock(bd, part_abs + i, (UBYTE *)bb + i * 512)) {
+            ok = FALSE;
+            break;
+        }
+    BE32_SWAB_BUF(bb, BOOT_LONGS);
+    return ok;
+}
+
+/* Find the root block of a volume of 'blocks' FS blocks.
+   The handler looks only at ffs_root_key(); so do we.  bb[2] of the boot
+   block is consulted only when no root is found there (a volume that is
+   not the size of its partition), and reported in *alt_blk when it names
+   a SECOND valid root block: one of the two is stale, and the caller has
+   to find out which before it changes anything.
+   Returns FALSE only on a read error at the computed position.  On TRUE
+   root_buf holds the chosen block (or the block at the computed position
+   when no root was found - the caller's type/checksum tests then give the
+   message) and *root_blk its number. */
+static BOOL ffs_find_root(struct BlockDev *bd, ULONG part_abs, ULONG spb,
+                          ULONG nlongs, ULONG reserved, ULONG blocks,
+                          ULONG stored, ULONG *root_buf, ULONG *scr,
+                          ULONG *root_blk, ULONG *alt_blk)
+{
+    ULONG calc = ffs_root_key(reserved, blocks);
+    BOOL  st_ok = FALSE;
+
+    *root_blk = calc;
+    *alt_blk  = 0;
+    if (!read_fs_block(bd, part_abs, calc, spb, root_buf))
+        return FALSE;
+    if (stored != calc && ffs_ptr_ok(stored, reserved, blocks) &&
+        read_fs_block(bd, part_abs, stored, spb, scr))
+        st_ok = ffs_is_root(scr, nlongs);
+    if (ffs_is_root(root_buf, nlongs)) {
+        if (st_ok) *alt_blk = stored;
+    } else if (st_ok) {
+        memcpy(root_buf, scr, nlongs * 4);
+        *root_blk = stored;
+    }
+    return TRUE;
+}
+
+/* ------------------------------------------------------------------ */
+/* Undo journal.  Every write that lands on a block the OLD volume     */
+/* still uses goes through ffs_jwrite(): the block's current content   */
+/* is saved first and written back if the operation fails before its   */
+/* commit point.  Writes to blocks that are free in the old volume, or */
+/* beyond its end, need no journal.                                     */
+/* ------------------------------------------------------------------ */
+struct FfsUndo {
+    ULONG   n, cap;
+    ULONG  *blk;
+    ULONG **copy;
+};
+
+static BOOL ffs_undo_init(struct FfsUndo *u, ULONG cap)
+{
+    u->n = 0; u->cap = cap;
+    u->blk  = (ULONG *)AllocVec(cap * sizeof(ULONG), MEMF_PUBLIC | MEMF_CLEAR);
+    u->copy = (ULONG **)AllocVec(cap * sizeof(ULONG *), MEMF_PUBLIC | MEMF_CLEAR);
+    return (u->blk && u->copy) ? TRUE : FALSE;
+}
+
+static void ffs_undo_free(struct FfsUndo *u)
+{
+    ULONG i;
+    if (u->copy) {
+        for (i = 0; i < u->n; i++)
+            if (u->copy[i]) FreeVec(u->copy[i]);
+        FreeVec(u->copy);
+    }
+    if (u->blk) FreeVec(u->blk);
+    u->blk = NULL; u->copy = NULL; u->n = 0;
+}
+
+/* Save the block (unless this run saved it already), then write it.
+   FALSE = nothing was saved or the write failed; a failed write stays in
+   the journal so that the rollback repairs a half-written block. */
+static BOOL ffs_jwrite(struct FfsUndo *u, struct BlockDev *bd, ULONG part_abs,
+                       ULONG spb, ULONG eff_bsz, ULONG blk, const ULONG *buf)
+{
+    ULONG i;
+    for (i = 0; i < u->n; i++)
+        if (u->blk[i] == blk) break;
+    if (i == u->n) {
+        ULONG *c;
+        if (!u->blk || !u->copy || u->n >= u->cap) return FALSE;
+        c = (ULONG *)AllocVec(eff_bsz, MEMF_PUBLIC);
+        if (!c) return FALSE;
+        if (!read_fs_block(bd, part_abs, blk, spb, c)) {
+            FreeVec(c);
+            return FALSE;
+        }
+        u->blk[u->n]  = blk;
+        u->copy[u->n] = c;
+        u->n++;
+    }
+    return write_fs_block(bd, part_abs, blk, spb, buf);
+}
+
+/* Write every saved block back, newest first.  FALSE = at least one could
+   not be restored. */
+static BOOL ffs_undo_rollback(struct FfsUndo *u, struct BlockDev *bd,
+                              ULONG part_abs, ULONG spb)
+{
+    BOOL  ok = TRUE;
+    ULONG i;
+    for (i = u->n; i > 0; i--)
+        if (!write_fs_block(bd, part_abs, u->blk[i - 1], spb, u->copy[i - 1]))
+            ok = FALSE;
+    return ok;
+}
+
+/* ------------------------------------------------------------------ */
+/* Root directory entries.                                              */
+/*                                                                      */
+/* FFS v40 (exinfo.asm:682, 1024) lists an entry only when its          */
+/* fhb_Parent equals the key of the directory being read, so moving the */
+/* root means rewriting the parent field of every header block on the   */
+/* root's hash chains (one level; deeper entries have another parent).  */
+/*                                                                      */
+/* FFS_RP_VERIFY  read only: every entry must be readable, a T_SHORT    */
+/*                header with its own key and a correct checksum inside */
+/*                [lo,hi), and name 'parent' as its parent; no chain    */
+/*                may loop.  Run BEFORE the first write of a resize.    */
+/* FFS_RP_WRITE   set the parent field to 'parent' on the first 'limit' */
+/*                entries (0 = all); stop at the first error.           */
+/* FFS_RP_FORCE   like WRITE, but carry on past errors and count them   */
+/*                in *skipped (a chain cannot be followed past a block  */
+/*                that cannot be read).                                 */
+/* *count = entries dealt with; *bad_blk / *why describe the error.     */
+/* ------------------------------------------------------------------ */
+#define FFS_RP_VERIFY 0
+#define FFS_RP_WRITE  1
+#define FFS_RP_FORCE  2
+
+#define FFS_RPE_READ   1
+#define FFS_RPE_HEADER 2
+#define FFS_RPE_CHKSUM 3
+#define FFS_RPE_PARENT 4
+#define FFS_RPE_LOOP   5
+#define FFS_RPE_RANGE  6
+#define FFS_RPE_WRITE  7
+
+static BOOL ffs_reparent(struct BlockDev *bd, ULONG part_abs, ULONG spb,
+                         ULONG nlongs, const ULONG *root_buf, ULONG *scr,
+                         ULONG lo, ULONG hi, int mode, ULONG parent,
+                         ULONG limit, ULONG *count, ULONG *skipped,
+                         ULONG *bad_blk, int *why)
+{
+    ULONG FHB_PARENT    = nlongs - 3;     /* vfhb_Parent    EQU -12 from end */
+    ULONG FHB_HASHCHAIN = nlongs - 4;     /* vfhb_HashChain EQU -16 from end */
+    ULONG ht_size       = RL_HT_SIZE(nlongs);
+    ULONG ht_i, done = 0, skip = 0;
+    int   err = 0;
+    ULONG errblk = 0;
+
+    for (ht_i = 0; ht_i < ht_size && !err; ht_i++) {
+        ULONG blkno = root_buf[RL_HT_START + ht_i];
+        /* Brent's cycle search: 'mark' is an entry seen earlier on this
+           chain; meeting it again means the chain loops. */
+        ULONG mark = 0, power = 1, lam = 0;
+        while (blkno != 0) {
+            ULONG next;
+            int   e = 0;
+            if (limit != 0 && done >= limit) break;
+            if (blkno == mark)                          e = FFS_RPE_LOOP;
+            else if (!ffs_ptr_ok(blkno, lo, hi))        e = FFS_RPE_RANGE;
+            else if (!read_fs_block(bd, part_abs, blkno, spb, scr))
+                                                        e = FFS_RPE_READ;
+            else if (scr[0] != T_SHORT || scr[1] != blkno)
+                                                        e = FFS_RPE_HEADER;
+            else if (mode == FFS_RP_VERIFY &&
+                     ffs_checksum(scr, nlongs) != 0)    e = FFS_RPE_CHKSUM;
+            else if (mode == FFS_RP_VERIFY &&
+                     scr[FHB_PARENT] != parent)         e = FFS_RPE_PARENT;
+            if (e) {
+                if (mode == FFS_RP_FORCE) { skip++; break; }  /* next chain */
+                err = e; errblk = blkno;
+                break;
+            }
+            next = scr[FHB_HASHCHAIN];
+            /* (a wrong checksum here = a write of this block that failed
+               part-way on an earlier pass: written again) */
+            if (mode != FFS_RP_VERIFY &&
+                (scr[FHB_PARENT] != parent ||
+                 ffs_checksum(scr, nlongs) != 0)) {
+                scr[FHB_PARENT] = parent;
+                scr[RL_CHKSUM]  = 0;
+                scr[RL_CHKSUM]  = ffs_checksum(scr, nlongs);
+                if (!write_fs_block(bd, part_abs, blkno, spb, scr)) {
+                    if (mode == FFS_RP_FORCE) {
+                        skip++;
+                    } else {
+                        err = FFS_RPE_WRITE; errblk = blkno;
+                        break;
+                    }
+                }
+            }
+            done++;
+            if (++lam == power) { mark = blkno; power *= 2; lam = 0; }
+            blkno = next;
+        }
+        if (limit != 0 && done >= limit) break;
+    }
+    if (count)   *count   = done;
+    if (skipped) *skipped = skip;
+    if (bad_blk) *bad_blk = errblk;
+    if (why)     *why     = err;
+    return err ? FALSE : TRUE;
+}
+
+/* Text for a failed read-only pass over the root directory. */
+static void ffs_reparent_msg(char *err_buf, ULONG blk, int why)
+{
+    static const char *const what[] = {
+        "", "cannot be read", "is not a header block", "has a bad checksum",
+        "names another parent directory", "is on a hash chain that loops",
+        "lies outside the volume", "cannot be written"
+    };
+    snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+             "Root directory entry at block %lu %s.\n"
+             "Nothing was changed - repair the volume first.",
+             (unsigned long)blk, what[(why >= 1 && why <= 7) ? why : 0]);
+}
+
+/* Collect the bitmap chain: bm_pages[] of the root, then the bm_ext
+   chain.  Every block number is range-checked before it is read; a chain
+   longer than MAX_EXT_CHAIN blocks or one that visits a block twice is
+   refused (nothing here may ever become a write target unchecked).
+   bm_list (max_bm_list entries) receives the bitmap block numbers in
+   coverage order, ext_blks/ext_used (MAX_EXT_CHAIN entries; ext_used may
+   be NULL) the chain itself.  FALSE = err_buf holds the reason. */
+static BOOL ffs_read_bm_chain(struct BlockDev *bd, ULONG part_abs, ULONG spb,
+                              ULONG nlongs, ULONG reserved, ULONG blocks,
+                              const ULONG *root_buf, ULONG *scr,
+                              ULONG *bm_list, ULONG max_bm_list,
+                              ULONG *bm_count_out,
+                              ULONG *ext_blks, ULONG *ext_used,
+                              ULONG *ext_count_out, char *err_buf)
+{
+    ULONG ext_slots = EXT_BM_MAX(nlongs);
+    ULONG bm_count = 0, ext_count = 0, i, ext_blk;
+
+    for (i = 0; i < ROOT_BM_MAX; i++) {
+        if (root_buf[RL_BM_PAGES(nlongs) + i] == 0) break;
+        if (bm_count < max_bm_list)
+            bm_list[bm_count++] = root_buf[RL_BM_PAGES(nlongs) + i];
+    }
+    ext_blk = root_buf[RL_BM_EXT(nlongs)];
+    while (ext_blk != 0) {
+        BOOL loop = FALSE;
+        for (i = 0; i < ext_count; i++)
+            if (ext_blks[i] == ext_blk) loop = TRUE;
+        if (loop || ext_count >= MAX_EXT_CHAIN) {
+            snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                     "Bitmap extension chain loops or is longer than %u blocks.",
+                     (unsigned)MAX_EXT_CHAIN);
+            return FALSE;
+        }
+        if (!ffs_ptr_ok(ext_blk, reserved, blocks)) {
+            snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                     "Bitmap pointer %lu lies outside the volume (%lu blocks).",
+                     (unsigned long)ext_blk, (unsigned long)blocks);
+            return FALSE;
+        }
+        if (!read_fs_block(bd, part_abs, ext_blk, spb, scr)) {
+            snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_CANNOT_READ_EXT),
+                    (unsigned long)(part_abs + ext_blk * spb));
+            return FALSE;
+        }
+        ext_blks[ext_count] = ext_blk;
+        if (ext_used) ext_used[ext_count] = 0;
+        for (i = 0; i < ext_slots; i++) {
+            if (scr[i] == 0) break;
+            if (ext_used) ext_used[ext_count]++;
+            if (bm_count < max_bm_list)
+                bm_list[bm_count++] = scr[i];
+        }
+        ext_count++;
+        ext_blk = scr[nlongs - 1];
+    }
+    *bm_count_out  = bm_count;
+    *ext_count_out = ext_count;
+    return TRUE;
+}
+
+/* The first 'need' bitmap block numbers are the ones the volume uses:
+   each must lie inside the volume, and none may be the root block. */
+static BOOL ffs_check_bm_ptrs(const ULONG *bm_list, ULONG need, ULONG reserved,
+                              ULONG blocks, ULONG root_blk, char *err_buf)
+{
+    ULONG i;
+    for (i = 0; i < need; i++)
+        if (!ffs_ptr_ok(bm_list[i], reserved, blocks) ||
+            bm_list[i] == root_blk) {
+            snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                     "Bitmap pointer %lu lies outside the volume (%lu blocks).",
+                     (unsigned long)bm_list[i], (unsigned long)blocks);
+            return FALSE;
+        }
+    return TRUE;
+}
+
+/* ------------------------------------------------------------------ */
 /* FFS_GrowPartition                                                    */
+/*                                                                      */
+/* COMMIT POINT: the pass that re-parents the root's directory entries  */
+/* (Phase 9b).  Everything before it is either written to blocks the    */
+/* old volume does not use (new bitmap/ext blocks, the new root) or     */
+/* goes through the undo journal and only ADDS a used mark; a failure   */
+/* there restores the journalled blocks and returns FALSE with the old  */
+/* volume as it was.  A failure inside the pass is undone entry by      */
+/* entry.  Once the pass is complete the function returns TRUE whatever */
+/* happens next (a warning is appended to the diagnostic text and sent  */
+/* to the progress callback): the old root no longer owns the entries,  */
+/* so the caller MUST write the partition table.                        */
+/* No used bit of the old volume is ever cleared: the vacated root      */
+/* block stays marked used and is reclaimed by the validator, which     */
+/* runs anyway because the new root is written with bm_flag = 0.        */
 /* ------------------------------------------------------------------ */
 
 BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
@@ -188,7 +593,13 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     ULONG *bm_blknums  = NULL;   /* flat array of all bm block numbers   */
     BOOL   ok          = FALSE;
     BOOL   did_inhibit = FALSE;
+    BOOL   committed   = FALSE;  /* TRUE once the entries name the new root */
+    struct FfsUndo undo = { 0, 0, NULL, NULL };
+    char   warn[160];            /* first warning after the commit point */
     char   inh_name[36];
+    /* Declared (and zeroed) ahead of the three early 'goto done' below: the
+       success text at done: reads them. */
+    ULONG  part_abs = 0, new_blocks = 0, reserved = 0, new_bm_need = 0;
     ULONG  new_root       = 0;   /* set in Phase 8; used by done: verify */
     ULONG  root_blk       = 0;   /* set in Phase 1; shown in diagnostic  */
     ULONG  nr_bm_blknum   = 0;   /* bm block address covering new_root   */
@@ -205,6 +616,7 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     ULONG eff_bsz    = dev_bsz * spb;
     ULONG nlongs     = eff_bsz / 4;
 
+    warn[0] = '\0';
     if (heads == 0 || sectors == 0) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_INVALID_GEOMETRY),
                 (unsigned long)heads, (unsigned long)sectors);
@@ -230,7 +642,7 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     }
 
     /* Device-block totals (heads/sectors are device-sectors per cyl/track). */
-    ULONG part_abs       = pi->low_cyl * heads * sectors;
+    part_abs             = pi->low_cyl * heads * sectors;
     ULONG new_dev_blocks = (pi->high_cyl - pi->low_cyl + 1) * heads * sectors;
     /* FS-block totals - FFS rounds down: HighestBlock = total/spb - 1.
        old_blocks_ovr (non-zero) gives the EXACT current FS size in FS blocks,
@@ -239,7 +651,7 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
        old_high_cyl); 0 = derive from old_high_cyl as usual. */
     ULONG old_blocks     = old_blocks_ovr ? old_blocks_ovr
                            : ((old_high_cyl - pi->low_cyl + 1) * heads * sectors / spb);
-    ULONG new_blocks     = new_dev_blocks / spb;
+    new_blocks           = new_dev_blocks / spb;
 
     /* FS blocks per bitmap block: (nlongs-1)*32
          512-byte FS: 127*32 = 4064
@@ -254,7 +666,7 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
        All our bitmap index and offset calculations must use this same
        convention or we mark the WRONG bits, leaving the root block
        incorrectly flagged as free (FFS then clobbers it on first write). */
-    ULONG reserved = (pi->reserved_blks > 0) ? pi->reserved_blks : 2UL;
+    reserved = (pi->reserved_blks > 0) ? pi->reserved_blks : 2UL;
 
     if (old_blocks <= reserved) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE,
@@ -268,16 +680,25 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
                 (unsigned long)new_blocks, (unsigned long)reserved);
         goto done;
     }
+    /* A grow must grow: with new <= old the bitmap counts below would wrap
+       and "new" blocks would be laid over the existing volume. */
+    if (new_blocks <= old_blocks) {
+        snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                 "New size (%lu blocks) is not larger than the filesystem (%lu blocks).",
+                 (unsigned long)new_blocks, (unsigned long)old_blocks);
+        goto done;
+    }
 
     /* FFS BitmapCount formula (from init.asm):
        BitmapCount = (BlocksPerBM - 1 + HighestBlock - Reserved) / BlocksPerBM
        where HighestBlock = blocks - 1, all integer (floor) division. */
     ULONG old_bm_need = (bpbm - 2 + old_blocks - reserved) / bpbm;
-    ULONG new_bm_need = (bpbm - 2 + new_blocks - reserved) / bpbm;
+    new_bm_need       = (bpbm - 2 + new_blocks - reserved) / bpbm;
     ULONG num_new_bm  = new_bm_need - old_bm_need;
+    ULONG boot_secs   = ffs_boot_secs(reserved, spb);
 
     /* --- allocate scratch buffers --- */
-    boot_buf = (ULONG *)AllocVec(eff_bsz, MEMF_PUBLIC | MEMF_CLEAR);
+    boot_buf = (ULONG *)AllocVec(BOOT_LONGS * 4, MEMF_PUBLIC | MEMF_CLEAR);
     root_buf = (ULONG *)AllocVec(eff_bsz, MEMF_PUBLIC | MEMF_CLEAR);
     bm_buf   = (ULONG *)AllocVec(eff_bsz, MEMF_PUBLIC | MEMF_CLEAR);
     /* flat bm list: ROOT_BM_MAX + MAX_EXT_CHAIN * ext_slots entries max */
@@ -285,7 +706,8 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     ULONG max_bm_list = (ULONG)(ROOT_BM_MAX + MAX_EXT_CHAIN * ext_slots);
     bm_blknums = (ULONG *)AllocVec(max_bm_list * sizeof(ULONG),
                                     MEMF_PUBLIC | MEMF_CLEAR);
-    if (!boot_buf || !root_buf || !bm_buf || !bm_blknums) {
+    if (!boot_buf || !root_buf || !bm_buf || !bm_blknums ||
+        !ffs_undo_init(&undo, 4)) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_OUT_OF_MEMORY));
         goto done;
     }
@@ -307,7 +729,7 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     /* ---------------------------------------------------------------- */
     FFS_PROGRESS(GS(MSG_FFS_PROG_READING_BOOT));
 
-    if (!read_fs_block(bd, part_abs, 0, spb, boot_buf)) {
+    if (!ffs_boot_read(bd, part_abs, boot_secs, boot_buf)) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_CANNOT_READ_BOOT),
                 (unsigned long)part_abs);
         goto done;
@@ -319,18 +741,16 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     }
 
     ULONG root_blk_stored = boot_buf[BL_ROOT_BLK];
-    root_blk = root_blk_stored;
-    /* Some formatters leave this at 0; fall back to standard position.
-       Standard root block = old_blocks / 2  (not (old_blocks-1)/2). */
-    if (root_blk == 0 || root_blk >= old_blocks)
-        root_blk = old_blocks / 2;
+    ULONG alt_root        = 0;   /* a second valid root named by bb[2] */
 
     /* ---------------------------------------------------------------- */
     /* Phase 2 - read + validate root block                             */
     /* ---------------------------------------------------------------- */
     FFS_PROGRESS(GS(MSG_FFS_PROG_READING_ROOT));
 
-    if (!read_fs_block(bd, part_abs, root_blk, spb, root_buf)) {
+    if (!ffs_find_root(bd, part_abs, spb, nlongs, reserved, old_blocks,
+                       root_blk_stored, root_buf, bm_buf,
+                       &root_blk, &alt_root)) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_CANNOT_READ_ROOT),
                 (unsigned long)(part_abs + root_blk * spb),
                 (unsigned long)root_blk);
@@ -377,34 +797,11 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     ULONG ext_used[MAX_EXT_CHAIN];     /* entries used in each ext block   */
     ULONG ext_count   = 0;
 
-    /* Root bm_pages[] */
-    for (ULONG i = 0; i < ROOT_BM_MAX; i++) {
-        if (root_buf[RL_BM_PAGES(nlongs) + i] == 0) break;
-        if (bm_count < max_bm_list)
-            bm_blknums[bm_count++] = root_buf[RL_BM_PAGES(nlongs) + i];
-    }
-
-    /* Follow bm_ext chain */
-    {
-        ULONG ext_blk = root_buf[RL_BM_EXT(nlongs)];
-        while (ext_blk != 0 && ext_count < MAX_EXT_CHAIN) {
-            if (!read_fs_block(bd, part_abs, ext_blk, spb, bm_buf)) {
-                snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_CANNOT_READ_EXT),
-                        (unsigned long)(part_abs + ext_blk * spb));
-                goto done;
-            }
-            ext_relblk[ext_count] = ext_blk;
-            ext_used[ext_count]   = 0;
-            for (ULONG i = 0; i < ext_slots; i++) {
-                if (bm_buf[i] == 0) break;
-                ext_used[ext_count]++;
-                if (bm_count < max_bm_list)
-                    bm_blknums[bm_count++] = bm_buf[i];
-            }
-            ext_count++;
-            ext_blk = bm_buf[nlongs - 1];
-        }
-    }
+    if (!ffs_read_bm_chain(bd, part_abs, spb, nlongs, reserved, old_blocks,
+                           root_buf, bm_buf, bm_blknums, max_bm_list,
+                           &bm_count, ext_relblk, ext_used, &ext_count,
+                           err_buf))
+        goto done;
 
     if (bm_count < old_bm_need) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_BITMAP_CHAIN_SHORT),
@@ -429,6 +826,11 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
         bm_count      = old_bm_need;
         chain_trimmed = TRUE;
     }
+
+    /* These numbers become read and write targets below. */
+    if (!ffs_check_bm_ptrs(bm_blknums, old_bm_need, reserved, old_blocks,
+                           root_blk, err_buf))
+        goto done;
 
     /* The flat list (and MAX_EXT_CHAIN) bound what this code can describe. */
     if (new_bm_need > max_bm_list) {
@@ -487,7 +889,7 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     /* refusal after Phases 5-7 would leave their changes on the disk.   */
     /* ---------------------------------------------------------------- */
     {
-        ULONG nr = (reserved + new_blocks - 1) / 2;   /* same as Phase 8 */
+        ULONG nr = ffs_root_key(reserved, new_blocks);   /* same as Phase 8 */
         if (nr >= reserved && nr != root_blk) {
             BOOL used = FALSE;
             if (nr < old_blocks) {
@@ -497,6 +899,12 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
                     !read_fs_block(bd, part_abs, bm_blknums[bi], spb, bm_buf)) {
                     snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_READ_BM_RELOC_FAIL),
                             (unsigned long)(bi < bm_count ? bm_blknums[bi] : 0));
+                    goto done;
+                }
+                /* the answer is only as good as the block it comes from */
+                if (ffs_checksum(bm_buf, nlongs) != 0) {
+                    snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_SI_BM_BAD_FMT),
+                            (unsigned long)bm_blknums[bi]);
                     goto done;
                 }
                 used = !BM_TESTFREE(bm_buf, (nr - reserved) % bpbm);
@@ -517,40 +925,34 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     }
 
     /* ---------------------------------------------------------------- */
-    /* Phase 5 - update the last EXISTING bm block                      */
-    FFS_PROGRESS(GS(MSG_FFS_PROG_EXTENDING_BM));
-    /*                                                                   */
-    /* Blocks old_blocks .. min(old_bm_need*bpbm, new_blocks) - 1       */
-    /* were beyond the old partition end; mark them free now.           */
+    /* Phase 4c - read-only pass over the root directory entries.       */
+    /* Phase 9b rewrites every one of them; an entry that cannot be     */
+    /* read, is damaged or sits on a looping chain must stop the grow   */
+    /* HERE, while nothing has been written.  Each entry must also name */
+    /* this root as its parent: when the boot block names another valid */
+    /* root block (alt_root) that tells the live root from a stale one  */
+    /* left by an earlier resize whose partition table was not written. */
     /* ---------------------------------------------------------------- */
-
     {
-        ULONG bm_idx    = old_bm_need - 1;
-        /* FFS: bm block bm_idx covers reserved+bm_idx*bpbm .. reserved+(bm_idx+1)*bpbm-1 */
-        ULONG range_end = reserved + old_bm_need * bpbm;  /* excl., in partition blocks */
-        ULONG free_end  = (range_end < new_blocks) ? range_end : new_blocks;
-
-        if (old_blocks < free_end) {
-            if (!read_fs_block(bd, part_abs, bm_blknums[bm_idx], spb, bm_buf)) {
-                snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_CANNOT_READ_LAST_BM),
-                        (unsigned long)bm_blknums[bm_idx]);
-                goto done;
-            }
-            /* Set bits for blocks old_blocks .. free_end-1.
-               FFS bit offset: off = b - reserved - bm_idx*bpbm */
-            for (ULONG b = old_blocks; b < free_end; b++) {
-                ULONG off = b - reserved - bm_idx * bpbm;
-                BM_SETFREE(bm_buf, off);
-            }
-            bm_buf[0] = 0;
-            bm_buf[0] = ffs_checksum(bm_buf, nlongs);
-            if (!write_fs_block(bd, part_abs, bm_blknums[bm_idx], spb, bm_buf)) {
-                snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_WRITE_UPDATED_BM_FAIL),
-                        (unsigned long)bm_blknums[bm_idx]);
-                goto done;
-            }
+        ULONG n_entries = 0, bad = 0;
+        int   why = 0;
+        if (!ffs_reparent(bd, part_abs, spb, nlongs, root_buf, bm_buf,
+                          reserved, old_blocks, FFS_RP_VERIFY, root_blk, 0,
+                          &n_entries, NULL, &bad, &why)) {
+            ffs_reparent_msg(err_buf, bad, why);
+            goto done;
+        }
+        if (alt_root != 0 && n_entries == 0) {
+            snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                     "Two root blocks found (%lu from the partition size, %lu in the boot block)\n"
+                     "and the volume is empty: cannot tell which one is current.",
+                     (unsigned long)root_blk, (unsigned long)alt_root);
+            goto done;
         }
     }
+
+    /* (Phase 5, freeing the bits of the added blocks in the last existing
+       bitmap block, now runs AFTER the commit point - see below.) */
 
     /* ---------------------------------------------------------------- */
     /* Phase 6 - create new bm blocks                                   */
@@ -642,7 +1044,11 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
             /* next ext pointer: wire to first new ext block if we created any */
             bm_buf[nlongs - 1] = need_new_ext ? new_ext_relblk[0] : 0;
             /* ext blocks have no checksum field */
-            if (!write_fs_block(bd, part_abs, ext_relblk[ext_count - 1], spb, bm_buf)) {
+            /* In place, inside the old volume: journalled.  The old volume
+               only reads its first old_bm_need pointers, so the appended
+               ones do not disturb it while the grow is under way. */
+            if (!ffs_jwrite(&undo, bd, part_abs, spb, eff_bsz,
+                            ext_relblk[ext_count - 1], bm_buf)) {
                 snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_WRITE_UPDATED_EXT_FAIL),
                         (unsigned long)ext_relblk[ext_count - 1]);
                 goto done;
@@ -699,7 +1105,7 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
         /* FFS RootKey formula (from init.asm):
            RootKey = (Reserved + HighestBlock) / 2
            where HighestBlock = new_blocks - 1, integer division. */
-        new_root = (reserved + new_blocks - 1) / 2;
+        new_root = ffs_root_key(reserved, new_blocks);
 
         /* FFS bitmap convention (bitmap.asm, AllocKeys):
              bm_idx = (block - reserved) / bpbm
@@ -712,8 +1118,6 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
         }
         {
             ULONG bm_idx_nr = (new_root - reserved) / bpbm;
-            ULONG bm_idx_or = (root_blk >= reserved)
-                              ? (root_blk - reserved) / bpbm : 0;
 
             if (bm_idx_nr >= bm_count) {
                 snprintf(err_buf, ENGINE_ERRBUF_SIZE,
@@ -738,6 +1142,14 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
                         (unsigned long)bm_blknums[bm_idx_nr]);
                 goto done;
             }
+            /* Never modify a bitmap block whose checksum is wrong: writing
+               it back with a fresh checksum would make damaged content look
+               valid. */
+            if (ffs_checksum(bm_buf, nlongs) != 0) {
+                snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_SI_BM_BAD_FMT),
+                        (unsigned long)bm_blknums[bm_idx_nr]);
+                goto done;
+            }
             {
                 ULONG off = (new_root - reserved) % bpbm;
                 /* REFUSE an occupied relocation target (2026-07-20).  This
@@ -750,51 +1162,31 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
                    target) was also unsafe: the on-disk chain still points
                    there, so the validator would rebuild bitmap content
                    over the root.  Same remedy as the shrink: pick a
-                   slightly different size. */
-                if (new_root != root_blk && !BM_TESTFREE(bm_buf, off)) {
+                   slightly different size.
+                   Only blocks of the old volume have a meaningful bit; a
+                   target in the added space was checked in Phase 4b. */
+                if (new_root != root_blk && new_root < old_blocks &&
+                    !BM_TESTFREE(bm_buf, off)) {
                     snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_SHR_TARGET_USED_FMT),
                             (unsigned long)new_root);
                     goto done;
                 }
                 BM_SETUSED(bm_buf, off);  /* protect new_root */
             }
-            /* If root moves AND the old position is in the same bm block,
-               free it in the same pass. */
-            if (new_root != root_blk && bm_idx_or == bm_idx_nr && root_blk >= reserved) {
-                ULONG off = (root_blk - reserved) % bpbm;
-                BM_SETFREE(bm_buf, off);
-            }
+            /* The OLD root's bit is NOT freed, here or later: until the
+               commit point the old volume is the live one, and a root block
+               marked free in its bitmap can be handed out for file data.
+               It stays marked used; the validator reclaims it (the new root
+               has bm_flag = 0, see below).  Adding a used mark is harmless
+               to the old volume, and the block is journalled, so a failure
+               puts even that back. */
             bm_buf[0] = 0;
             bm_buf[0] = ffs_checksum(bm_buf, nlongs);
-            if (!write_fs_block(bd, part_abs, bm_blknums[bm_idx_nr], spb, bm_buf)) {
+            if (!ffs_jwrite(&undo, bd, part_abs, spb, eff_bsz,
+                            bm_blknums[bm_idx_nr], bm_buf)) {
                 snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_WRITE_BM_RELOC_FAIL),
                         (unsigned long)bm_blknums[bm_idx_nr]);
                 goto done;
-            }
-
-            /* Free old root in its own bm block if that's a different block */
-            if (new_root != root_blk && bm_idx_or != bm_idx_nr && root_blk >= reserved) {
-                if (bm_idx_or >= bm_count) {
-                    /* old root is out of bitmap range - unusual but not fatal;
-                       just skip freeing it (it stays "used" which is safe) */
-                } else {
-                    if (!read_fs_block(bd, part_abs, bm_blknums[bm_idx_or], spb, bm_buf)) {
-                        snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_READ_BM_FREEROOT_FAIL),
-                                (unsigned long)bm_blknums[bm_idx_or]);
-                        goto done;
-                    }
-                    {
-                        ULONG off = (root_blk - reserved) % bpbm;
-                        BM_SETFREE(bm_buf, off);
-                    }
-                    bm_buf[0] = 0;
-                    bm_buf[0] = ffs_checksum(bm_buf, nlongs);
-                    if (!write_fs_block(bd, part_abs, bm_blknums[bm_idx_or], spb, bm_buf)) {
-                        snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_WRITE_BM_FREEROOT_FAIL),
-                                (unsigned long)bm_blknums[bm_idx_or]);
-                        goto done;
-                    }
-                }
             }
         }
 
@@ -829,7 +1221,13 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
         root_buf[RL_BM_FLAG(nlongs)] = 0;
         root_buf[RL_CHKSUM]          = 0;
         root_buf[RL_CHKSUM]          = ffs_checksum(root_buf, nlongs);
-        if (!write_fs_block(bd, part_abs, new_root, spb, root_buf)) {
+        /* Inside the old volume the target is a free block or (in-place)
+           the old root itself: journalled, so a failure before the commit
+           point puts the old content back.  In the added space there is
+           nothing to save. */
+        if (!((new_root < old_blocks)
+              ? ffs_jwrite(&undo, bd, part_abs, spb, eff_bsz, new_root, root_buf)
+              : write_fs_block(bd, part_abs, new_root, spb, root_buf))) {
             snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_WRITE_ROOT_FAIL),
                     (unsigned long)new_root,
                     (unsigned long)(part_abs + new_root * spb));
@@ -880,34 +1278,68 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     /* the *direct* children of the root (one level down); deeper       */
     /* entries have a different parent and are unaffected.              */
     /* ---------------------------------------------------------------- */
-    {
-        ULONG FHB_PARENT    = nlongs - 3;     /* vfhb_Parent    EQU -12 from end */
-        ULONG FHB_HASHCHAIN = nlongs - 4;     /* vfhb_HashChain EQU -16 from end */
-        ULONG ht_size       = RL_HT_SIZE(nlongs);  /* 72 or 200 */
-        ULONG ht_i;
-        for (ht_i = 0; ht_i < ht_size; ht_i++) {
-            ULONG blkno = root_buf[RL_HT_START + ht_i];
-            ULONG depth = 0;
-            while (blkno != 0 && depth < 512) {
-                depth++;
-                if (!read_fs_block(bd, part_abs, blkno, spb, bm_buf))
-                    break;
-                /* Sanity check: must be a T_SHORT block with matching own_key */
-                if (bm_buf[0] != T_SHORT || bm_buf[1] != blkno)
-                    break;
-                ULONG next_blkno        = bm_buf[FHB_HASHCHAIN];
-                bm_buf[FHB_PARENT]      = new_root;
-                bm_buf[RL_CHKSUM]       = 0;
-                bm_buf[RL_CHKSUM]       = ffs_checksum(bm_buf, nlongs);
-                if (!write_fs_block(bd, part_abs, blkno, spb, bm_buf)) {
-                    snprintf(err_buf, ENGINE_ERRBUF_SIZE,
-                            GS(MSG_FFS_UPDATE_PARENT_FAIL),
-                            (unsigned long)blkno,
-                            (unsigned long)(part_abs + blkno * spb));
-                    goto done;
-                }
-                blkno = next_blkno;
+    /* THIS PASS IS THE COMMIT POINT.  Phase 4c proved every entry      */
+    /* readable and sound, so only an I/O error can stop it; the entries */
+    /* already changed are then pointed back at the old root and the     */
+    /* grow fails with the old volume intact.  Only if that undo fails   */
+    /* too do we go forward (best effort) and report success with a      */
+    /* warning: most entries then belong to the new root, and the table  */
+    /* must follow.                                                      */
+    /* ---------------------------------------------------------------- */
+    if (new_root != root_blk) {
+        ULONG n_done = 0, bad = 0, skipped = 0;
+        int   why = 0;
+        if (!ffs_reparent(bd, part_abs, spb, nlongs, root_buf, bm_buf,
+                          reserved, old_blocks, FFS_RP_WRITE, new_root, 0,
+                          &n_done, NULL, &bad, &why)) {
+            if (ffs_reparent(bd, part_abs, spb, nlongs, root_buf, bm_buf,
+                             reserved, old_blocks, FFS_RP_WRITE, root_blk,
+                             n_done + 1, NULL, NULL, NULL, NULL)) {
+                snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                        GS(MSG_FFS_UPDATE_PARENT_FAIL),
+                        (unsigned long)bad,
+                        (unsigned long)(part_abs + bad * spb));
+                goto done;
             }
+            (void)ffs_reparent(bd, part_abs, spb, nlongs, root_buf, bm_buf,
+                               reserved, old_blocks, FFS_RP_FORCE, new_root, 0,
+                               NULL, &skipped, NULL, NULL);
+            snprintf(warn, sizeof(warn),
+                     "WARNING: %lu root directory entries not updated (block %lu) - check the volume.",
+                     (unsigned long)(skipped ? skipped : 1), (unsigned long)bad);
+        }
+    }
+    committed = TRUE;
+
+    /* ================= COMMITTED - nothing below may fail the grow ==== */
+
+    /* ---------------------------------------------------------------- */
+    /* Phase 5 (moved here) - free the added blocks' bits in the last   */
+    /* EXISTING bitmap block: old_blocks .. min(range end, new_blocks)-1 */
+    /* were beyond the old partition end.  Not done before the commit    */
+    /* point (the old volume's bitmap is left alone until then), and     */
+    /* best effort only: the validator rebuilds the whole bitmap anyway. */
+    /* ---------------------------------------------------------------- */
+    FFS_PROGRESS(GS(MSG_FFS_PROG_EXTENDING_BM));
+    {
+        ULONG bm_idx    = old_bm_need - 1;
+        /* FFS: bm block bm_idx covers reserved+bm_idx*bpbm .. reserved+(bm_idx+1)*bpbm-1 */
+        ULONG range_end = reserved + old_bm_need * bpbm;  /* excl., in partition blocks */
+        ULONG free_end  = (range_end < new_blocks) ? range_end : new_blocks;
+
+        if (old_blocks < free_end &&
+            read_fs_block(bd, part_abs, bm_blknums[bm_idx], spb, bm_buf) &&
+            ffs_checksum(bm_buf, nlongs) == 0) {
+            /* Set bits for blocks old_blocks .. free_end-1, except the new
+               root when it lies there (Phase 8 marked it used).
+               FFS bit offset: off = b - reserved - bm_idx*bpbm */
+            for (ULONG b = old_blocks; b < free_end; b++) {
+                ULONG off = b - reserved - bm_idx * bpbm;
+                if (b != new_root) BM_SETFREE(bm_buf, off);
+            }
+            bm_buf[0] = 0;
+            bm_buf[0] = ffs_checksum(bm_buf, nlongs);
+            (void)write_fs_block(bd, part_abs, bm_blknums[bm_idx], spb, bm_buf);
         }
     }
 
@@ -922,23 +1354,13 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     /* block data from Phase 1 - we just update the one field and       */
     /* write it back.                                                    */
     /* ---------------------------------------------------------------- */
-    boot_buf[BL_ROOT_BLK] = new_root;
-    /* Recompute boot block checksum (Amiga sum-with-carry, complement) */
-    {
-        ULONG bbsum = 0;
-        boot_buf[1] = 0;
-        for (ULONG i = 0; i < nlongs; i++) {
-            ULONG prev = bbsum;
-            bbsum += boot_buf[i];
-            if (bbsum < prev) bbsum++;  /* carry */
-        }
-        boot_buf[1] = ~bbsum;
-    }
-    if (!write_fs_block(bd, part_abs, 0, spb, boot_buf)) {
-        snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_UPDATE_BOOT_FAIL),
+    /* The checksum covers the 1024-byte boot block, not one FS block,   */
+    /* and is only renewed when it was correct (ffs_boot_set_root).      */
+    /* After the commit point: a failure is reported as a warning.       */
+    if (!ffs_boot_set_root(bd, part_abs, boot_secs, boot_buf, new_root) &&
+        !warn[0])
+        snprintf(warn, sizeof(warn), GS(MSG_FFS_UPDATE_BOOT_FAIL),
                 (unsigned long)part_abs);
-        goto done;
-    }
 
     /* ---------------------------------------------------------------- */
     /* Phase 9c - stamp bm_flag=VALID on the OLD root block             */
@@ -974,14 +1396,12 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
             bm_buf[RL_CHKSUM]          = 0;
             bm_buf[RL_CHKSUM]          = ffs_checksum(bm_buf, nlongs);
             if (!write_fs_block(bd, part_abs, root_blk, spb, bm_buf)) {
-                /* Non-fatal - log in err_buf temporarily but don't abort */
-                snprintf(err_buf, ENGINE_ERRBUF_SIZE,
-                        GS(MSG_FFS_STAMP_OLDROOT_WARN),
-                        (unsigned long)root_blk);
-                /* We still set ok=TRUE below - the new filesystem structure
-                   is correct.  Worst case: FFS validator runs and we need
-                   to DiskSalv.  Clear err_buf so success message shows. */
-                err_buf[0] = '\0';
+                /* Non-fatal: the new filesystem structure is correct.
+                   Worst case the FFS validator runs on the old root. */
+                if (!warn[0])
+                    snprintf(warn, sizeof(warn),
+                            GS(MSG_FFS_STAMP_OLDROOT_WARN),
+                            (unsigned long)root_blk);
             }
         }
     }
@@ -989,14 +1409,27 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     ok = TRUE;
 
 done:
+    /* Failed before the commit point: put back every block of the old
+       volume this run wrote to (while the handler is still inhibited).  The
+       new bitmap / ext / root blocks lie in space the old volume does not
+       use and need no undo. */
+    if (!ok && !committed && undo.n > 0) {
+        if (!ffs_undo_rollback(&undo, bd, part_abs, spb))
+            ffs_msg_append(err_buf,
+                "\nWARNING: could not undo all changes - check the volume.");
+    }
+    ffs_undo_free(&undo);
+
     /* ------------------------------------------------------------------ */
     /* Two-stage verification: catch FFS-induced corruption               */
     /* Stage 1: verify root is intact while FFS is still inhibited        */
+    /* These checks run AFTER the commit point, so what they find is a    */
+    /* warning (in 'warn'), never a failed grow: the entries already name */
+    /* the new root and the partition table has to be written.            */
     /* ------------------------------------------------------------------ */
-    if (ok && new_root != 0 && bm_buf) {
+    if (ok && !warn[0] && new_root != 0 && bm_buf) {
         if (!read_fs_block(bd, part_abs, new_root, spb, bm_buf)) {
-            ok = FALSE;
-            snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+            snprintf(warn, sizeof(warn),
                     GS(MSG_FFS_ROOT_READBACK_PRE_FAIL),
                     (unsigned long)(part_abs + new_root * spb));
         } else {
@@ -1008,8 +1441,7 @@ done:
                 bm_buf[1]                    != 0        ||
                 bm_buf[4]                    != 0        ||
                 bm_buf[RL_SEC_TYPE(nlongs)]  != (ULONG)ST_ROOT) {
-                ok = FALSE;
-                snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                snprintf(warn, sizeof(warn),
                         GS(MSG_FFS_ROOT_CORRUPTED_PHASE9),
                         (unsigned long)(part_abs + new_root * spb),
                         (unsigned long)bm_buf[RL_TYPE],
@@ -1017,8 +1449,7 @@ done:
                         (unsigned long)bm_buf[4],
                         (unsigned long)bm_buf[RL_SEC_TYPE(nlongs)]);
             } else if (calc_cs != save_cs) {
-                ok = FALSE;
-                snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                snprintf(warn, sizeof(warn),
                         GS(MSG_FFS_ROOT_CHECKSUM_PRE_WRONG),
                         (unsigned long)save_cs, (unsigned long)calc_cs,
                         (unsigned long)(part_abs + new_root * spb));
@@ -1045,10 +1476,9 @@ done:
     FFS_PROGRESS(GS(MSG_FFS_PROG_VERIFY_POST));
     /* If this fails but Stage 1 passed, Inhibit(FALSE) caused corruption */
     /* ------------------------------------------------------------------ */
-    if (ok && new_root != 0 && bm_buf) {
+    if (ok && !warn[0] && new_root != 0 && bm_buf) {
         if (!read_fs_block(bd, part_abs, new_root, spb, bm_buf)) {
-            ok = FALSE;
-            snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+            snprintf(warn, sizeof(warn),
                     GS(MSG_FFS_ROOT_READBACK_POST_FAIL),
                     (unsigned long)(part_abs + new_root * spb));
         } else {
@@ -1060,8 +1490,7 @@ done:
                 bm_buf[1]                    != 0        ||
                 bm_buf[4]                    != 0        ||
                 bm_buf[RL_SEC_TYPE(nlongs)]  != (ULONG)ST_ROOT) {
-                ok = FALSE;
-                snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                snprintf(warn, sizeof(warn),
                         GS(MSG_FFS_ROOT_CORRUPTED_POST),
                         (unsigned long)bm_buf[RL_TYPE],
                         (unsigned long)bm_buf[1],
@@ -1069,8 +1498,7 @@ done:
                         (unsigned long)bm_buf[RL_SEC_TYPE(nlongs)],
                         (unsigned long)(part_abs + new_root * spb));
             } else if (calc_cs != save_cs) {
-                ok = FALSE;
-                snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                snprintf(warn, sizeof(warn),
                         GS(MSG_FFS_ROOT_CHECKSUM_POST_CORRUPT),
                         (unsigned long)save_cs, (unsigned long)calc_cs,
                         (unsigned long)(part_abs + new_root * spb));
@@ -1084,10 +1512,9 @@ done:
     /* A bad bm checksum or new_root marked FREE here means FFS will run  */
     /* its validator, which will free new_root -> root overwritten on copy */
     /* ------------------------------------------------------------------ */
-    if (ok && nr_bm_blknum != 0 && bm_buf) {
+    if (ok && !warn[0] && nr_bm_blknum != 0 && bm_buf) {
         if (!read_fs_block(bd, part_abs, nr_bm_blknum, spb, bm_buf)) {
-            ok = FALSE;
-            snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+            snprintf(warn, sizeof(warn),
                     GS(MSG_FFS_BM_UNREADABLE_POST),
                     (unsigned long)nr_bm_blknum,
                     (unsigned long)(part_abs + nr_bm_blknum * spb));
@@ -1097,15 +1524,13 @@ done:
             ULONG calc_cs = ffs_checksum(bm_buf, nlongs);
             bm_buf[0] = save_cs;
             if (calc_cs != save_cs) {
-                ok = FALSE;
-                snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                snprintf(warn, sizeof(warn),
                         GS(MSG_FFS_BM_CHECKSUM_BAD_POST),
                         (unsigned long)nr_bm_blknum,
                         (unsigned long)save_cs, (unsigned long)calc_cs,
                         (unsigned long)new_root);
             } else if (BM_TESTFREE(bm_buf, nr_bm_off)) {
-                ok = FALSE;
-                snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                snprintf(warn, sizeof(warn),
                         GS(MSG_FFS_BM_NEWROOT_FREE_POST),
                         (unsigned long)nr_bm_blknum,
                         (unsigned long)new_root,
@@ -1140,6 +1565,13 @@ done:
                 (unsigned long)new_bm_need,
                 (unsigned long)nr_bm_blknum,
                 (unsigned long)nr_bm_off);
+        /* A problem found after the commit point: the grow stands (the
+           caller writes the partition table), the user is told. */
+        if (warn[0]) {
+            ffs_msg_append(err_buf, "\n");
+            ffs_msg_append(err_buf, warn);
+            FFS_PROGRESS(warn);
+        }
     }
 
     if (boot_buf)   FreeVec(boot_buf);
@@ -1235,7 +1667,7 @@ BOOL FFS_ShrinkInfo(struct BlockDev *bd, const struct RDBInfo *rdb,
     /* Same BitmapCount formula as the grow path. */
     ULONG need_bm     = (bpbm - 2 + blocks - reserved) / bpbm;
 
-    boot_buf = (ULONG *)AllocVec(eff_bsz, MEMF_PUBLIC | MEMF_CLEAR);
+    boot_buf = (ULONG *)AllocVec(BOOT_LONGS * 4, MEMF_PUBLIC | MEMF_CLEAR);
     root_buf = (ULONG *)AllocVec(eff_bsz, MEMF_PUBLIC | MEMF_CLEAR);
     bm_buf   = (ULONG *)AllocVec(eff_bsz, MEMF_PUBLIC | MEMF_CLEAR);
     bm_list  = (ULONG *)AllocVec(max_bm_list * sizeof(ULONG),
@@ -1250,8 +1682,9 @@ BOOL FFS_ShrinkInfo(struct BlockDev *bd, const struct RDBInfo *rdb,
     DP_SNPRINTF(inh_name, "%s:", pi->drive_name);
     did_inhibit = Inhibit((STRPTR)inh_name, DOSTRUE);
 
-    /* Boot block -> root block number (same fallback rule as grow) */
-    if (!read_fs_block(bd, part_abs, 0, spb, boot_buf)) {
+    /* Boot block, then the root where the filesystem puts it (same rule
+       as grow and shrink: ffs_find_root) */
+    if (!ffs_boot_read(bd, part_abs, ffs_boot_secs(reserved, spb), boot_buf)) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_CANNOT_READ_BOOT), (unsigned long)part_abs);
         goto done;
     }
@@ -1260,11 +1693,11 @@ BOOL FFS_ShrinkInfo(struct BlockDev *bd, const struct RDBInfo *rdb,
                 (unsigned long)boot_buf[BL_DOSTYPE]);
         goto done;
     }
-    ULONG root_blk = boot_buf[BL_ROOT_BLK];
-    if (root_blk == 0 || root_blk >= blocks)
-        root_blk = blocks / 2;
+    ULONG root_blk = 0, alt_root = 0;
 
-    if (!read_fs_block(bd, part_abs, root_blk, spb, root_buf)) {
+    if (!ffs_find_root(bd, part_abs, spb, nlongs, reserved, blocks,
+                       boot_buf[BL_ROOT_BLK], root_buf, bm_buf,
+                       &root_blk, &alt_root)) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_CANNOT_READ_ROOT),
                 (unsigned long)(part_abs + root_blk * spb),
                 (unsigned long)root_blk);
@@ -1334,7 +1767,7 @@ BOOL FFS_ShrinkInfo(struct BlockDev *bd, const struct RDBInfo *rdb,
     }
 
     /* Full scan: count used blocks, find the highest one.  Bits are
-       MSB-first, 1=free (see BM_BIT above); all-free / all-used longs
+       LSB-first, 1=free (see BM_BIT above); all-free / all-used longs
        take the fast paths so a multi-GB partition stays quick. */
     ULONG used = 0, highest = 0;
     BOOL  any_used = FALSE;
@@ -1516,8 +1949,13 @@ BOOL FFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     ULONG  ext_relblk[MAX_EXT_CHAIN], ext_count = 0;
     ULONG  final_ext[MAX_EXT_CHAIN];
     BOOL   ok = FALSE, did_inhibit = FALSE;
+    BOOL   committed = FALSE;   /* TRUE once the entries name the new root */
+    struct FfsUndo undo = { 0, 0, NULL, NULL };
+    char   warn[160];           /* first warning after the commit point */
     char   inh_name[36];
-    ULONG  new_root = 0, root_blk = 0;
+    ULONG  new_root = 0, root_blk = 0, alt_root = 0;
+
+    warn[0] = '\0';
 
     ULONG heads   = pi->heads   > 0 ? pi->heads   : rdb->heads;
     ULONG sectors = pi->sectors > 0 ? pi->sectors : rdb->sectors;
@@ -1562,8 +2000,9 @@ BOOL FFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     ULONG max_bm_list = (ULONG)(ROOT_BM_MAX + MAX_EXT_CHAIN * ext_slots);
     ULONG old_bm_need = (bpbm - 2 + old_blocks - reserved) / bpbm;
     ULONG new_bm_need = (bpbm - 2 + new_blocks - reserved) / bpbm;
+    ULONG boot_secs   = ffs_boot_secs(reserved, spb);
 
-    boot_buf   = (ULONG *)AllocVec(eff_bsz, MEMF_PUBLIC | MEMF_CLEAR);
+    boot_buf   = (ULONG *)AllocVec(BOOT_LONGS * 4, MEMF_PUBLIC | MEMF_CLEAR);
     root_buf   = (ULONG *)AllocVec(eff_bsz, MEMF_PUBLIC | MEMF_CLEAR);
     bm_buf     = (ULONG *)AllocVec(eff_bsz, MEMF_PUBLIC | MEMF_CLEAR);
     scr_buf    = (ULONG *)AllocVec(eff_bsz, MEMF_PUBLIC | MEMF_CLEAR);
@@ -1575,8 +2014,10 @@ BOOL FFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
                                    sizeof(ULONG), MEMF_PUBLIC | MEMF_CLEAR);
     meta       = (ULONG *)AllocVec((max_bm_list + MAX_EXT_CHAIN + 1) *
                                    sizeof(ULONG), MEMF_PUBLIC | MEMF_CLEAR);
+    /* journal: the kept bitmap blocks that change, the root target */
     if (!boot_buf || !root_buf || !bm_buf || !scr_buf ||
-        !bm_blknums || !final_bm || !claimed || !meta) {
+        !bm_blknums || !final_bm || !claimed || !meta ||
+        !ffs_undo_init(&undo, new_bm_need + 4)) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_OUT_OF_MEMORY));
         goto done;
     }
@@ -1587,7 +2028,7 @@ BOOL FFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
 
     /* ---- Phase 1/2: boot + root (old geometry), same rules as grow ---- */
     FFS_SPROG(GS(MSG_FFS_PROG_READING_BOOT));
-    if (!read_fs_block(bd, part_abs, 0, spb, boot_buf)) {
+    if (!ffs_boot_read(bd, part_abs, boot_secs, boot_buf)) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_CANNOT_READ_BOOT), (unsigned long)part_abs);
         goto done;
     }
@@ -1596,12 +2037,10 @@ BOOL FFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
                 (unsigned long)boot_buf[BL_DOSTYPE]);
         goto done;
     }
-    root_blk = boot_buf[BL_ROOT_BLK];
-    if (root_blk == 0 || root_blk >= old_blocks)
-        root_blk = old_blocks / 2;
-
     FFS_SPROG(GS(MSG_FFS_PROG_READING_ROOT));
-    if (!read_fs_block(bd, part_abs, root_blk, spb, root_buf)) {
+    if (!ffs_find_root(bd, part_abs, spb, nlongs, reserved, old_blocks,
+                       boot_buf[BL_ROOT_BLK], root_buf, bm_buf,
+                       &root_blk, &alt_root)) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_CANNOT_READ_ROOT),
                 (unsigned long)(part_abs + root_blk * spb),
                 (unsigned long)root_blk);
@@ -1638,35 +2077,28 @@ BOOL FFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
 
     /* ---- Phase 3: collect old bm chain + movable-metadata set ---- */
     FFS_SPROG(GS(MSG_FFS_PROG_READING_BITMAP));
-    meta[meta_n++] = root_blk;
-    for (ULONG i = 0; i < ROOT_BM_MAX; i++) {
-        ULONG p = root_buf[RL_BM_PAGES(nlongs) + i];
-        if (p == 0) break;
-        if (bm_count < max_bm_list) bm_blknums[bm_count++] = p;
-        meta[meta_n++] = p;
-    }
-    {
-        ULONG ext_blk = root_buf[RL_BM_EXT(nlongs)];
-        while (ext_blk != 0 && ext_count < MAX_EXT_CHAIN) {
-            if (!read_fs_block(bd, part_abs, ext_blk, spb, bm_buf)) {
-                snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_CANNOT_READ_EXT),
-                        (unsigned long)(part_abs + ext_blk * spb));
-                goto done;
-            }
-            ext_relblk[ext_count] = ext_blk;
-            meta[meta_n++] = ext_blk;
-            for (ULONG i = 0; i < ext_slots; i++) {
-                if (bm_buf[i] == 0) break;
-                if (bm_count < max_bm_list) bm_blknums[bm_count++] = bm_buf[i];
-                meta[meta_n++] = bm_buf[i];
-            }
-            ext_count++;
-            ext_blk = bm_buf[nlongs - 1];
-        }
-    }
+    if (!ffs_read_bm_chain(bd, part_abs, spb, nlongs, reserved, old_blocks,
+                           root_buf, bm_buf, bm_blknums, max_bm_list,
+                           &bm_count, ext_relblk, NULL, &ext_count, err_buf))
+        goto done;
     if (bm_count < old_bm_need) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_SI_BM_BAD_FMT), (unsigned long)bm_count);
         goto done;
+    }
+    if (!ffs_check_bm_ptrs(bm_blknums, old_bm_need, reserved, old_blocks,
+                           root_blk, err_buf))
+        goto done;
+    /* Movable metadata = the root, the old_bm_need bitmap blocks the volume
+       really uses and the ext blocks that hold their numbers.  Pointers
+       beyond those (left by an interrupted grow) are not bitmap blocks; a
+       data block they happen to name must not pass the gate below. */
+    {
+        ULONG in_ext   = (old_bm_need > ROOT_BM_MAX) ? old_bm_need - ROOT_BM_MAX : 0;
+        ULONG need_ext = (in_ext + ext_slots - 1) / ext_slots;
+        if (need_ext < ext_count) ext_count = need_ext;
+        meta[meta_n++] = root_blk;
+        for (ULONG i = 0; i < old_bm_need; i++) meta[meta_n++] = bm_blknums[i];
+        for (ULONG i = 0; i < ext_count; i++)   meta[meta_n++] = ext_relblk[i];
     }
     ffs_sort_ulongs(meta, meta_n);
 
@@ -1706,8 +2138,30 @@ BOOL FFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
         }
     }
 
+    /* ---- Phase 4b: read-only pass over the root directory entries (see
+       the grow's Phase 4c): Phase 9b rewrites every one, so an unreadable
+       or damaged entry or a looping chain stops the shrink before the
+       first write; the parent test tells a live root from a stale one. */
+    {
+        ULONG n_entries = 0, bad = 0;
+        int   why = 0;
+        if (!ffs_reparent(bd, part_abs, spb, nlongs, root_buf, bm_buf,
+                          reserved, old_blocks, FFS_RP_VERIFY, root_blk, 0,
+                          &n_entries, NULL, &bad, &why)) {
+            ffs_reparent_msg(err_buf, bad, why);
+            goto done;
+        }
+        if (alt_root != 0 && n_entries == 0) {
+            snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                     "Two root blocks found (%lu from the partition size, %lu in the boot block)\n"
+                     "and the volume is empty: cannot tell which one is current.",
+                     (unsigned long)root_blk, (unsigned long)alt_root);
+            goto done;
+        }
+    }
+
     /* ---- Phase 5: plan the new bm/ext chain + root target ---- */
-    new_root = (reserved + new_blocks - 1) / 2;   /* FFS RootKey formula */
+    new_root = ffs_root_key(reserved, new_blocks);   /* FFS RootKey formula */
     {
         ULONG new_num_ext = (new_bm_need > ROOT_BM_MAX)
             ? (new_bm_need - ROOT_BM_MAX + ext_slots - 1) / ext_slots : 0;
@@ -1732,10 +2186,11 @@ BOOL FFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
             }
         }
         for (ULONG e = 0; e < new_num_ext; e++) {
-            if (e < ext_count && ext_relblk[e] < new_blocks &&
-                ext_relblk[e] != new_root) {
-                final_ext[e] = ext_relblk[e];
-            } else {
+            /* The new ext chain ALWAYS goes to free blocks.  Rewriting an
+               old ext block in place (shorter pointer list, other bitmap
+               block numbers) would cut the old volume's bitmap chain while
+               that volume is still the live one. */
+            {
                 ULONG p = ffs_shr_find_free(bd, part_abs, spb, nlongs,
                                             reserved, bpbm,
                                             bm_blknums, old_bm_need,
@@ -1778,8 +2233,15 @@ BOOL FFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
            position (replacement bm/ext blocks and new_root). */
         FFS_SPROG(GS(MSG_FFS_PROG_SHR_BITMAP));
         for (ULONG k = 0; k < new_bm_need; k++) {
+            BOOL changed = FALSE;
             if (!read_fs_block(bd, part_abs, bm_blknums[k], spb, bm_buf)) {
                 snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_SI_BM_READ_FMT),
+                        (unsigned long)bm_blknums[k]);
+                goto done;
+            }
+            /* a block with a wrong checksum is never copied or modified */
+            if (ffs_checksum(bm_buf, nlongs) != 0) {
+                snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_SI_BM_BAD_FMT),
                         (unsigned long)bm_blknums[k]);
                 goto done;
             }
@@ -1787,16 +2249,36 @@ BOOL FFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
             ULONG b_end   = reserved + (k + 1) * bpbm;   /* exclusive */
             if (k == new_bm_need - 1) {
                 for (ULONG b = new_blocks; b < b_end; b++)
-                    BM_SETUSED(bm_buf, b - b_start);
+                    if (BM_TESTFREE(bm_buf, b - b_start)) {
+                        BM_SETUSED(bm_buf, b - b_start);
+                        changed = TRUE;
+                    }
             }
             for (ULONG c = 0; c < nclaimed; c++) {
                 if (claimed[c] >= b_start && claimed[c] < b_end &&
-                    claimed[c] < new_blocks)
+                    claimed[c] < new_blocks &&
+                    BM_TESTFREE(bm_buf, claimed[c] - b_start)) {
                     BM_SETUSED(bm_buf, claimed[c] - b_start);
+                    changed = TRUE;
+                }
             }
             bm_buf[0] = 0;
             bm_buf[0] = ffs_checksum(bm_buf, nlongs);
-            if (!write_fs_block(bd, part_abs, final_bm[k], spb, bm_buf)) {
+            if (final_bm[k] == bm_blknums[k]) {
+                /* Kept in place = a block of the live old volume.  Left
+                   alone when nothing changes; otherwise journalled (the
+                   edits only add used marks, and a failure before the
+                   commit point puts the original back). */
+                if (changed &&
+                    !ffs_jwrite(&undo, bd, part_abs, spb, eff_bsz,
+                                final_bm[k], bm_buf)) {
+                    snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_WRITE_NEW_BM_FAIL),
+                            (unsigned long)final_bm[k],
+                            (unsigned long)(part_abs + final_bm[k] * spb));
+                    goto done;
+                }
+            } else if (!write_fs_block(bd, part_abs, final_bm[k], spb, bm_buf)) {
+                /* relocated copy: goes to a block the old volume has free */
                 snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_WRITE_NEW_BM_FAIL),
                         (unsigned long)final_bm[k],
                         (unsigned long)(part_abs + final_bm[k] * spb));
@@ -1835,7 +2317,10 @@ BOOL FFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     root_buf[RL_BM_FLAG(nlongs)] = 0;   /* force validator rebuild - see grow */
     root_buf[RL_CHKSUM]          = 0;
     root_buf[RL_CHKSUM]          = ffs_checksum(root_buf, nlongs);
-    if (!write_fs_block(bd, part_abs, new_root, spb, root_buf)) {
+    /* The target is a free block, the old root (in place) or an old bitmap
+       / ext block whose content was re-homed above: journalled, so a
+       failure before the commit point puts the old content back. */
+    if (!ffs_jwrite(&undo, bd, part_abs, spb, eff_bsz, new_root, root_buf)) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_WRITE_ROOT_FAIL),
                 (unsigned long)new_root,
                 (unsigned long)(part_abs + new_root * spb));
@@ -1858,54 +2343,43 @@ BOOL FFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
         }
     }
 
-    /* ---- Phase 9b: re-parent the root's direct children (see grow) ---- */
+    /* ---- Phase 9b: re-parent the root's direct children = THE COMMIT
+       POINT (see grow).  An I/O error is undone entry by entry and fails
+       the shrink with the old volume intact; only if that undo fails too
+       do we go forward and report success with a warning. ---- */
     FFS_SPROG(GS(MSG_FFS_PROG_UPDATING_PARENTS));
-    {
-        ULONG FHB_PARENT    = nlongs - 3;
-        ULONG FHB_HASHCHAIN = nlongs - 4;
-        ULONG ht_size       = RL_HT_SIZE(nlongs);
-        for (ULONG ht_i = 0; ht_i < ht_size; ht_i++) {
-            ULONG blkno = root_buf[RL_HT_START + ht_i];
-            ULONG depth = 0;
-            while (blkno != 0 && depth < 512) {
-                depth++;
-                if (!read_fs_block(bd, part_abs, blkno, spb, bm_buf))
-                    break;
-                if (bm_buf[0] != T_SHORT || bm_buf[1] != blkno)
-                    break;
-                ULONG next_blkno   = bm_buf[FHB_HASHCHAIN];
-                bm_buf[FHB_PARENT] = new_root;
-                bm_buf[RL_CHKSUM]  = 0;
-                bm_buf[RL_CHKSUM]  = ffs_checksum(bm_buf, nlongs);
-                if (!write_fs_block(bd, part_abs, blkno, spb, bm_buf)) {
-                    snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_UPDATE_PARENT_FAIL),
-                            (unsigned long)blkno,
-                            (unsigned long)(part_abs + blkno * spb));
-                    goto done;
-                }
-                blkno = next_blkno;
+    if (new_root != root_blk) {
+        ULONG n_done = 0, bad = 0, skipped = 0;
+        int   why = 0;
+        if (!ffs_reparent(bd, part_abs, spb, nlongs, root_buf, bm_buf,
+                          reserved, old_blocks, FFS_RP_WRITE, new_root, 0,
+                          &n_done, NULL, &bad, &why)) {
+            if (ffs_reparent(bd, part_abs, spb, nlongs, root_buf, bm_buf,
+                             reserved, old_blocks, FFS_RP_WRITE, root_blk,
+                             n_done + 1, NULL, NULL, NULL, NULL)) {
+                snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_UPDATE_PARENT_FAIL),
+                        (unsigned long)bad,
+                        (unsigned long)(part_abs + bad * spb));
+                goto done;
             }
+            (void)ffs_reparent(bd, part_abs, spb, nlongs, root_buf, bm_buf,
+                               reserved, old_blocks, FFS_RP_FORCE, new_root, 0,
+                               NULL, &skipped, NULL, NULL);
+            snprintf(warn, sizeof(warn),
+                     "WARNING: %lu root directory entries not updated (block %lu) - check the volume.",
+                     (unsigned long)(skipped ? skipped : 1), (unsigned long)bad);
         }
     }
+    committed = TRUE;
+
+    /* ================= COMMITTED - nothing below may fail the shrink == */
 
     /* ---- Phase 9: boot block bb[2] -> new_root (see grow) ---- */
     FFS_SPROG(GS(MSG_FFS_PROG_UPDATING_BOOT));
-    boot_buf[BL_ROOT_BLK] = new_root;
-    {
-        ULONG bbsum = 0;
-        boot_buf[1] = 0;
-        for (ULONG i = 0; i < nlongs; i++) {
-            ULONG prev = bbsum;
-            bbsum += boot_buf[i];
-            if (bbsum < prev) bbsum++;
-        }
-        boot_buf[1] = ~bbsum;
-    }
-    if (!write_fs_block(bd, part_abs, 0, spb, boot_buf)) {
-        snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_UPDATE_BOOT_FAIL),
+    if (!ffs_boot_set_root(bd, part_abs, boot_secs, boot_buf, new_root) &&
+        !warn[0])
+        snprintf(warn, sizeof(warn), GS(MSG_FFS_UPDATE_BOOT_FAIL),
                 (unsigned long)part_abs);
-        goto done;
-    }
 
     /* ---- Phase 9c: stamp bm_flag=VALID on the OLD root (see grow -
        protects the pre-reboot window where FFS still mounts with the
@@ -1923,8 +2397,23 @@ BOOL FFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     }
 
     ok = TRUE;
+    /* On success err_buf is empty or holds a warning (also sent to the
+       progress callback); the caller writes the partition table either way. */
+    err_buf[0] = '\0';
+    if (warn[0]) {
+        ffs_msg_append(err_buf, warn);
+        FFS_SPROG(warn);
+    }
 
 done:
+    /* Failed before the commit point: put back the blocks of the old volume
+       this run wrote to, while the handler is still inhibited. */
+    if (!ok && !committed && undo.n > 0) {
+        if (!ffs_undo_rollback(&undo, bd, part_abs, spb))
+            ffs_msg_append(err_buf,
+                "\nWARNING: could not undo all changes - check the volume.");
+    }
+    ffs_undo_free(&undo);
     if (did_inhibit) Inhibit((STRPTR)inh_name, DOSFALSE);
     if (boot_buf)   FreeVec(boot_buf);
     if (root_buf)   FreeVec(root_buf);
