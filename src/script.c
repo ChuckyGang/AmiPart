@@ -123,8 +123,7 @@ static void sc_warn(ULONG ln, const char *msg)
  */
 static BOOL sc_ask_yn(const char *question)
 {
-    char buf[8];
-    LONG got;
+    LONG c, first = -1;
 
     if (s_st->force) {
         DP_SNPRINTF(s_ebuf, GS(MSG_SCR_YN_FORCE_FMT), question);
@@ -136,10 +135,14 @@ static BOOL sc_ask_yn(const char *question)
     sc_puts(s_ebuf);
     Flush(Output());
 
-    got = Read(Input(), buf, (LONG)(sizeof(buf) - 1));
-    if (got <= 0) return FALSE;
-    buf[got] = '\0';
-    return (BOOL)(buf[0] == 'Y' || buf[0] == 'y');
+    /* one whole line per question (answers may come from a pipe); end of
+       input counts as N */
+    for (;;) {
+        c = FGetC(Input());
+        if (c < 0 || c == '\n') break;
+        if (first < 0 && c != ' ' && c != '\t' && c != '\r') first = c;
+    }
+    return (BOOL)(first == 'Y' || first == 'y');
 }
 
 /* Commands that overwrite disk contents at once - not at WRITE - ask first,

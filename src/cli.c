@@ -539,6 +539,7 @@ static BOOL cli_parse_high(const char *s, ULONG low, ULONG hi_cyl,
 /* With force=TRUE: prints the question with "[Y]" and returns TRUE.  */
 /* With force=FALSE: prompts and reads one line from stdin.            */
 /* Returns TRUE for Y/y, FALSE for anything else (including errors).  */
+/* A command that gets FALSE does nothing and returns RC_DECLINED.     */
 /* ------------------------------------------------------------------ */
 
 static BOOL s_force_all = FALSE;   /* FORCE/S on the command line */
@@ -617,10 +618,15 @@ static BOOL cli_resize_precheck(struct BlockDev *bd, struct RDBInfo *rdb,
     return ok;
 }
 
+/* Return code of a command whose Y/N question was answered N (or met end
+   of input): nothing the question was about has been done.  Not RETURN_OK,
+   so a calling script can tell, and so the commands that follow on the same
+   command line (INIT ... ADDPART ...) are not run on the old state. */
+#define RC_DECLINED RETURN_WARN
+
 static BOOL ask_yn(const char *question, BOOL force)
 {
-    char buf[8];
-    LONG got;
+    LONG c, first = -1;
     static char ynbuf[512];   /* question is often outbuf itself - never format into it */
 
     if (force) {
@@ -633,10 +639,15 @@ static BOOL ask_yn(const char *question, BOOL force)
     cli_puts(ynbuf);
     Flush(Output());   /* ensure prompt appears before Read() blocks */
 
-    got = Read(Input(), buf, (LONG)(sizeof(buf) - 1));
-    if (got <= 0) return FALSE;
-    buf[got] = '\0';
-    return (BOOL)(buf[0] == 'Y' || buf[0] == 'y');
+    /* One whole line per question, no more: with the answers coming from a
+       pipe or a file ("y\ny\n") the next question must find its own line.
+       End of input counts as N. */
+    for (;;) {
+        c = FGetC(Input());
+        if (c < 0 || c == '\n') break;
+        if (first < 0 && c != ' ' && c != '\t' && c != '\r') first = c;
+    }
+    return (BOOL)(first == 'Y' || first == 'y');
 }
 
 /* ------------------------------------------------------------------ */
@@ -893,7 +904,7 @@ static LONG cmd_clearrdb(const char *devname, ULONG unit, BOOL force)
 
     if (!ask_yn(GS(MSG_CLI_CLEARRDB_CONFIRM), force)) {
         cli_puts(GS(MSG_CLI_ABORTED_NO_CHANGES));
-        RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_OK;
+        RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RC_DECLINED;
     }
 
     ok = ClearRDB_Run(bd, &plan, &zeroed, err);
@@ -1214,7 +1225,7 @@ static LONG cmd_restore(const char *devname, ULONG unit,
 
     cli_puts(GS(MSG_CLI_RESTORE_WARNING));
     if (!ask_yn(GS(MSG_CLI_ASK_RESTORE), force))
-        return RETURN_OK;
+        return RC_DECLINED;
 
     DP_SNPRINTF(outbuf, GS(MSG_CLI_OPENING), devname, unit);
     cli_puts(outbuf);
@@ -1259,7 +1270,7 @@ static LONG cmd_restore(const char *devname, ULONG unit,
 
     DP_SNPRINTF(outbuf, GS(MSG_CLI_LAST_CHANCE_BLOCKN_FMT),
             (unsigned long)home, devname, unit);
-    if (!ask_yn(outbuf, force)) { cli_puts(GS(MSG_CLI_ABORTED)); rc = RETURN_OK; goto restore_done; }
+    if (!ask_yn(outbuf, force)) { cli_puts(GS(MSG_CLI_ABORTED)); rc = RC_DECLINED; goto restore_done; }
 
     DP_SNPRINTF(outbuf, GS(MSG_CLI_WRITING_BLOCKN_FMT), (unsigned long)home);
     cli_puts(outbuf);
@@ -1376,7 +1387,7 @@ static LONG cmd_restoreext(const char *devname, ULONG unit,
 
     cli_puts(GS(MSG_CLI_RESTOREEXT_WARNING));
     if (!ask_yn(GS(MSG_CLI_ASK_RESTORE), force))
-        return RETURN_OK;
+        return RC_DECLINED;
 
     DP_SNPRINTF(outbuf, GS(MSG_CLI_OPENING), devname, unit);
     cli_puts(outbuf);
@@ -1457,7 +1468,7 @@ static LONG cmd_restoreext(const char *devname, ULONG unit,
                 cli_puts(outbuf);
                 if (!ask_yn(GS(MSG_CLI_ASK_RESTORE_ANYWAY), force)) {
                     FreeVec(first);
-                    cli_puts(GS(MSG_CLI_ABORTED)); rc = RETURN_OK; goto restoreext_done;
+                    cli_puts(GS(MSG_CLI_ABORTED)); rc = RC_DECLINED; goto restoreext_done;
                 }
             }
             FreeVec(first);
@@ -1466,7 +1477,7 @@ static LONG cmd_restoreext(const char *devname, ULONG unit,
 
     DP_SNPRINTF(outbuf, GS(MSG_CLI_LAST_CHANCE_BLOCKS),
             num_blocks, block_lo, block_lo + num_blocks - 1, devname, unit);
-    if (!ask_yn(outbuf, force)) { cli_puts(GS(MSG_CLI_ABORTED)); rc = RETURN_OK; goto restoreext_done; }
+    if (!ask_yn(outbuf, force)) { cli_puts(GS(MSG_CLI_ABORTED)); rc = RC_DECLINED; goto restoreext_done; }
 
     buf = (UBYTE *)AllocVec(bd->block_size, MEMF_PUBLIC | MEMF_CLEAR);
     if (!buf) { cli_puts(GS(MSG_CLI_OUT_OF_MEMORY)); goto restoreext_done; }
@@ -1685,7 +1696,7 @@ static LONG cmd_addpart(const char *devname, ULONG unit, BOOL force,
             (unsigned)s_rdb->num_parts, (unsigned)s_rdb->num_fs);
     if (!ask_yn(outbuf, force)) {
         cli_puts(GS(MSG_CLI_ABORTED_NO_CHANGES));
-        RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_OK;
+        RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RC_DECLINED;
     }
 
     cli_puts(GS(MSG_CLI_WRITING_RDB));
@@ -1857,7 +1868,7 @@ static LONG cmd_grow(const char *devname, ULONG unit, BOOL force,
     DP_SNPRINTF(outbuf, GS(MSG_SCR_GROW_ASK), pi->drive_name);
     if (!ask_yn(outbuf, force)) {
         cli_puts(GS(MSG_CLI_ABORTED_NO_CHANGES));
-        RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_OK;
+        RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RC_DECLINED;
     }
 
     rmerr[0] = '\0';
@@ -2177,7 +2188,7 @@ static LONG cmd_shrink(const char *devname, ULONG unit, BOOL force,
     DP_SNPRINTF(outbuf, GS(MSG_SHR_ASK), pi->drive_name);
     if (!ask_yn(outbuf, force)) {
         cli_puts(GS(MSG_CLI_ABORTED_NO_CHANGES));
-        RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_OK;
+        RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RC_DECLINED;
     }
 
     rmerr[0] = '\0';
@@ -2373,7 +2384,7 @@ static LONG cmd_partin(const char *devname, ULONG unit, BOOL force,
     DP_SNPRINTF(outbuf, GS(MSG_PC_RESTORE_ASK), pi->drive_name);
     if (!ask_yn(outbuf, force)) {
         cli_puts(GS(MSG_CLI_ABORTED_NO_CHANGES));
-        RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_OK;
+        RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RC_DECLINED;
     }
 
     prog.last_pct = 0; prog.last_blocks = 0; err[0] = '\0';
@@ -2473,7 +2484,7 @@ static LONG cmd_partclone(const char *devname, ULONG unit, BOOL force,
 
     DP_SNPRINTF(outbuf, GS(MSG_PC_CLONE_ASK), src->drive_name, dst->drive_name);
     if (!ask_yn(outbuf, force)) {
-        cli_puts(GS(MSG_CLI_ABORTED_NO_CHANGES)); rc = RETURN_OK; goto cleanup;
+        cli_puts(GS(MSG_CLI_ABORTED_NO_CHANGES)); rc = RC_DECLINED; goto cleanup;
     }
 
     prog.last_pct = 0; prog.last_blocks = 0; err[0] = '\0';
@@ -2616,7 +2627,7 @@ static LONG cmd_addfs(const char *devname, ULONG unit, BOOL force,
             (unsigned)s_rdb->num_parts, (unsigned)s_rdb->num_fs);
     if (!ask_yn(outbuf, force)) {
         cli_puts(GS(MSG_CLI_ABORTED_NO_CHANGES));
-        RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_OK;
+        RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RC_DECLINED;
     }
 
     cli_puts(GS(MSG_CLI_WRITING_RDB));
@@ -2902,7 +2913,7 @@ static LONG cmd_zeropart(const char *devname, ULONG unit, BOOL force,
                 (unsigned long)pi->high_cyl);
     if (!ask_yn(outbuf, force)) {
         cli_puts(GS(MSG_CLI_ABORTED_NO_CHANGES));
-        RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_OK;
+        RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RC_DECLINED;
     }
 
     /* device blocks, as PART_Zero counts them */
@@ -2968,7 +2979,7 @@ static LONG cmd_delpart(const char *devname, ULONG unit, BOOL force,
                     (ULONG)s_rdb->parts[i].high_cyl);
             if (!ask_yn(outbuf, force)) {
                 cli_puts(GS(MSG_CLI_ABORTED_NO_CHANGES));
-                RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_OK;
+                RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RC_DECLINED;
             }
 
             /* the blocks it has, to find its DOS device afterwards */
@@ -3060,7 +3071,7 @@ static LONG cmd_init_new(struct BlockDev *bd, BOOL force)
     }
 
     if (!ask_yn(question, force))
-        return RETURN_OK;
+        return RC_DECLINED;
 
     RDB_InitFresh(s_rdb, cyls, heads, sects);
 
@@ -3132,7 +3143,7 @@ static LONG cmd_init_newgeo(struct BlockDev *bd, BOOL force)
 
     if (!ask_yn(GS(MSG_CLI_NEWGEO_ASK_UPDATE), force)) {
         RDB_FreeCode(s_rdb);
-        return RETURN_OK;
+        return RC_DECLINED;
     }
 
     s_rdb->cylinders = new_cyls;
@@ -3192,7 +3203,7 @@ static LONG cmd_init_newmbr(struct BlockDev *bd, BOOL force)
     }
 
     if (!ask_yn(question, force))
-        return RETURN_OK;
+        return RC_DECLINED;
 
     RDB_InitFresh(s_rdb, cyls, heads, sects);
     s_rdb->rdb_block_lo = 1;
@@ -3351,7 +3362,7 @@ static LONG cmd_imagein(const char *devname, ULONG unit,
 
     cli_puts(GS(MSG_CLI_IMAGEIN_WARNING));
     if (!ask_yn(GS(MSG_CLI_ASK_RESTORE), force))
-        return RETURN_OK;
+        return RC_DECLINED;
 
     DP_SNPRINTF(outbuf, GS(MSG_CLI_OPENING), devname, unit);
     cli_puts(outbuf);
@@ -3413,7 +3424,7 @@ static LONG cmd_copydisk(const char *devname, ULONG unit,
 
     cli_puts(GS(MSG_CLI_COPYDISK_WARNING));
     if (!ask_yn(GS(MSG_CLI_COPYDISK_ASK), force))
-        return RETURN_OK;
+        return RC_DECLINED;
 
     DP_SNPRINTF(outbuf, GS(MSG_CLI_OPENING), devname, unit);
     cli_puts(outbuf);
@@ -3436,7 +3447,7 @@ static LONG cmd_copydisk(const char *devname, ULONG unit,
     if (!ask_yn(outbuf, force)) {
         cli_puts(GS(MSG_CLI_ABORTED));
         BlockDev_Close(dbd); BlockDev_Close(bd);
-        return RETURN_OK;
+        return RC_DECLINED;
     }
 
     prog.last_pct = 0; prog.last_blocks = 0; errbuf[0] = '\0';
@@ -3477,7 +3488,8 @@ static LONG cmd_copydisk(const char *devname, ULONG unit,
                         DP_SNPRINTF(outbuf, GS(MSG_CLI_COPYDISK_GROW_FAIL_FMT), (int)dbd->last_io_err);
                         cli_puts(outbuf); rc_warn = TRUE;
                     }
-                }
+                } else
+                    rc_warn = TRUE;     /* declined: RC_DECLINED, like every N */
             }
             RDB_FreeCode(drdb);
             FreeVec(drdb);
@@ -3606,9 +3618,11 @@ static LONG cmd_rescue(const char *devname, ULONG unit, BOOL deep,
         if (!cli_read_rdb(bd, s_rdb) || !s_rdb->valid)
             memset(s_rdb, 0, sizeof(*s_rdb));       /* build a fresh one */
 
-        if (Rescue_Apply(bd, res, s_rdb, cli_si_emit, NULL) == 0 ||
-            !ask_yn(GS(MSG_RS_WR_ASK), force)) {
+        if (Rescue_Apply(bd, res, s_rdb, cli_si_emit, NULL) == 0) {
             cli_puts(GS(MSG_RS_WR_NOT_WRITTEN));
+        } else if (!ask_yn(GS(MSG_RS_WR_ASK), force)) {
+            cli_puts(GS(MSG_RS_WR_NOT_WRITTEN));
+            rc = RC_DECLINED;
         } else {
             cli_puts(GS(MSG_CLI_WRITING_RDB));
             if (!cli_write_rdb(bd, s_rdb)) {
@@ -3751,7 +3765,7 @@ static LONG cmd_addmbr(const char *devname, ULONG unit, BOOL force,
     DP_SNPRINTF(outbuf, GS(MSG_CLI_ADDMBR_ASK_FMT), typebuf, lo_cyl, hi_cyl);
     if (!ask_yn(outbuf, force)) {
         cli_puts(GS(MSG_CLI_ABORTED_NO_CHANGES));
-        RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_OK;
+        RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RC_DECLINED;
     }
 
     mbr.parts[slot].present   = TRUE;
@@ -3822,7 +3836,7 @@ static LONG cmd_delmbr(const char *devname, ULONG unit, BOOL force,
                                 mbr.parts[slot].lba_size - 1));
     if (!ask_yn(outbuf, force)) {
         cli_puts(GS(MSG_CLI_ABORTED_NO_CHANGES));
-        BlockDev_Close(bd); return RETURN_OK;
+        BlockDev_Close(bd); return RC_DECLINED;
     }
 
     memset(&mbr.parts[slot], 0, sizeof(mbr.parts[slot]));

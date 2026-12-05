@@ -1276,6 +1276,56 @@ def group_badinput(d):
                   rc == 0, out[-300:])
     attempt("badinput: script parser", c_parser)
 
+    # ---- D: a declined question is not RETURN_OK ----------------------
+    def d_declined():
+        fresh(["BACKUP FILE=ok.bak", "BACKUPEXT FILE=ok.erdb"])
+        before = data(t)
+        with open(os.path.join(d, "fit.img"), "wb") as f:
+            f.write(bytes([7]) * len(before))
+        with open(os.path.join(d, "fs.bin"), "wb") as f:
+            f.write(struct.pack(">IIIII", 0x3F3, 0, 1, 0, 0) + struct.pack(">I", 1)
+                    + struct.pack(">III", 0x3E9, 1, 0x4E754E75) + struct.pack(">I", 0x3F2))
+        cmds = ["INIT NEW", "INIT NEWMBR", "CLEARRDB", "ZEROPART NAME=DH0",
+                "DELPART NAME=DH0", "RESTORE=ok.bak", "RESTOREEXT=ok.erdb",
+                "IMAGEIN=fit.img", "GROW DH0 END",
+                "ADDFS TYPE=DOS3 FILE=fs.bin", "PARTIN=nofile NAME=DH0"]
+        for c in cmds:
+            for how, text in (("N", "n\n"), ("end of input", "")):
+                rc, out = cli_in(d, "t.hdf", c, text)
+                if c.startswith(("GROW", "PARTIN")):
+                    # refused earlier for another reason: an error, not OK
+                    check("CLI %s, %s: not RETURN_OK, disk untouched" % (c, how),
+                          rc != 0 and data(t) == before, "rc=%d " % rc + out[-200:])
+                else:
+                    check("CLI %s, answer %s: returns 5, disk untouched" % (c, how),
+                          rc == 5 and data(t) == before, "rc=%d " % rc + out[-200:])
+        # a declined command stops the rest of the command line
+        rc, out = cli_in(d, "t.hdf", "INIT NEW ADDPART NAME=DH5 LOW=START HIGH=END", "n\n")
+        check("CLI INIT NEW declined: ADDPART on the same line is not run",
+              rc == 5 and "DH5" not in out and data(t) == before, out[-300:])
+        # two questions answered from a pipe, one line each
+        rc, out = cli_in(d, "t.hdf", "RESTORE=ok.bak", "y\ny\n")
+        check("CLI RESTORE: 'y\\ny\\n' on a pipe answers both questions",
+              rc == 0 and "Writing block 0" in out, out[-300:])
+        rc, out = cli_in(d, "t.hdf", "RESTORE=ok.bak", "y\nn\n")
+        check("CLI RESTORE: second question answered N returns 5",
+              rc == 5 and "Writing block" not in out and data(t) == before, out[-300:])
+        rc, out = cli_in(d, "t.hdf", "RESTORE=ok.bak", "yes please\n  Y\n")
+        check("CLI RESTORE: a whole line is read per question",
+              rc == 0 and "Writing block 0" in out, out[-300:])
+        # script: answers from a pipe, N stops the script with an error
+        with open(os.path.join(d, "s.txt"), "w") as f:
+            f.write("OPEN FILE:t.hdf 0\nRESTORE FILE=ok.bak\nRESTOREEXT FILE=ok.erdb\n")
+        p = subprocess.run([CLI, "SCRIPT=s.txt"], cwd=d, input="y\ny\n",
+                           capture_output=True, text=True, timeout=300)
+        check("script: two questions answered from a pipe",
+              p.returncode == 0 and "RESTOREEXT" in p.stdout, p.stdout[-300:])
+        p = subprocess.run([CLI, "SCRIPT=s.txt"], cwd=d, input="y\n",
+                           capture_output=True, text=True, timeout=300)
+        check("script: end of input at the second question stops the script",
+              p.returncode >= 10 and data(t) == before, p.stdout[-300:])
+    attempt("badinput: declined questions", d_declined)
+
 
 def main():
     if not os.path.exists(CLI):
