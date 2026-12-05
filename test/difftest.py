@@ -8,7 +8,7 @@ in testloop.py cannot see it (that is how the SFS bitmap bug was found).
 
 Usage:  python3 difftest.py [seed]           (needs vamos, rdbtool, both binaries)
 """
-import os, sys, random, shutil, subprocess, filecmp
+import os, sys, random, shutil, subprocess, filecmp, hashlib
 import testloop as T
 
 HERE = T.HERE
@@ -21,6 +21,13 @@ def run(binary_host, args):
         r = subprocess.run(["vamos", "-q", "-O", "locale.library=mode:off", T.DP] + args,
                            capture_output=True, text=True, timeout=300, cwd=HERE)
     return r.returncode, r.stdout + r.stderr
+
+def file_hash(path):
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.digest()
 
 def make_image(path, fs, rng, heads, sectors, disk_cyls, lo, hi):
     blks_cyl = heads * sectors
@@ -46,13 +53,21 @@ def main():
         make_image(base, fs, rng, heads, sectors, disk_cyls, lo, hi)
         grow = str(rng.randint(50, 300) * heads * sectors * 512)
         imgs = {}
+        op_fail = False
         for host in (False, True):
             p = os.path.join(HERE, "diff_host.hdf" if host else "diff_m68k.hdf")
             shutil.copyfile(base, p); imgs[host] = p
             for op in (["GROW", "DH0", grow, "FORCE"], ["SHRINK=DH0", "SIZE=MIN", "FORCE"]):
+                before_op = file_hash(p)
                 rc, out = run(host, [f"IMAGE={os.path.basename(p)}"] + op)
-                if rc != 0 and "grown" not in out and "shrunk" not in out.lower():
+                # Two binaries that both fail leave two identical, untouched
+                # images: a failed or no-op command is a failure of the test.
+                if rc != 0:
+                    op_fail = True
                     print(f"[{fs}] {'host' if host else 'm68k'} {op[0]} rc={rc}: {out.strip()[-160:]}")
+                elif file_hash(p) == before_op:
+                    op_fail = True
+                    print(f"[{fs}] {'host' if host else 'm68k'} {op[0]} rc=0 but the image did not change")
                 if fs == "ffssyn" and op[0] == "GROW":
                     # FFS leaves bm_flag=0 for the OS validator; stand in for
                     # it (deterministic, so both copies stay comparable)
@@ -61,7 +76,10 @@ def main():
                                      (new_hi - lo + 1) * heads * sectors, 1)
         same = filecmp.cmp(imgs[False], imgs[True], shallow=False)
         tag = f"{fs} geo={heads}x{sectors} part={lo}-{hi} grow={grow}"
-        if same:
+        if op_fail:
+            fails += 1
+            print(f"FAILED     {tag}: a command failed or changed nothing (kept diff_*.hdf)")
+        elif same:
             print(f"IDENTICAL  {tag}")
             for p in imgs.values(): os.remove(p)
             os.remove(base)

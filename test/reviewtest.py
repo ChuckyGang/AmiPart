@@ -2150,9 +2150,8 @@ def group_lastbatch(d):
               and L[20] == L[16] and L[9] == 0xFFFFFFFF, str(L[:40]))
 
         # the real foreign-tool table (not in the repository: copyrighted FFS inside)
-        head = os.environ.get("AMIPART_FOREIGN_HEAD",
-                              "/tmp/claude-1000/s/532541680613/scratchpad/head.img")
-        if not os.path.exists(head):
+        head = os.environ.get("AMIPART_FOREIGN_HEAD", "")
+        if not head or not os.path.exists(head):
             print("SKIP  foreign-tool table round trip (no image; set AMIPART_FOREIGN_HEAD)")
             return
         p3 = os.path.join(d, "o.img")
@@ -2296,6 +2295,48 @@ def group_lastbatch(d):
             check("GUI Bad Block Scan refuses a disk above 2 TB",
                   rc == 0 and "2 TB" in out[out.rfind("DUMP window"):], out[-400:])
     attempt("lastbatch: small leftovers", l_leftovers)
+
+    # ---- 6. host layer ----------------------------------------------------
+    def h_host():
+        nosync = {"AMIPART_SHIM_FAILSYNC": "1"}
+        # image backend: the sync before the verify read-back fails
+        make_plain_image(d, "hs.hdf")
+        rc, out = script(d, ["OPEN FILE:hs.hdf 0", "DELPART NAME=DH1", "WRITE"], env=nosync)
+        check("image file: a failed sync is a failed RDB write, not a success",
+              rc != 0 and "FAILED" in out.upper(), "rc=%d %s" % (rc, out[-300:]))
+        # device backend (a plain file stands in for the device under a
+        # driver dialect of the shim, as in the CI workflow)
+        make_plain_image(d, "hs.hdf")
+        dev = os.path.join(d, "hs.hdf")
+        env = dict(nosync, AMIPART_SHIM_DRIVER="warpata")
+        rc, out = script(d, ["OPEN %s 0" % dev, "DELPART NAME=DH1", "WRITE"], env=env)
+        check("device: a failed sync is a failed RDB write, not a success",
+              rc != 0 and "FAILED" in out.upper(), "rc=%d %s" % (rc, out[-300:]))
+        make_plain_image(d, "hs.hdf")
+        rc, out = script(d, ["OPEN %s 0" % dev, "DELPART NAME=DH1", "WRITE"],
+                         env={"AMIPART_SHIM_DRIVER": "warpata"})
+        rc2, out2 = cli(d, "hs.hdf", "INFO")
+        check("device: the same write goes through when the sync works",
+              rc == 0 and "DH1" not in out2, out[-300:])
+
+        # a file above 4 GB must not be seen as a small one: a valid load
+        # file header followed by 4 GB of nothing used to be taken as a
+        # 28-byte filesystem handler
+        big = os.path.join(d, "big.bin")
+        with open(big, "wb") as f:
+            f.write(struct.pack(">IIIII", 0x3F3, 0, 1, 0, 0) + struct.pack(">I", 2)
+                    + struct.pack(">II", 0x3E9, 2) + b"BIGfsBIG" + struct.pack(">I", 0x3F2))
+            size = f.tell()
+        subprocess.run(["truncate", "-s", str((1 << 32) + size), big], check=True)
+        make_plain_image(d, "hs.hdf")
+        rc, out = script(d, ["OPEN FILE:hs.hdf 0",
+                             "ADDFS TYPE=0x41424301 FILE=big.bin", "WRITE"])
+        os.remove(big)
+        rc2, out2 = cli(d, "hs.hdf", "INFO")
+        check("a 4 GB+ file is not read as a small filesystem handler",
+              rc != 0 and "41424301" not in out2.replace("0x", "").upper(),
+              "rc=%d %s" % (rc, out[-300:]))
+    attempt("lastbatch: host layer", h_host)
 
 
 def main():

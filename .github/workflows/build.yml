@@ -123,7 +123,10 @@ jobs:
             sed "s#OPEN FILE ci.hdf#OPEN /dev/shm/ci_$drv.hdf 0#; /BACKUPEXT\|VERIFYEXT/d" ci.script > ci_$drv.script
             AMIPART_SHIM_DRIVER=$drv ./amipart SCRIPT ci_$drv.script FORCE
             AMIPART_SHIM_DRIVER=$drv ./amipart DEV=/dev/shm/ci_$drv.hdf CHECK
-            cmp ci.hdf /dev/shm/ci_$drv.hdf && echo "$drv: byte-identical to file backend"
+            # "cmp && echo" inside the loop would only fail the step on the
+            # last driver: stop at the first difference.
+            cmp ci.hdf /dev/shm/ci_$drv.hdf || exit 1
+            echo "$drv: byte-identical to file backend"
           done
 
       - name: Endian regression harness
@@ -158,6 +161,16 @@ jobs:
         run: |
           cd test && python3 fmttest.py
 
+      # Lost-partition scan (RESCUE): needs xdftool (amitools, installed
+      # above); its m68k case runs under vamos with the downloaded binary.
+      - name: Rescue test
+        run: python3 test/rescuetest.py
+
+      # Resize / move engines against injected faults and odd layouts:
+      # needs rdbtool (amitools) and gcc.
+      - name: Engine test
+        run: python3 test/enginetest.py
+
       - name: Raw device backend test (loop device)
         run: |
           cd host
@@ -187,6 +200,13 @@ jobs:
 
       - name: Linux GUI test (headless)
         run: python3 test/guitest.py
+
+      # Regression tests for the reviewed defects (CLI, scripts and the
+      # headless GUI; needs both host binaries built above).  The one case
+      # that needs a real foreign-tool partition table image, which cannot be in
+      # the repository, prints SKIP.
+      - name: Review regression test
+        run: python3 test/reviewtest.py
 
       - name: Upload Linux binary
         uses: actions/upload-artifact@v4
