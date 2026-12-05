@@ -94,6 +94,10 @@ struct ScriptState {
 static struct ScriptState *s_st;
 static char s_line[256];             /* raw line from file               */
 static char s_msg[512];              /* general formatting buffer        */
+/* GROW / SHRINK failure: the engine's message (up to ENGINE_ERRBUF_SIZE)
+   and the line it is printed in - sized so that nothing is cut */
+static char s_diag[ENGINE_ERRBUF_SIZE];
+static char s_diagout[ENGINE_ERRBUF_SIZE + 160];
 static BOOL sc_read_rdb(struct BlockDev *bd, struct RDBInfo *rdb);   /* RDB_Read + damaged-chain warning */
 static BOOL sc_write_rdb(struct BlockDev *bd, struct RDBInfo *rdb);  /* RDB_Write + refusal message */
 static char s_ebuf[256];             /* used only inside sc_err/sc_warn  */
@@ -175,23 +179,33 @@ static BOOL sc_confirm_now(const char *cmd)
 /* ------------------------------------------------------------------ */
 
 /* *toolong is set when the line did not fit buf: the rest is NOT kept, and
-   the caller must not run a line it has only part of. */
+   the caller must not run a line it has only part of.  A comment (# or ;
+   where a word would start, outside double quotes - the rule of tokenize)
+   is not put into buf and does not count towards the length. */
 static BOOL read_line(BPTR fh, char *buf, UWORD bufsz, BOOL *eof, BOOL *toolong)
 {
     UWORD i = 0;
     LONG  c;
+    BOOL  any = FALSE, comment = FALSE, quote = FALSE, esc = FALSE, start = TRUE;
     *eof = FALSE;
     *toolong = FALSE;
     for (;;) {
         c = FGetC(fh);
         if (c < 0) { *eof = TRUE; break; }
+        any = TRUE;
         if (c == '\n') break;
         if (c == '\r') continue;
+        if (comment) continue;
+        if (!quote && start && (c == '#' || c == ';')) { comment = TRUE; continue; }
+        if (esc)                     esc = FALSE;       /* *" or ** in quotes */
+        else if (c == '"')           quote = (BOOL)!quote;
+        else if (quote && c == '*')  esc = TRUE;
+        start = (BOOL)(!quote && (c == ' ' || c == '\t'));
         if (i < (UWORD)(bufsz - 1)) buf[i++] = (char)c;
         else *toolong = TRUE;
     }
     buf[i] = '\0';
-    return (BOOL)(i > 0 || !*eof);
+    return (BOOL)(any || !*eof);
 }
 
 /* ------------------------------------------------------------------ */
@@ -200,12 +214,18 @@ static BOOL read_line(BPTR fh, char *buf, UWORD bufsz, BOOL *eof, BOOL *toolong)
 
 #define MAX_TOKENS 16
 #define TOKENS_OVERFLOW 0xFFFF      /* tokenize: more than MAX_TOKENS words */
+#define TOKENS_BADQUOTE 0xFFFE      /* tokenize: a " without its partner    */
 
 /*
  * Split line into whitespace-delimited tokens in-place.
  * Stops at # or ; (comment).  Returns token count, or TOKENS_OVERFLOW when
  * the line has more words than fit (it is then not to be run: the words
  * left out could be the ones that matter).
+ * Double quotes, as on the command line (ReadArgs): what is between them
+ * belongs to the word, spaces, # and ; included, and the quotes themselves
+ * are removed (NAME="DH3" is NAME=DH3, VOLNAME="My Disk" is one word).
+ * Inside quotes *" is a quote character and ** a star.  A quote that is
+ * not closed gives TOKENS_BADQUOTE.
  * tokens[0] is the command name.
  */
 static UWORD tokenize(char *line, char **tokens)
@@ -214,11 +234,19 @@ static UWORD tokenize(char *line, char **tokens)
     char *p     = line;
     while (*p == ' ' || *p == '\t') p++;
     while (*p) {
+        BOOL  quote = FALSE;
+        char *w;
         if (*p == '#' || *p == ';') break;
         if (count >= MAX_TOKENS) return TOKENS_OVERFLOW;
-        tokens[count++] = p;
-        while (*p && *p != ' ' && *p != '\t') p++;
-        if (*p) *p++ = '\0';
+        tokens[count++] = w = p;
+        while (*p && (quote || (*p != ' ' && *p != '\t'))) {
+            if (*p == '"') { quote = (BOOL)!quote; p++; continue; }
+            if (quote && *p == '*' && (p[1] == '"' || p[1] == '*')) p++;
+            *w++ = *p++;
+        }
+        if (quote) return TOKENS_BADQUOTE;
+        if (*p) p++;                    /* the separator */
+        *w = '\0';                      /* w is never past it */
         while (*p == ' ' || *p == '\t') p++;
     }
     return count;
@@ -330,12 +358,15 @@ BOOL Arg_DosType(const char *s, ULONG *out)
     if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) return arg_hex(s + 2, 8, 8, out);
     if (s[0] == '$')                                 return arg_hex(s + 1, 8, 8, out);
 
+    /* three printable ASCII characters and one digit */
     if (strlen(s) != 4 || s[3] < '0' || s[3] > '9') return FALSE;
     for (i = 0; i < 3; i++) {
         char c = s[i];
+        if (c < 0x21 || c > 0x7E) return FALSE;
         if (c >= 'a' && c <= 'z') c -= 32;
         up[i] = c;
     }
+    /* the well-known names in any case, in their upper-case form ... */
     for (i = 0; i < sizeof(known) / sizeof(known[0]); i++) {
         if (up[0] == known[i][0] && up[1] == known[i][1] && up[2] == known[i][2]) {
             *out = ((ULONG)(UBYTE)up[0] << 24) | ((ULONG)(UBYTE)up[1] << 16)
@@ -343,7 +374,10 @@ BOOL Arg_DosType(const char *s, ULONG *out)
             return TRUE;
         }
     }
-    return FALSE;
+    /* ... every other name as typed (FAT1, MSD0, muF1, CD01) */
+    *out = ((ULONG)(UBYTE)s[0] << 24) | ((ULONG)(UBYTE)s[1] << 16)
+         | ((ULONG)(UBYTE)s[2] <<  8) | (ULONG)(s[3] - '0');
+    return TRUE;
 }
 
 BOOL Arg_Version(const char *s, ULONG *out)
@@ -437,8 +471,12 @@ static BOOL parse_low(const char *s, struct RDBInfo *rdb,
         do {
             hit = FALSE;
             for (i = 0; i < rdb->num_parts; i++) {
-                if (cyl >= rdb->parts[i].low_cyl && cyl <= rdb->parts[i].high_cyl) {
-                    cyl = rdb->parts[i].high_cyl + 1;
+                /* by device block: the partition's own cylinder numbers
+                   may count in another geometry (RDB_PartRdbCyls) */
+                ULONG plo, phi;
+                RDB_PartRdbCyls(rdb, &rdb->parts[i], &plo, &phi);
+                if (cyl >= plo && cyl <= phi) {
+                    cyl = phi + 1;
                     hit = TRUE;
                     break;
                 }
@@ -456,9 +494,12 @@ static BOOL parse_low(const char *s, struct RDBInfo *rdb,
     if (ci_eq(s, "NEXT")) {
         ULONG next = rdb->lo_cyl;
         UWORD i;
-        for (i = 0; i < rdb->num_parts; i++)
-            if (rdb->parts[i].high_cyl + 1 > next)
-                next = rdb->parts[i].high_cyl + 1;
+        for (i = 0; i < rdb->num_parts; i++) {
+            ULONG plo, phi;
+            RDB_PartRdbCyls(rdb, &rdb->parts[i], &plo, &phi);
+            if (phi + 1 > next)
+                next = phi + 1;
+        }
         next = MBR_CylAfterAll(mbr, rdb, next);   /* PC partitions count too */
         *out = next;
         return TRUE;
@@ -1003,26 +1044,30 @@ static LONG do_addpart(ULONG ln, char **tok, UWORD ntok)
      * the gap, unless ENFORCESIZE was given (then the size must fit). */
     {
         struct PartInfo *clamp_ex = NULL;
-        ULONG clamp_to = 0;
+        ULONG clamp_to = 0, clamp_hi = 0;
         for (i = 0; i < s_st->rdb.num_parts; i++) {
             struct PartInfo *ex = &s_st->rdb.parts[i];
-            if (low >= ex->low_cyl && low <= ex->high_cyl) {
+            ULONG exlo, exhi;
+            /* the cylinders of the RDB it covers, by device block: its own
+               numbers may count in another geometry / DE_SIZEBLOCK */
+            RDB_PartRdbCyls(&s_st->rdb, ex, &exlo, &exhi);
+            if (low >= exlo && low <= exhi) {
                 DP_SNPRINTF(s_msg, GS(MSG_SCR_ADDPART_OVERLAP_FMT),
-                        low, high, ex->drive_name,
-                        (ULONG)ex->low_cyl, (ULONG)ex->high_cyl);
+                        low, high, ex->drive_name, exlo, exhi);
                 sc_err(ln, s_msg); return RETURN_ERROR;
             }
-            if (ex->low_cyl > low && ex->low_cyl <= high &&
-                (!clamp_ex || ex->low_cyl < clamp_to)) {
+            if (exlo > low && exlo <= high &&
+                (!clamp_ex || exlo < clamp_to)) {
                 clamp_ex = ex;
-                clamp_to = ex->low_cyl;
+                clamp_to = exlo;
+                clamp_hi = exhi;
             }
         }
         if (clamp_ex) {
             if (enforcesize) {
                 DP_SNPRINTF(s_msg, GS(MSG_SCR_ADDPART_OVERLAP_FMT),
                         low, high, clamp_ex->drive_name,
-                        (ULONG)clamp_ex->low_cyl, (ULONG)clamp_ex->high_cyl);
+                        clamp_to, clamp_hi);
                 sc_err(ln, s_msg); return RETURN_ERROR;
             }
             high = clamp_to - 1;
@@ -1799,14 +1844,6 @@ static LONG do_partclone(ULONG ln, char **tok, UWORD ntok)
     todev_s = kwarg(tok, ntok, "TODEV");
     cross = (todev_s && todev_s[0]) ? TRUE : FALSE;
 
-    if (s_st->dryrun) {
-        DP_SNPRINTF(s_msg, GS(MSG_SCR_PARTCLONE_DRYRUN_FMT),
-                src->drive_name, dst_s);
-        sc_puts(s_msg);
-        return RETURN_OK;
-    }
-    if (!sc_confirm_now("PARTCLONE")) return RETURN_ERROR;
-
     if (cross) {
         const char *colon = NULL;
         const char *p;
@@ -1830,6 +1867,24 @@ static LONG do_partclone(ULONG ln, char **tok, UWORD ntok)
         if (ci_eq(ddevname, s_st->bd->devname) && dunit == s_st->bd->unit)
             cross = FALSE;
     }
+    /* A same-disk clone commits by writing the WHOLE in-memory table.  With
+       edits pending that would put those on disk too, without the WRITE
+       confirmation (see run_line).  Checked here, where it is known that
+       TODEV does not name another disk. */
+    if (!cross && s_st->dirty) {
+        DP_SNPRINTF(s_msg, GS(MSG_SCR_PENDING_WRITE_FIRST_FMT), "PARTCLONE");
+        sc_err(ln, s_msg);
+        return RETURN_ERROR;
+    }
+
+    if (s_st->dryrun) {
+        DP_SNPRINTF(s_msg, GS(MSG_SCR_PARTCLONE_DRYRUN_FMT),
+                src->drive_name, dst_s);
+        sc_puts(s_msg);
+        return RETURN_OK;
+    }
+    if (!sc_confirm_now("PARTCLONE")) return RETURN_ERROR;
+
     if (cross) {
         dbd = BlockDev_Open(ddevname, dunit);
         if (!dbd) { sc_err(ln, GS(MSG_SCR_PARTCLONE_TODEV_ERR)); return RETURN_ERROR; }
@@ -2249,15 +2304,14 @@ static LONG do_grow(ULONG ln, char **tok, UWORD ntok)
     if (!ok) {
         /* Grow failed - restore the size and remount so the user keeps a
            working volume.  s_msg holds the diagnostic from the grow. */
-        char diag[200];
-        strncpy(diag, s_msg, sizeof(diag) - 1); diag[sizeof(diag) - 1] = '\0';
+        strncpy(s_diag, s_msg, sizeof(s_diag) - 1); s_diag[sizeof(s_diag) - 1] = '\0';
         pi->high_cyl = old_hi;
         /* Only remount if we unmounted; NOUNMOUNT only Inhibited (already
            released by the grow routine). */
         if (!no_unmount)
             RemountPartition(s_st->bd, &s_st->rdb, pi, mnt, rmerr, sizeof(rmerr));
-        DP_SNPRINTF(s_msg, GS(MSG_SCR_GROW_FAIL_FMT), diag);
-        sc_puts(s_msg);
+        DP_SNPRINTF(s_diagout, GS(MSG_SCR_GROW_FAIL_FMT), s_diag);
+        sc_puts(s_diagout);
         return RETURN_ERROR;
     }
     /* Success can come with a message: the engine's summary and any
@@ -2507,13 +2561,12 @@ static LONG do_shrink(ULONG ln, char **tok, UWORD ntok)
                                s_msg, script_grow_progress, NULL);
 
     if (!ok) {
-        char diag[200];
-        strncpy(diag, s_msg, sizeof(diag) - 1); diag[sizeof(diag) - 1] = '\0';
+        strncpy(s_diag, s_msg, sizeof(s_diag) - 1); s_diag[sizeof(s_diag) - 1] = '\0';
         pi->high_cyl = old_hi;
         if (!no_unmount)
             RemountPartition(s_st->bd, &s_st->rdb, pi, mnt, rmerr, sizeof(rmerr));
-        DP_SNPRINTF(s_msg, GS(MSG_SHR_FAIL_FMT), diag);
-        sc_puts(s_msg);
+        DP_SNPRINTF(s_diagout, GS(MSG_SHR_FAIL_FMT), s_diag);
+        sc_puts(s_diagout);
         return RETURN_ERROR;
     }
     if (s_msg[0]) { sc_puts(s_msg); sc_puts("\n"); }
@@ -3224,9 +3277,9 @@ static LONG do_addmbr(ULONG ln, char **tok, UWORD ntok)
         DP_SNPRINTF(s_msg, GS(MSG_SCR_ADDMBR_DRYRUN_FMT),
                 s_st->s_mbr.parts[slot].name, typebuf, lo_cyl, hi_cyl);
         sc_puts(s_msg);
-        /* Undo the slot fill so state stays consistent in dryrun */
-        memset(&s_st->s_mbr.parts[slot], 0, sizeof(s_st->s_mbr.parts[slot]));
-        snprintf(s_st->s_mbr.parts[slot].name, 8, "MBR%u", (unsigned)(slot + 1));
+        /* The entry stays in the in-memory MBR, as in the real run: the
+           lines that follow (ADDPART, GROW, DELMBR) are checked against
+           it.  Only the write and the pending flag are left out. */
         return RETURN_OK;
     }
 
@@ -3287,6 +3340,9 @@ static LONG do_delmbr(ULONG ln, char **tok, UWORD ntok)
     if (s_st->dryrun) {
         DP_SNPRINTF(s_msg, GS(MSG_SCR_DELMBR_DRYRUN_FMT), v);
         sc_puts(s_msg);
+        /* gone from the in-memory MBR, as in the real run (see ADDMBR) */
+        memset(&s_st->s_mbr.parts[slot], 0, sizeof(s_st->s_mbr.parts[slot]));
+        snprintf(s_st->s_mbr.parts[slot].name, 8, "MBR%u", (unsigned)(slot + 1));
         return RETURN_OK;
     }
 
@@ -3627,6 +3683,10 @@ static LONG run_line(char *line, ULONG ln)
         sc_err(ln, s_msg);
         return RETURN_ERROR;
     }
+    if (ntok == TOKENS_BADQUOTE) {
+        sc_err(ln, GS(MSG_SCR_BAD_QUOTE));
+        return RETURN_ERROR;
+    }
     if (!sc_check_words(ln, tok, ntok)) return RETURN_ERROR;
     if (ci_eq(tok[0], "OPEN"))    return do_open(ln, tok, ntok);
     if (ci_eq(tok[0], "CREATE"))  return do_create(ln, tok, ntok);
@@ -3648,8 +3708,7 @@ static LONG run_line(char *line, ULONG ln)
        does after it (formatting new partitions, unmounting deleted ones). */
     if (s_st->dirty &&
         (ci_eq(tok[0], "GROW") || ci_eq(tok[0], "SHRINK") ||
-         ci_eq(tok[0], "PARTIN") ||
-         (ci_eq(tok[0], "PARTCLONE") && !kwarg(tok, ntok, "TODEV")))) {
+         ci_eq(tok[0], "PARTIN"))) {      /* PARTCLONE: in do_partclone */
         DP_SNPRINTF(s_msg, GS(MSG_SCR_PENDING_WRITE_FIRST_FMT), tok[0]);
         sc_err(ln, s_msg);
         return RETURN_ERROR;
@@ -3712,16 +3771,12 @@ LONG script_run(const char *filename, BOOL dryrun, BOOL force)
         if (!read_line(fh, s_line, sizeof(s_line), &eof, &toolong)) break;
         ln++;
         if (toolong) {
-            /* only part of the line is in the buffer: never run that.  A
-               long comment line is harmless and may pass. */
-            const char *p = s_line;
-            while (*p == ' ' || *p == '\t') p++;
-            if (*p != '#' && *p != ';') {
-                DP_SNPRINTF(s_msg, GS(MSG_SCR_LINE_TOO_LONG_FMT),
-                            (unsigned long)(sizeof(s_line) - 1));
-                sc_err(ln, s_msg);
-                rc = RETURN_ERROR;
-            }
+            /* only part of the line is in the buffer: never run that.
+               (A comment is not in the buffer and does not count.) */
+            DP_SNPRINTF(s_msg, GS(MSG_SCR_LINE_TOO_LONG_FMT),
+                        (unsigned long)(sizeof(s_line) - 1));
+            sc_err(ln, s_msg);
+            rc = RETURN_ERROR;
             continue;
         }
         rc = run_line(s_line, ln);

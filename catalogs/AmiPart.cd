@@ -3270,7 +3270,7 @@ MSG_SCR_MOUNTLIST_NEED_FILE
 MOUNTLIST requires FILE=<path>.
 ;
 MSG_SCR_MOUNTLIST_DRYRUN_FMT
-DRYRUN: would write MountList to %s
+DRYRUN: would write MountList to %s\n
 ;
 MSG_SCR_MOUNTLIST_WRITING_FMT
 Writing MountList to %s...
@@ -5181,7 +5181,7 @@ MSG_CLI_DRYRUN_NEEDS_SCRIPT
 DRYRUN only works together with SCRIPT=<file>. Nothing was done.\n
 ;
 MSG_ARG_TYPE_FMT
-TYPE "%s" is not valid. Use DOS0-DOS9, PFS0-PFS9, PDS0-PDS9, SFS0-SFS9, AFS0-AFS9, or 0x and 8 hex digits (0x444F5303).
+TYPE "%s" is not valid. Use a name of 3 characters and a digit (DOS3,\npfs3, SFS0, FAT1) or 0x and 8 hex digits (0x444F5303).
 ;
 MSG_ARG_RANGE_FMT
 %s must be a whole number from %ld to %ld, not "%s".
@@ -5311,4 +5311,7 @@ MSG_ATA_CAPACITY_S_FMT
 ;
 MSG_RSTCHK_MBR0
 This disk has no RDB, block 0 holds a PC partition table (MBR),\nand the saved RDB header belongs at block 0: it would replace the MBR.
+;
+MSG_SCR_BAD_QUOTE
+A double quote (") is not closed.
 ;

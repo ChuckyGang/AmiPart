@@ -51,6 +51,11 @@ Groups:
                 RESTORE / RESTOREEXT write to; fhb_GlobalVec 0 and ADDFS;
                 IMAGEIN above 4 GB; a failed sync at close; RESCUE WRITE
                 and drive-init code.
+  endpass_cli   end-of-pass review, CLI and script: PARTCLONE TODEV=<open
+                disk> with pending edits; ADDPART / the GUI's Add beside a
+                partition that counts in its own cylinder size; DRYRUN
+                ADDMBR / DELMBR; TYPE names; double quotes and long
+                comments in scripts.
 
 Build first:  make linux linux-gui
 Run:          python3 test/reviewtest.py        (from the repo root)
@@ -1421,7 +1426,7 @@ def group_badinput(d):
                   all(ok and dt == want for ok, dt, _ in r),
                   " | ".join("%s %s" % (ok, dt) for ok, dt, _ in r))
         bad = ["TYPE=0xZZ", "TYPE=0x", "TYPE=0x4446", "TYPE=0x444F53030", "TYPE=$12G45678",
-               "TYPE=XYZ1", "TYPE=DOSX", "TYPE=DOS", "TYPE=DOS33",
+               "TYPE=DOSX", "TYPE=DOS", "TYPE=DOS33",
                "BOOTPRI=abc", "BOOTPRI=5x", "BOOTPRI=128", "BOOTPRI=-129",
                "BOOTPRI=99999999999999999999", "BLOCKSIZE=1024x", "BLOCKSIZE=1000",
                "BLOCKSIZE=4294967808", "VOLNAME=A DELDIR=33", "VOLNAME=A DELDIR=2x",
@@ -2640,6 +2645,203 @@ def group_endpass_core(d):
     attempt("endpass core: small ones", a7_small)
 
 
+# =====================================================================
+# Group: end-of-pass review - CLI and script
+# =====================================================================
+
+def group_endpass_cli(d):
+    """Script PARTCLONE TODEV=<the open disk> with pending edits; ADDPART
+    beside a partition that counts in its own cylinder size; DRYRUN ADDMBR /
+    DELMBR keep the in-memory MBR as the real run does; TYPE names; long
+    engine messages; double quotes and long comments in scripts."""
+    print("--- end-of-pass review: CLI and script ---")
+    t = os.path.join(d, "t.hdf")
+
+    def b1_partclone():
+        make_plain_image(d, "t.hdf")
+        shim = {"AMIPART_SHIM_DRIVER": "warpata"}
+        before = data(t)
+        lines = ["OPEN %s 0" % t, "ADDPART NAME=DH2 LOW=301 HIGH=350 TYPE=DOS3",
+                 "PARTCLONE DH0 TO=DH1 TODEV=%s:0" % t]
+        rc, out = script(d, lines, env=shim)
+        check("script PARTCLONE TODEV=<open disk> with pending edits: WRITE first",
+              rc != 0 and "ERROR line 3" in out and "WRITE before it" in out
+              and data(t) == before, "rc=%d %s" % (rc, out[-400:]))
+        rc, out = script(d, lines, extra="DRYRUN", env=shim)
+        check("... DRYRUN reports the same error",
+              rc != 0 and "ERROR line 3" in out and data(t) == before,
+              "rc=%d %s" % (rc, out[-400:]))
+        rc, out = script(d, ["OPEN FILE:t.hdf 0", "ADDPART NAME=DH2 LOW=301 HIGH=350 TYPE=DOS3",
+                             "PARTCLONE DH0 TO=DH1"])
+        check("... as without TODEV",
+              rc != 0 and "ERROR line 3" in out and data(t) == before, out[-300:])
+    attempt("endpass cli: PARTCLONE TODEV with pending edits", b1_partclone)
+
+    def odd_image():
+        """make_1024_image, but DH1 counts in cylinders half the size of the
+        RDB's: its own cylinders 84-163 are the RDB's cylinders 42-81."""
+        p = make_1024_image(d, "t.hdf")
+        rc, out = cli(d, "t.hdf", "ADDPART NAME=DHA LOW=1 HIGH=1 FORCE")   # no gap below
+        patch_part(p, "DH1", sizeblock=128, spb=1, bpt=32, low=84, high=163)
+        rc, out = cli(d, "t.hdf", "CHECK")
+        if rc != 0:
+            raise RuntimeError("odd image does not pass CHECK: " + out[-300:])
+        return p
+
+    def b2_addpart():
+        for how in ("cli", "script"):
+            def add(words):
+                if how == "cli":
+                    return cli(d, "t.hdf", "ADDPART NAME=DH3 %s FORCE" % words)
+                return script(d, ["OPEN FILE:t.hdf 0", "ADDPART NAME=DH3 " + words, "WRITE"])
+            odd_image()
+            rc, out = add("LOW=START HIGH=+5M")
+            check("%s ADDPART LOW=START beside a partition with its own cylinder size: "
+                  "the real gap (82)" % how,
+                  rc == 0 and has_block(t, b"PART", "DH3") is not None
+                  and part_cyls(t, "DH3") == (82, 91), "rc=%d %s" % (rc, out[-300:]))
+            odd_image()
+            rc, out = add("LOW=90 HIGH=95")
+            check("%s ADDPART into free cylinders 90-95 is not refused" % how,
+                  rc == 0 and has_block(t, b"PART", "DH3") is not None
+                  and part_cyls(t, "DH3") == (90, 95), "rc=%d %s" % (rc, out[-300:]))
+            odd_image()
+            before = data(t)
+            rc, out = add("LOW=50 HIGH=60")
+            check("%s ADDPART on its blocks is refused by ADDPART, naming cylinders 42-81" % how,
+                  rc != 0 and "overlap partition DH1 (42-81)" in out and data(t) == before,
+                  "rc=%d %s" % (rc, out[-300:]))
+            rc, out = add("LOW=NEXT HIGH=+5M")
+            check("%s ADDPART LOW=NEXT: after the last block in use (142)" % how,
+                  rc == 0 and has_block(t, b"PART", "DH3") is not None
+                  and part_cyls(t, "DH3")[0] == 142, "rc=%d %s" % (rc, out[-300:]))
+            odd_image()
+            cli(d, "t.hdf", "DELPART NAME=DH0 FORCE")
+            rc, out = add("LOW=2 HIGH=END")
+            check("%s ADDPART HIGH=END below it is clamped to cylinder 41" % how,
+                  rc == 0 and has_block(t, b"PART", "DH3") is not None
+                  and part_cyls(t, "DH3") == (2, 41), "rc=%d %s" % (rc, out[-300:]))
+        if os.path.exists(GUI):
+            odd_image()
+            rc, out = gui(d, gui_open("t.hdf") + ["gadid 3", "expect Add Partition", "dump",
+                                                  "gadid 9"])
+            lo = [l for l in out.splitlines() if "id=18 " in l]
+            hi = [l for l in out.splitlines() if "id=19 " in l]
+            check("GUI Add proposes the real gap, cylinders 82-101",
+                  rc == 0 and lo and hi and '"82"' in lo[-1] and '"101"' in hi[-1],
+                  "rc=%d %s %s" % (rc, lo[-1:], hi[-1:]))
+    attempt("endpass cli: ADDPART by device blocks", b2_addpart)
+
+    def b3_dryrun_mbr():
+        if os.path.exists(t):
+            os.remove(t)
+        rc, out = script(d, ["CREATE FILE t.hdf SIZE=200M", "INIT NEW MBR", "WRITE"])
+        before = data(t)
+        lines = ["OPEN FILE:t.hdf 0", "ADDMBR TYPE=FAT32 START=100 END=150",
+                 "ADDPART NAME=DH0 LOW=120 HIGH=130 TYPE=DOS3", "WRITE"]
+        rc, out = script(d, lines, extra="DRYRUN")
+        check("DRYRUN: ADDPART after ADDMBR is checked against the new PC partition",
+              rc != 0 and "ERROR line 3" in out and "MBR1" in out and data(t) == before,
+              "rc=%d %s" % (rc, out[-400:]))
+        rc2, out2 = script(d, lines)
+        check("... the real run stops at the same line",
+              rc2 != 0 and "ERROR line 3" in out2 and "MBR1" in out2,
+              "rc=%d %s" % (rc2, out2[-400:]))
+        # now MBR1 is on the disk
+        before = data(t)
+        lines = ["OPEN FILE:t.hdf 0", "DELMBR NAME=MBR1",
+                 "ADDPART NAME=DH0 LOW=120 HIGH=130 TYPE=DOS3",
+                 "ADDMBR TYPE=FAT32 START=140 END=150", "DELMBR NAME=MBR1", "WRITE"]
+        rc, out = script(d, lines, extra="DRYRUN")
+        check("DRYRUN: DELMBR frees the cylinders for the lines that follow",
+              rc == 0 and "ERROR" not in out and data(t) == before,
+              "rc=%d %s" % (rc, out[-400:]))
+        rc2, out2 = script(d, lines)
+        check("... and the real run agrees", rc2 == 0 and part_cyls(t, "DH0") == (120, 130),
+              "rc=%d %s" % (rc2, out2[-400:]))
+    attempt("endpass cli: DRYRUN ADDMBR / DELMBR", b3_dryrun_mbr)
+
+    def b4_type():
+        cases = [("FAT1", 0x46415401), ("MSD0", 0x4D534400), ("muF1", 0x6D754601),
+                 ("CD01", 0x43443001), ("XYZ9", 0x58595A09), ("dos3", 0x444F5303),
+                 ("sFs0", 0x53465300), ("afs1", 0x41465301), ("0x4c4e5800", 0x4C4E5800),
+                 ("$444F5307", 0x444F5307)]
+        for name, want in cases:
+            got = []
+            for how in ("cli", "script"):
+                make_plain_image(d, "t.hdf")
+                if how == "cli":
+                    rc, out = cli(d, "t.hdf", "ADDPART NAME=DH2 LOW=301 HIGH=350 TYPE=%s FORCE" % name)
+                else:
+                    rc, out = script(d, ["OPEN FILE:t.hdf 0",
+                                         "ADDPART NAME=DH2 LOW=301 HIGH=350 TYPE=" + name,
+                                         "WRITE"])
+                got.append(part_env(t, "DH2")["dostype"]
+                           if rc == 0 and has_block(t, b"PART", "DH2") is not None else None)
+            check("TYPE=%s is DosType 0x%08X (CLI and script)" % (name, want),
+                  got == [want, want], str([g and hex(g) for g in got]))
+        make_plain_image(d, "t.hdf")
+        before = data(t)
+        for name in ("DOSX", "DOS", "DOS33", "FAT", "FATXX", "0x4446", "AB\x7f1", "\xe4bc1"):
+            rc, out = script(d, ["OPEN FILE:t.hdf 0",
+                                 "ADDPART NAME=DH2 LOW=301 HIGH=350 TYPE=" + name, "WRITE"])
+            check("TYPE=%r is refused" % name,
+                  rc != 0 and "is not valid" in out and data(t) == before,
+                  "rc=%d %s" % (rc, out[-200:]))
+    attempt("endpass cli: TYPE names", b4_type)
+
+    def b5_messages():
+        make_plain_image(d, "t.hdf")
+        rc, out = script(d, ["OPEN FILE:t.hdf 0", "MOUNTLIST FILE=ml.txt", "INFO"],
+                         extra="DRYRUN")
+        check("DRYRUN MOUNTLIST line ends in a newline",
+              rc == 0 and "would write MountList to ml.txt\n" in out, out[-300:])
+    attempt("endpass cli: messages", b5_messages)
+
+    def b6_quotes():
+        make_plain_image(d, "t.hdf")
+        rc, out = script(d, ['OPEN FILE:t.hdf 0',
+                             'ADDPART NAME="DH3" LOW=301 HIGH=330 TYPE=DOS3 VOLNAME="My Disk"',
+                             'ADDPART "NAME=DH4" LOW=331 HIGH=360 TYPE="DOS3" '
+                             'VOLNAME="a;b #c" ; a comment', 'WRITE'])
+        raw = data(t)
+        cyl = 16 * 63 * 512
+        check('script NAME="DH3": the quotes are not part of the name',
+              rc == 0 and has_block(t, b"PART", "DH3") is not None
+              and has_block(t, b"PART", '"DH3"') is None
+              and has_block(t, b"PART", "DH4") is not None, "rc=%d %s" % (rc, out[-400:]))
+        check('script VOLNAME="My Disk": one value with a space; "a;b #c" is no comment',
+              rc == 0 and b"\x07My Disk" in raw[301 * cyl:331 * cyl]
+              and b"\x06a;b #c" in raw[331 * cyl:361 * cyl], out[-400:])
+        before = data(t)
+        rc, out = script(d, ['OPEN FILE:t.hdf 0', 'DELPART NAME="DH3', 'WRITE'])
+        check("script: a quote that is not closed is an error, nothing runs",
+              rc != 0 and "ERROR line 2" in out and "not closed" in out
+              and data(t) == before, "rc=%d %s" % (rc, out[-300:]))
+        rc, out = script(d, ['OPEN FILE:t.hdf 0', 'DELPART NAME="DH*"3" ; x', 'WRITE'])
+        check('script: *" inside quotes is a quote character (no such partition DH"3)',
+              rc != 0 and 'DH"3' in out and data(t) == before, "rc=%d %s" % (rc, out[-300:]))
+        # a comment may push the line past 255 characters
+        rc, out = script(d, ["OPEN FILE:t.hdf 0",
+                             "DELPART NAME=DH3   ; " + "x" * 300,
+                             "INFO  # " + "y" * 300, "; " + "z" * 400, "WRITE"])
+        check("script: a long trailing comment does not stop the script",
+              rc == 0 and " DH3 " not in cli(d, "t.hdf", "INFO")[1],
+              "rc=%d %s" % (rc, out[-300:]))
+        before = data(t)
+        rc, out = script(d, ["OPEN FILE:t.hdf 0",
+                             "DELPART NAME=DH4 " + " " * 250 + "FORCE", "WRITE"])
+        check("script: a command line longer than 255 characters is still an error",
+              rc != 0 and "ERROR line 2" in out and "longer than 255" in out
+              and data(t) == before, "rc=%d %s" % (rc, out[-300:]))
+        rc, out = script(d, ["OPEN FILE:t.hdf 0",
+                             'DELPART NAME="DH4" ; ' + '"' * 3 + "x" * 300, "WRITE"])
+        check("script: quotes inside a comment mean nothing",
+              rc == 0 and " DH4 " not in cli(d, "t.hdf", "INFO")[1],
+              "rc=%d %s" % (rc, out[-300:]))
+    attempt("endpass cli: quotes and comments", b6_quotes)
+
+
 def main():
     if not os.path.exists(CLI):
         sys.exit("missing %s - run: make linux" % CLI)
@@ -2651,6 +2853,7 @@ def main():
         group_badinput(d)
         group_lastbatch(d)
         group_endpass_core(d)
+        group_endpass_cli(d)
     finally:
         shutil.rmtree(d, ignore_errors=True)
     print("ALL PASS" if fails == 0 else "%d FAILED" % fails)

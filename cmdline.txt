@@ -582,14 +582,22 @@ DISKS LARGER THAN 2 TB
 
 SCRIPT <file> [DRYRUN] [FORCE]
   Read and execute commands from a text file, one per line.
-  Comments start with # or ;.  Blank lines are ignored.
+  Comments start with # or ; where a word would start (also behind a
+  command).  Blank lines are ignored.
   Commands accumulate changes in memory; only WRITE commits to disk.
+
+  Double quotes work as on the command line: what is between them
+  belongs to one word, spaces, # and ; included, and the quotes are
+  removed.  VOLNAME="My Disk" gives the label My Disk; NAME="DH3" is the
+  same as NAME=DH3.  Inside quotes *" stands for a quote character and
+  ** for a star.  A quote that is not closed is an error.
 
   Every word on a line must belong to its command.  An unknown or
   misspelled word ("INIT NEW MRB"), a KEY= given twice, a line longer
-  than 255 characters or with more than 16 words is an error: the script
-  stops at that line (the line number is printed) before the command
-  runs, exactly as the command line rejects an unknown argument.
+  than 255 characters (not counting a comment at its end) or with more
+  than 16 words is an error: the script stops at that line (the line
+  number is printed) before the command runs, exactly as the command
+  line rejects an unknown argument.
 
   DRYRUN: parse and validate, print what would happen, no writes and
           no Y/N questions.  DRYRUN belongs to SCRIPT only: on a command
@@ -714,10 +722,15 @@ ADDPART NAME=<n> LOW=<cyl|START|NEXT|size> HIGH=<cyl|END|+size>
          [FNSIZE=<n>] [SAFE]
   Add a partition entry to the in-memory RDB.
   TYPE defaults to DOS3 (0x444F5303) if not specified.
-  TYPE is a short name - DOS, PFS, PDS, SFS or AFS plus one digit, in
-  any case (DOS3, pfs3, PDS3, SFS0) - or a hex value with exactly 8
-  digits (0x444F5303 or $444F5303) for every other DosType.  Anything
-  else ("0xZZ", "XYZ1", 7 hex digits) is an error.
+  TYPE is one of:
+    - DOS, PFS, PDS, SFS or AFS plus one digit 0-9, in any case (DOS3,
+      pfs3, PDS3, SFS0); the letters are stored in upper case;
+    - any other name of exactly 3 printable ASCII characters plus one
+      digit 0-9, taken as typed, case preserved (FAT1, MSD0, muF1, CD01);
+    - 0x or $ and exactly 8 hex digits (0x444F5303, $444F5303).
+  The digit of a name is stored as the byte value 0-9, as AmigaOS does
+  (DOS3 = 0x444F5303).  Anything else ("0xZZ", "DOSX", "DOS", "DOS33",
+  7 hex digits) is an error.
 
   Numbers are checked strictly, the same on the command line and in a
   script: BOOTPRI -128 to 127, BLOCKSIZE a power of two from 512 to

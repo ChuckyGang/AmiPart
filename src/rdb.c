@@ -1947,6 +1947,23 @@ UQUAD RDB_PartStartBlock(const struct RDBInfo *rdb, const struct PartInfo *pi)
     return mul_sat(RDB_PartCylBlocks(rdb, pi), pi->low_cyl);
 }
 
+void RDB_PartRdbCyls(const struct RDBInfo *rdb, const struct PartInfo *pi,
+                     ULONG *lo, ULONG *hi)
+{
+    UQUAD cb = mul_sat(rdb->heads, rdb->sectors);
+    UQUAD s  = RDB_PartStartBlock(rdb, pi);
+    UQUAD e  = RDB_PartEndBlock(rdb, pi);
+    UQUAD l, h;
+    if (cb == 0 || e <= s) {            /* no geometry: its own numbers */
+        *lo = pi->low_cyl; *hi = pi->high_cyl;
+        return;
+    }
+    l = s / cb;
+    h = (e - 1) / cb;
+    *lo = l > 0xFFFFFFFFUL ? 0xFFFFFFFFUL : (ULONG)l;
+    *hi = h > 0xFFFFFFFEUL ? 0xFFFFFFFEUL : (ULONG)h;   /* hi + 1 must not wrap */
+}
+
 UQUAD RDB_DiskEndBlock(const struct RDBInfo *rdb)
 {
     return mul_sat(mul_sat((UQUAD)rdb->hi_cyl + 1, rdb->heads), rdb->sectors);

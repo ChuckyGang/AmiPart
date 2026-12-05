@@ -176,6 +176,10 @@ BOOL cli_start_target(const char **devname, ULONG *unit, BOOL *has_unit)
 /* ------------------------------------------------------------------ */
 
 static char          outbuf[512];
+/* GROW / SHRINK failure: the engine's message (up to ENGINE_ERRBUF_SIZE)
+   and the line it is printed in - sized so that nothing is cut */
+static char s_diag[ENGINE_ERRBUF_SIZE];
+static char s_diagout[ENGINE_ERRBUF_SIZE + 160];
 /* Shared across all cmd_* functions (~14 KB); allocated for the life of
    cli_run() so it is not resident while the GUI runs. */
 static struct RDBInfo *s_rdb;
@@ -422,8 +426,12 @@ static BOOL cli_parse_low(const char *s, struct RDBInfo *rdb,
         do {
             hit = FALSE;
             for (i = 0; i < rdb->num_parts; i++) {
-                if (cyl >= rdb->parts[i].low_cyl && cyl <= rdb->parts[i].high_cyl) {
-                    cyl = rdb->parts[i].high_cyl + 1;
+                /* by device block: the partition's own cylinder numbers
+                   may count in another geometry (RDB_PartRdbCyls) */
+                ULONG plo, phi;
+                RDB_PartRdbCyls(rdb, &rdb->parts[i], &plo, &phi);
+                if (cyl >= plo && cyl <= phi) {
+                    cyl = phi + 1;
                     hit = TRUE;
                     break;
                 }
@@ -441,9 +449,12 @@ static BOOL cli_parse_low(const char *s, struct RDBInfo *rdb,
     if (str_eq_ci(s, "NEXT")) {
         ULONG next = rdb->lo_cyl;
         UWORD i;
-        for (i = 0; i < rdb->num_parts; i++)
-            if (rdb->parts[i].high_cyl + 1 > next)
-                next = rdb->parts[i].high_cyl + 1;
+        for (i = 0; i < rdb->num_parts; i++) {
+            ULONG plo, phi;
+            RDB_PartRdbCyls(rdb, &rdb->parts[i], &plo, &phi);
+            if (phi + 1 > next)
+                next = phi + 1;
+        }
         next = MBR_CylAfterAll(mbr, rdb, next);   /* PC partitions count too */
         *out = next;
         return TRUE;
@@ -1575,26 +1586,30 @@ static LONG cmd_addpart(const char *devname, ULONG unit, BOOL force,
          * cylinder before it ("fill up to the overlap") -- unless ENFORCESIZE
          * was given, in which case the requested size must fit or we error. */
         struct PartInfo *clamp_ex = NULL;
-        ULONG clamp_to = 0;
+        ULONG clamp_to = 0, clamp_hi = 0;
         for (i = 0; i < s_rdb->num_parts; i++) {
             struct PartInfo *ex = &s_rdb->parts[i];
-            if (low >= ex->low_cyl && low <= ex->high_cyl) {
+            ULONG exlo, exhi;
+            /* the cylinders of the RDB it covers, by device block: its own
+               numbers may count in another geometry / DE_SIZEBLOCK */
+            RDB_PartRdbCyls(s_rdb, ex, &exlo, &exhi);
+            if (low >= exlo && low <= exhi) {
                 DP_SNPRINTF(outbuf, GS(MSG_CLI_CYLS_OVERLAP),
-                        low, high, ex->drive_name,
-                        (ULONG)ex->low_cyl, (ULONG)ex->high_cyl);
+                        low, high, ex->drive_name, exlo, exhi);
                 cli_puts(outbuf); RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_ERROR;
             }
-            if (ex->low_cyl > low && ex->low_cyl <= high &&
-                (!clamp_ex || ex->low_cyl < clamp_to)) {
+            if (exlo > low && exlo <= high &&
+                (!clamp_ex || exlo < clamp_to)) {
                 clamp_ex = ex;
-                clamp_to = ex->low_cyl;
+                clamp_to = exlo;
+                clamp_hi = exhi;
             }
         }
         if (clamp_ex) {
             if (enforcesize) {
                 DP_SNPRINTF(outbuf, GS(MSG_CLI_CYLS_OVERLAP),
                         low, high, clamp_ex->drive_name,
-                        (ULONG)clamp_ex->low_cyl, (ULONG)clamp_ex->high_cyl);
+                        clamp_to, clamp_hi);
                 cli_puts(outbuf); RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_ERROR;
             }
             high = clamp_to - 1;
@@ -1896,15 +1911,14 @@ static LONG cmd_grow(const char *devname, ULONG unit, BOOL force,
     }
 
     if (!ok) {
-        char diag[200];
-        strncpy(diag, outbuf, sizeof(diag) - 1); diag[sizeof(diag) - 1] = '\0';
+        strncpy(s_diag, outbuf, sizeof(s_diag) - 1); s_diag[sizeof(s_diag) - 1] = '\0';
         pi->high_cyl = old_hi;
         /* Only remount if we unmounted; under NOUNMOUNT the handler was
            only Inhibited and has already been released by the grow routine. */
         if (!no_unmount)
             RemountPartition(bd, s_rdb, pi, mnt, rmerr, sizeof(rmerr));
-        DP_SNPRINTF(outbuf, GS(MSG_SCR_GROW_FAIL_FMT), diag);
-        cli_puts(outbuf);
+        DP_SNPRINTF(s_diagout, GS(MSG_SCR_GROW_FAIL_FMT), s_diag);
+        cli_puts(s_diagout);
         RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_ERROR;
     }
     /* Success can come with a message: the engine's summary and any
@@ -2214,13 +2228,12 @@ static LONG cmd_shrink(const char *devname, ULONG unit, BOOL force,
                                outbuf, cli_grow_progress, NULL);
 
     if (!ok) {
-        char diag[200];
-        strncpy(diag, outbuf, sizeof(diag) - 1); diag[sizeof(diag) - 1] = '\0';
+        strncpy(s_diag, outbuf, sizeof(s_diag) - 1); s_diag[sizeof(s_diag) - 1] = '\0';
         pi->high_cyl = old_hi;
         if (!no_unmount)
             RemountPartition(bd, s_rdb, pi, mnt, rmerr, sizeof(rmerr));
-        DP_SNPRINTF(outbuf, GS(MSG_SHR_FAIL_FMT), diag);
-        cli_puts(outbuf);
+        DP_SNPRINTF(s_diagout, GS(MSG_SHR_FAIL_FMT), s_diag);
+        cli_puts(s_diagout);
         RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_ERROR;
     }
     /* a WARNING from after the engine's commit point (see cmd_grow) */

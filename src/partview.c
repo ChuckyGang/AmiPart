@@ -1787,10 +1787,10 @@ static void find_free_range(const struct RDBInfo *rdb, ULONG *lo, ULONG *hi)
     UWORD  i, j;
     ULONG  cursor;
 
-    for (i = 0; i < rdb->num_parts; i++) {
-        starts[i] = rdb->parts[i].low_cyl;
-        ends[i]   = rdb->parts[i].high_cyl;
-    }
+    /* in cylinders of the RDB, by device block: a partition's own numbers
+       may count in another geometry / DE_SIZEBLOCK (RDB_PartRdbCyls) */
+    for (i = 0; i < rdb->num_parts; i++)
+        RDB_PartRdbCyls(rdb, &rdb->parts[i], &starts[i], &ends[i]);
 
     if (s_mbr && s_mbr->valid) {
         ULONG heads   = (rdb->heads   > 0) ? rdb->heads   : 1;

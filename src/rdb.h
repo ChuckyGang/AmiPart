@@ -399,6 +399,13 @@ typedef void (*RDB_CheckFn)(void *ud, const char *line);
 UQUAD RDB_PartEndBlock(const struct RDBInfo *rdb, const struct PartInfo *pi);
 /* First 512-byte device block of the partition (same units as above). */
 UQUAD RDB_PartStartBlock(const struct RDBInfo *rdb, const struct PartInfo *pi);
+/* The cylinders of the RDB (rdb->heads * rdb->sectors device blocks each)
+   that partition pi has a block in: *lo the first, *hi the last, rounded
+   outward.  These - not pi->low_cyl / high_cyl, which count in pi's own
+   geometry and DE_SIZEBLOCK - are what a NEW partition's cylinders are
+   compared with (ADDPART, the GUI's Add). */
+void  RDB_PartRdbCyls(const struct RDBInfo *rdb, const struct PartInfo *pi,
+                      ULONG *lo, ULONG *hi);
 /* First block after the RDB's last usable cylinder (hi_cyl). */
 UQUAD RDB_DiskEndBlock(const struct RDBInfo *rdb);
 /* 512-byte device blocks in one cylinder of partition pi (its own heads /

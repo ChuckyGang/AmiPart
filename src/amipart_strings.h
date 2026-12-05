@@ -1722,8 +1722,9 @@
 #define MSG_FS_NOT_LOADFILE          1716
 #define MSG_ATA_CAPACITY_S_FMT       1717
 #define MSG_RSTCHK_MBR0              1718
+#define MSG_SCR_BAD_QUOTE            1719
 
-#define MSG_COUNT 1719
+#define MSG_COUNT 1720
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -2795,7 +2796,7 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1057 MSG_ML_WRITE_ERR */ "Error writing the MountList file.",
     /* 1058 MSG_ML_SAVED */ "MountList saved.\n%lu partition(s) written.",
     /* 1059 MSG_SCR_MOUNTLIST_NEED_FILE */ "MOUNTLIST requires FILE=<path>.",
-    /* 1060 MSG_SCR_MOUNTLIST_DRYRUN_FMT */ "DRYRUN: would write MountList to %s",
+    /* 1060 MSG_SCR_MOUNTLIST_DRYRUN_FMT */ "DRYRUN: would write MountList to %s\n",
     /* 1061 MSG_SCR_MOUNTLIST_WRITING_FMT */ "Writing MountList to %s...",
     /* 1062 MSG_SCR_MOUNTLIST_CANT_OPEN */ "MOUNTLIST: cannot create %s.",
     /* 1063 MSG_SCR_MOUNTLIST_WRITE_ERR */ "MOUNTLIST: write error.",
@@ -3410,7 +3411,7 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1672 MSG_SCR_UNKNOWN_WORD_FMT */ "Unknown word \"%s\" for %s.",
     /* 1673 MSG_SCR_WORD_TWICE_FMT */ "\"%s\" is given twice.",
     /* 1674 MSG_CLI_DRYRUN_NEEDS_SCRIPT */ "DRYRUN only works together with SCRIPT=<file>. Nothing was done.\n",
-    /* 1675 MSG_ARG_TYPE_FMT */ "TYPE \"%s\" is not valid. Use DOS0-DOS9, PFS0-PFS9, PDS0-PDS9, SFS0-SFS9, AFS0-AFS9, or 0x and 8 hex digits (0x444F5303).",
+    /* 1675 MSG_ARG_TYPE_FMT */ "TYPE \"%s\" is not valid. Use a name of 3 characters and a digit (DOS3,\npfs3, SFS0, FAT1) or 0x and 8 hex digits (0x444F5303).",
     /* 1676 MSG_ARG_RANGE_FMT */ "%s must be a whole number from %ld to %ld, not \"%s\".",
     /* 1677 MSG_ARG_VERSION_FMT */ "VERSION \"%s\" is not valid. Use 0x and 1 to 8 hex digits (0x00130004), or a decimal number.",
     /* 1678 MSG_ADDFS_NOT_LOADFILE */ "FILE is not an AmigaDOS load file (no hunk header $000003F3): not a filesystem handler.",
@@ -3454,5 +3455,6 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1716 MSG_FS_NOT_LOADFILE */ "This is not an AmigaDOS load file (no hunk\nheader $000003F3): not a filesystem handler.",
     /* 1717 MSG_ATA_CAPACITY_S_FMT */ "  %s LBA sectors = %s  (%s)",
     /* 1718 MSG_RSTCHK_MBR0 */ "This disk has no RDB, block 0 holds a PC partition table (MBR),\nand the saved RDB header belongs at block 0: it would replace the MBR.",
+    /* 1719 MSG_SCR_BAD_QUOTE */ "A double quote (\") is not closed.",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */
