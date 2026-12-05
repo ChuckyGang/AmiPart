@@ -5165,3 +5165,15 @@ Image is larger than the destination (%lu MB, destination %lu MB). Nothing was w
 MSG_PC_FILE_SIZE_FMT
 Dump file is truncated or damaged: its header says %lu blocks,\nthe file size does not match. Nothing was written.\n
 ;
+MSG_SCR_LINE_TOO_LONG_FMT
+Line is longer than %lu characters.
+;
+MSG_SCR_TOO_MANY_WORDS_FMT
+More than %lu words on the line.
+;
+MSG_SCR_UNKNOWN_WORD_FMT
+Unknown word "%s" for %s.
+;
+MSG_SCR_WORD_TWICE_FMT
+"%s" is given twice.
+;

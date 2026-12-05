@@ -532,6 +532,12 @@ SCRIPT <file> [DRYRUN] [FORCE]
   Comments start with # or ;.  Blank lines are ignored.
   Commands accumulate changes in memory; only WRITE commits to disk.
 
+  Every word on a line must belong to its command.  An unknown or
+  misspelled word ("INIT NEW MRB"), a KEY= given twice, a line longer
+  than 255 characters or with more than 16 words is an error: the script
+  stops at that line (the line number is printed) before the command
+  runs, exactly as the command line rejects an unknown argument.
+
   DRYRUN: parse and validate, print what would happen, no writes.
   FORCE:  suppress all warnings (same as global FORCE flag).
 

@@ -1193,6 +1193,89 @@ def group_badinput(d):
         check("CLI PARTIN of a complete dump still works", rc == 0, out[-300:])
     attempt("badinput: PARTIN", b_partin)
 
+    # ---- C: the script parser takes no word it does not know ---------
+    def c_parser():
+        def run(lines, extra="FORCE"):
+            if os.path.exists(t):
+                os.remove(t)
+            return script(d, ["CREATE FILE t.hdf SIZE=20M"] + lines, extra)
+
+        rc, out = run(["INIT NEW MRB", "ADDPART NAME=DH0 LOW=START HIGH=END", "WRITE"])
+        check("script: INIT NEW MRB is an error at line 2, nothing written",
+              rc != 0 and "line 2" in out and "MRB" in out
+              and data(t) == bytes(len(data(t))), out[-300:])
+        bad = [
+            "INIT NEW MBR EXTRA",
+            "INIT NEWGEO MBR",
+            "ADDPART NAME=DH0 LOW=START HIGH=END BOOTABEL",
+            "ADDPART NAME=DH0 LOW=START HIGH=END TYP=DOS3",
+            "ADDPART NAME=DH0 LOW=START HIGH=END NAME=DH1",
+            "ADDPART NAME=DH0 LOW=START HIGH=END BOOTABLE BOOTABLE",
+            "DELPART NAME=DH0 NOW",
+            "WRITE NOW",
+            "INFO ALL",
+            "CLOSE X",
+            "CHECKRDB FAST",
+            "RESCUE DEEEP",
+            "GROW DH0 END NOUNMONT",
+            "SHRINK DH0 MIN FAST",
+            "ZEROPART NAME=DH0 QUICK",
+            "CLEARRDB ALL",
+            "BACKUP FILE=x.bak EXT",
+            "PARTCLONE DH0 TO=DH1 TODEV=a:0 VERIFY",
+            "IMAGEIN FILE=x.img FORCE",
+            "ADDFS TYPE=DOS3 FILE=x REPLACE",
+        ]
+        for line in bad:
+            rc, out = run(["INIT NEW", line])
+            check("script: '%s' is an error naming line 3" % line,
+                  rc != 0 and "ERROR line 3" in out
+                  and ("Unknown word" in out or "twice" in out), out[-300:])
+        # a long line is not cut and run
+        long_line = "ADDPART NAME=DH0 LOW=START HIGH=END" + " " * 230 + "BOOTABLE"
+        rc, out = run(["INIT NEW", long_line, "WRITE"])
+        check("script: a line over 255 characters is an error, not run truncated",
+              rc != 0 and "ERROR line 3" in out and "longer than" in out
+              and data(t) == bytes(len(data(t))), out[-300:])
+        rc, out = run(["INIT NEW", "# " + "x" * 400,
+                       "ADDPART NAME=DH0 LOW=START HIGH=END", "WRITE"])
+        check("script: a long comment line is still only a comment", rc == 0, out[-300:])
+        many = "ADDPART NAME=DH0 LOW=START HIGH=END TYPE=DOS3 BOOTPRI=0 " \
+               "BLOCKSIZE=512 VOLNAME=A DELDIR=0 FNSIZE=107 BOOTABLE ENFORCESIZE " \
+               "SAFE X1 X2 X3 X4 X5"
+        rc, out = run(["INIT NEW", many])
+        check("script: more than 16 words is an error",
+              rc != 0 and "ERROR line 3" in out and "More than 16" in out, out[-300:])
+        # words in any case, comments after the command, tabs
+        rc, out = run(["init new mbr   ; with a PC table",
+                       "addpart name=DH0 low=start high=+5M type=DOS3 bootable # c",
+                       "AddPart Name=DH1\tLow=START\tHigh=END",
+                       "write", "info", "close"])
+        check("script: lower case words, comments and tabs still work",
+              rc == 0 and "DH1" in out, out[-300:])
+        # the script the CI smoke test runs (build.yml), on a scratch image
+        with open(os.path.join(d, "ci.hdf"), "wb") as f:
+            f.write(bytes(8 * 1024 * 1024))
+        rc, out = script(d, ["OPEN FILE ci.hdf", "INIT NEW",
+                             "ADDPART NAME=DH0 LOW=2 HIGH=8 TYPE=DOS3 BOOTABLE",
+                             "ADDPART NAME=DH1 LOW=9 HIGH=15 TYPE=PDS3", "WRITE",
+                             "BACKUPEXT FILE=ci.erdb", "VERIFYEXT FILE=ci.erdb",
+                             "CLOSE"])
+        check("script: the CI smoke-test script still runs", rc == 0, out[-300:])
+        # the examples of cmdline.txt (PFS3 disk), DRYRUN on a scratch image
+        with open(os.path.join(d, "pfs3aio"), "wb") as f:
+            f.write(struct.pack(">IIIII", 0x3F3, 0, 1, 0, 0) + struct.pack(">I", 1)
+                    + struct.pack(">III", 0x3E9, 1, 0x4E754E75) + struct.pack(">I", 0x3F2))
+        for dry in ("DRYRUN", "FORCE"):
+            rc, out = run(["INIT NEW", "ADDFS TYPE=PFS3 FILE=pfs3aio",
+                           "ADDPART NAME=DH0 LOW=START HIGH=+5M TYPE=PFS3 BOOTPRI=0 BOOTABLE",
+                           "ADDPART NAME=DH1 LOW=START HIGH=+5M TYPE=PFS3",
+                           "ADDPART NAME=DH2 LOW=START HIGH=END   TYPE=PFS3",
+                           "WRITE"], extra=dry)
+            check("script: the cmdline.txt PFS3 example runs (%s)" % dry,
+                  rc == 0, out[-300:])
+    attempt("badinput: script parser", c_parser)
+
 
 def main():
     if not os.path.exists(CLI):

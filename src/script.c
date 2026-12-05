@@ -170,17 +170,21 @@ static BOOL sc_confirm_now(const char *cmd)
 /* Line reader                                                         */
 /* ------------------------------------------------------------------ */
 
-static BOOL read_line(BPTR fh, char *buf, UWORD bufsz, BOOL *eof)
+/* *toolong is set when the line did not fit buf: the rest is NOT kept, and
+   the caller must not run a line it has only part of. */
+static BOOL read_line(BPTR fh, char *buf, UWORD bufsz, BOOL *eof, BOOL *toolong)
 {
     UWORD i = 0;
     LONG  c;
     *eof = FALSE;
+    *toolong = FALSE;
     for (;;) {
         c = FGetC(fh);
         if (c < 0) { *eof = TRUE; break; }
         if (c == '\n') break;
         if (c == '\r') continue;
         if (i < (UWORD)(bufsz - 1)) buf[i++] = (char)c;
+        else *toolong = TRUE;
     }
     buf[i] = '\0';
     return (BOOL)(i > 0 || !*eof);
@@ -191,10 +195,13 @@ static BOOL read_line(BPTR fh, char *buf, UWORD bufsz, BOOL *eof)
 /* ------------------------------------------------------------------ */
 
 #define MAX_TOKENS 16
+#define TOKENS_OVERFLOW 0xFFFF      /* tokenize: more than MAX_TOKENS words */
 
 /*
  * Split line into whitespace-delimited tokens in-place.
- * Stops at # or ; (comment).  Returns token count.
+ * Stops at # or ; (comment).  Returns token count, or TOKENS_OVERFLOW when
+ * the line has more words than fit (it is then not to be run: the words
+ * left out could be the ones that matter).
  * tokens[0] is the command name.
  */
 static UWORD tokenize(char *line, char **tokens)
@@ -202,8 +209,9 @@ static UWORD tokenize(char *line, char **tokens)
     UWORD count = 0;
     char *p     = line;
     while (*p == ' ' || *p == '\t') p++;
-    while (*p && count < MAX_TOKENS) {
+    while (*p) {
         if (*p == '#' || *p == ';') break;
+        if (count >= MAX_TOKENS) return TOKENS_OVERFLOW;
         tokens[count++] = p;
         while (*p && *p != ' ' && *p != '\t') p++;
         if (*p) *p++ = '\0';
@@ -746,6 +754,12 @@ static LONG do_init(ULONG ln, char **tok, UWORD ntok)
     if (ci_eq(tok[1], "NEWGEO")) {
         ULONG new_cyls;
         char  sold[20], snew[20];
+
+        if (ntok > 2) {                 /* MBR belongs to INIT NEW only */
+            DP_SNPRINTF(s_msg, GS(MSG_SCR_UNKNOWN_WORD_FMT), tok[2], "INIT NEWGEO");
+            sc_err(ln, s_msg);
+            return RETURN_ERROR;
+        }
 
         if (!s_st->rdb.valid)
             { sc_err(ln, GS(MSG_SCR_NO_RDB_INIT)); return RETURN_ERROR; }
@@ -3329,12 +3343,124 @@ static LONG do_mountlist(ULONG ln, char **tok, UWORD ntok)
 /* Line dispatcher                                                     */
 /* ------------------------------------------------------------------ */
 
+/* What each command takes after its name: `npos` positional words (any
+   text: a drive name, a path, a size), then only the words listed - "KEY="
+   for KEY=<value>, a bare word for a flag.  Anything else on the line is a
+   typing error and stops the script BEFORE the command runs, exactly as the
+   command line rejects an unknown argument: "INIT NEW MRB" must not quietly
+   become "INIT NEW".  Keep this in step with the kwarg()/has_flag()/tok[n]
+   uses of each do_xxx(). */
+static const struct ScGrammar {
+    const char *cmd;
+    UBYTE       npos;
+    const char *words;
+} sc_grammar[] = {
+    { "OPEN",       2, "" },
+    { "CREATE",     2, "SIZE=" },
+    { "INIT",       1, "MBR" },
+    { "ADDPART",    0, "NAME= LOW= HIGH= TYPE= BOOTPRI= BLOCKSIZE= VOLNAME= "
+                       "DELDIR= FNSIZE= BOOTABLE ENFORCESIZE SAFE" },
+    { "DELPART",    0, "NAME=" },
+    { "ADDMBR",     0, "TYPE= START= END= ACTIVE" },
+    { "DELMBR",     0, "NAME=" },
+    { "CHECKRDB",   0, "" },
+    { "VERIFYRDB",  0, "FILE=" },
+    { "VERIFYEXT",  0, "FILE=" },
+    { "BACKUP",     0, "FILE=" },
+    { "RESTORE",    0, "FILE=" },
+    { "BACKUPEXT",  0, "FILE=" },
+    { "RESTOREEXT", 0, "FILE=" },
+    { "PARTCLONE",  1, "TO= TODEV=" },
+    { "ADDFS",      0, "TYPE= VERSION= FILE= STACKSIZE=" },
+    { "GROW",       2, "NOUNMOUNT" },
+    { "SHRINK",     2, "NOUNMOUNT" },
+    { "PARTOUT",    2, "" },
+    { "PARTIN",     2, "" },
+    { "SHRINKINFO", 1, "" },
+    { "CLEARRDB",   0, "" },
+    { "RESCUE",     0, "DEEP REPORT" },
+    { "ZEROPART",   0, "NAME=" },
+    { "WRITE",      0, "" },
+    { "INFO",       0, "" },
+    { "IMAGEOUT",   0, "FILE=" },
+    { "IMAGEIN",    0, "FILE=" },
+    { "MOUNTLIST",  0, "FILE=" },
+    { "CLOSE",      0, "" },
+    { "REBOOT",     0, "" },
+    { NULL, 0, NULL }
+};
+
+/* Does token t match grammar word w (length wl)?  "KEY=" matches KEY=<any>,
+   a bare word matches itself; both case-insensitive. */
+static BOOL sc_word_match(const char *t, const char *w, UWORD wl)
+{
+    UWORD j;
+    for (j = 0; j < wl; j++) {
+        char a = t[j], b = w[j];
+        if (a >= 'a' && a <= 'z') a -= 32;
+        if (a != b) return FALSE;
+    }
+    return (BOOL)(w[wl - 1] == '=' || t[wl] == '\0');
+}
+
+/* Every word of the line must belong to the command (see sc_grammar).
+   FALSE = error printed; an unknown COMMAND is left to run_line. */
+static BOOL sc_check_words(ULONG ln, char **tok, UWORD ntok)
+{
+    const struct ScGrammar *g;
+    UWORD i, k;
+
+    for (g = sc_grammar; g->cmd; g++)
+        if (ci_eq(tok[0], g->cmd)) break;
+    if (!g->cmd) return TRUE;
+
+    for (i = (UWORD)(1 + g->npos); i < ntok; i++) {
+        const char *w = g->words;
+        BOOL found = FALSE;
+        while (*w && !found) {
+            UWORD wl = 0;
+            while (w[wl] && w[wl] != ' ') wl++;
+            if (wl && sc_word_match(tok[i], w, wl)) {
+                found = TRUE;
+                /* the same KEY= or flag again: kwarg() would take the
+                   first and drop this one */
+                for (k = (UWORD)(1 + g->npos); k < i; k++)
+                    if (sc_word_match(tok[k], w, wl)) {
+                        DP_SNPRINTF(s_msg, GS(MSG_SCR_WORD_TWICE_FMT), tok[i]);
+                        if (w[wl - 1] == '=') {     /* show the key only */
+                            static char key[24];
+                            UWORD n = wl < sizeof(key) ? wl : (UWORD)(sizeof(key) - 1);
+                            memcpy(key, w, n); key[n] = '\0';
+                            DP_SNPRINTF(s_msg, GS(MSG_SCR_WORD_TWICE_FMT), key);
+                        }
+                        sc_err(ln, s_msg);
+                        return FALSE;
+                    }
+            }
+            w += wl;
+            while (*w == ' ') w++;
+        }
+        if (!found) {
+            DP_SNPRINTF(s_msg, GS(MSG_SCR_UNKNOWN_WORD_FMT), tok[i], g->cmd);
+            sc_err(ln, s_msg);
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
 static LONG run_line(char *line, ULONG ln)
 {
     char *tok[MAX_TOKENS];
     UWORD ntok = tokenize(line, tok);
 
     if (ntok == 0)                return RETURN_OK;
+    if (ntok == TOKENS_OVERFLOW) {
+        DP_SNPRINTF(s_msg, GS(MSG_SCR_TOO_MANY_WORDS_FMT), (unsigned long)MAX_TOKENS);
+        sc_err(ln, s_msg);
+        return RETURN_ERROR;
+    }
+    if (!sc_check_words(ln, tok, ntok)) return RETURN_ERROR;
     if (ci_eq(tok[0], "OPEN"))    return do_open(ln, tok, ntok);
     if (ci_eq(tok[0], "CREATE"))  return do_create(ln, tok, ntok);
     if (ci_eq(tok[0], "INIT"))    return do_init(ln, tok, ntok);
@@ -3415,8 +3541,22 @@ LONG script_run(const char *filename, BOOL dryrun, BOOL force)
     sc_puts(s_msg);
 
     while (rc == RETURN_OK) {
-        if (!read_line(fh, s_line, sizeof(s_line), &eof)) break;
+        BOOL toolong;
+        if (!read_line(fh, s_line, sizeof(s_line), &eof, &toolong)) break;
         ln++;
+        if (toolong) {
+            /* only part of the line is in the buffer: never run that.  A
+               long comment line is harmless and may pass. */
+            const char *p = s_line;
+            while (*p == ' ' || *p == '\t') p++;
+            if (*p != '#' && *p != ';') {
+                DP_SNPRINTF(s_msg, GS(MSG_SCR_LINE_TOO_LONG_FMT),
+                            (unsigned long)(sizeof(s_line) - 1));
+                sc_err(ln, s_msg);
+                rc = RETURN_ERROR;
+            }
+            continue;
+        }
         rc = run_line(s_line, ln);
     }
 

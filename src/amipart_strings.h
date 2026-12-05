@@ -1673,8 +1673,12 @@
 #define MSG_IC_OVER_2TB              1667
 #define MSG_IC_IMAGE_TOO_LARGE_FMT   1668
 #define MSG_PC_FILE_SIZE_FMT         1669
+#define MSG_SCR_LINE_TOO_LONG_FMT    1670
+#define MSG_SCR_TOO_MANY_WORDS_FMT   1671
+#define MSG_SCR_UNKNOWN_WORD_FMT     1672
+#define MSG_SCR_WORD_TWICE_FMT       1673
 
-#define MSG_COUNT 1670
+#define MSG_COUNT 1674
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3356,5 +3360,9 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1667 MSG_IC_OVER_2TB */ "Disk has more than 4294967295 blocks (2 TB): not supported here.",
     /* 1668 MSG_IC_IMAGE_TOO_LARGE_FMT */ "Image is larger than the destination (%lu MB, destination %lu MB). Nothing was written.",
     /* 1669 MSG_PC_FILE_SIZE_FMT */ "Dump file is truncated or damaged: its header says %lu blocks,\nthe file size does not match. Nothing was written.\n",
+    /* 1670 MSG_SCR_LINE_TOO_LONG_FMT */ "Line is longer than %lu characters.",
+    /* 1671 MSG_SCR_TOO_MANY_WORDS_FMT */ "More than %lu words on the line.",
+    /* 1672 MSG_SCR_UNKNOWN_WORD_FMT */ "Unknown word \"%s\" for %s.",
+    /* 1673 MSG_SCR_WORD_TWICE_FMT */ "\"%s\" is given twice.",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */
