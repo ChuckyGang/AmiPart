@@ -141,9 +141,11 @@ void image_dump_disk(struct Window *win, struct BlockDev *bd)
 /* Restore image file -> current disk (DESTRUCTIVE)                    */
 /* ------------------------------------------------------------------ */
 
-/* Returns TRUE once the copy has started: the disk may then hold a different
-   partition table (also after a cancel or an error part-way), so the caller
-   must re-read it rather than keep showing - and later write - the old one. */
+/* Returns TRUE once the copy has written to the disk: it may then hold a
+   different partition table (also after a cancel or an error part-way), so
+   the caller must re-read it rather than keep showing - and later write -
+   the old one.  FALSE: nothing was written (cancelled before the copy, or
+   the image was refused before its first block) - the session stands. */
 BOOL image_restore_disk(struct Window *win, struct BlockDev *bd)
 {
     struct EasyStruct es;
@@ -231,6 +233,7 @@ BOOL image_restore_disk(struct Window *win, struct BlockDev *bd)
         }
         es.es_GadgetFormat=(UBYTE*)GS(MSG_OK);
         EasyRequest(win, &es, NULL, (IPTR)done_msg);
+        if (!ok && !ImageCopy_FileToDiskWrote()) return FALSE;
     }
     return TRUE;
 }

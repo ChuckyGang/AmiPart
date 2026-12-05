@@ -2738,7 +2738,18 @@ static BOOL pv_do_write(struct Window *win, struct BlockDev *bd,
     es.es_StructSize   = sizeof(es);
     es.es_Flags        = 0;
     es.es_Title        = (UBYTE *)AMIPART_VERTITLE;
-    if (ask || !keeps) {
+    if (s_fs_ahead) {
+        /* A resize or move is already on the disk and only the table is
+           missing: NOT writing is what loses data here.  No "all data may
+           be lost" - that warning would talk the user out of the one thing
+           that saves the partition.  pv_exit_ok has asked already; the
+           Write button asks with a text that says what is going on. */
+        if (ask) {
+            es.es_TextFormat   = (UBYTE *)GS(MSG_PV_WRITE_FS_AHEAD_BODY);
+            es.es_GadgetFormat = (UBYTE *)GS(MSG_PV_WRITE_CANCEL);
+            if (EasyRequest(win, &es, NULL) != 1) return FALSE;
+        }
+    } else if (ask || !keeps) {
         /* Only warn about data loss when the new table really differs
            from the one on the disk in a way that can cost data - not for
            a Last Disk / Last LUN toggle, a rename, a new partition in
@@ -3000,8 +3011,8 @@ static void warn_past_device_end(struct BlockDev *bd, const struct RDBInfo *rdb,
 static BOOL warn_mbr_overlap(struct BlockDev *bd, const struct RDBInfo *rdb,
                              struct MBRInfo *mbr)
 {
-    static char list[400], body[1100];
-    char  line[96], tn[12];
+    static char list[480], body[1100];
+    char  line[128], tn[12];        /* two lines per entry, each with its \n */
     UBYTE mask;
     ULONG len = 0;
     UWORD i;
@@ -3075,11 +3086,22 @@ static void pv_reload(struct BlockDev *bd, struct RDBInfo *rdb,
                       struct Gadget *lastdisk_gad, struct Gadget *lastlun_gad,
                       WORD *sel, BOOL *dirty)
 {
+    /* "Continue (writes allowed)" for a damaged chain / drive-init code
+       was given for this table: it holds for the same table read again. */
+    BOOL  ack     = (BOOL)(rdb->valid && rdb->chain_truncated &&
+                           rdb->allow_truncated_write);
+    ULONG ack_blk = rdb->chain_trunc_block;
+    UBYTE ack_why = (UBYTE)rdb->chain_trunc_reason;
+
     RDB_FreeCode(rdb);
     memset(rdb, 0, sizeof(*rdb));
     s_mbr = NULL;
     if (bd) {
         RDB_Read(bd, rdb);
+        if (ack && rdb->valid && rdb->chain_truncated &&
+            rdb->chain_trunc_block == ack_blk &&
+            (UBYTE)rdb->chain_trunc_reason == ack_why)
+            rdb->allow_truncated_write = TRUE;
         fill_geometry_if_no_rdb(bd, rdb);
         if (MBR_Read(bd, mbr_store)) s_mbr = mbr_store;
     }
@@ -3295,12 +3317,14 @@ BOOL partview_run(const char *devname, ULONG unit)
             struct EasyStruct tes;
             static char tmsg[400];
             BOOL di = (rdb->chain_trunc_reason == RDB_TRUNC_DRIVEINIT);
+            char tdn[PV_TITLE_DEV_MAX + 1];
+            const char *tdev = pv_title_devname(devname, tdn, sizeof(tdn));
             if (di)
-                DP_SNPRINTF(tmsg, GS(MSG_PV_DRIVEINIT_BODY_FMT), devname,
+                DP_SNPRINTF(tmsg, GS(MSG_PV_DRIVEINIT_BODY_FMT), tdev,
                             (unsigned long)unit,
                             (unsigned long)rdb->chain_trunc_block);
             else
-            DP_SNPRINTF(tmsg, GS(MSG_PV_TRUNC_BODY_FMT), devname, (unsigned long)unit,
+            DP_SNPRINTF(tmsg, GS(MSG_PV_TRUNC_BODY_FMT), tdev, (unsigned long)unit,
                         (unsigned long)rdb->chain_trunc_block,
                         RDB_TruncReasonStr(rdb->chain_trunc_reason));
             tes.es_StructSize   = sizeof(tes);
@@ -4667,7 +4691,7 @@ BOOL partview_run(const char *devname, ULONG unit)
                            back when the dialog is cancelled */
                         BOOL  made_rdb = FALSE;
                         ULONG keep_c = rdb->cylinders, keep_h = rdb->heads,
-                              keep_s = rdb->sectors;
+                              keep_s = rdb->sectors, keep_f = rdb->flags;
                         if (!rdb->valid) {
                             made_rdb = TRUE;
                             if (rdb->cylinders == 0) break;
@@ -4692,6 +4716,7 @@ BOOL partview_run(const char *devname, ULONG unit)
                                 rdb->cylinders = keep_c;
                                 rdb->heads     = keep_h;
                                 rdb->sectors   = keep_s;
+                                rdb->flags     = keep_f;
                                 pv_show_flag_boxes(win, rdb, lastdisk_gad, lastlun_gad);
                             }
                             break;
@@ -4737,6 +4762,9 @@ BOOL partview_run(const char *devname, ULONG unit)
                             rdb->cylinders = keep_c;
                             rdb->heads     = keep_h;
                             rdb->sectors   = keep_s;
+                            /* a Last Disk / Last LUN tick from before Add is
+                               still pending (dirty): it stays ticked */
+                            rdb->flags     = keep_f;
                             pv_show_flag_boxes(win, rdb, lastdisk_gad, lastlun_gad);
                             refresh_listview(win, lv_gad, rdb, sel);
                             draw_static(win, devname, unit, rdb, (bd ? bd->disk_brand : ""),

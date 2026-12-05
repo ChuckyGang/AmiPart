@@ -60,6 +60,10 @@ BOOL ImageCopy_FileFits(struct BlockDev *bd, const char *path,
 BOOL ImageCopy_FileToDisk(struct BlockDev *bd, const char *path,
                           ImageCopyCb cb, void *ud,
                           char *errbuf, ULONG ebsz);
+/* Did the last ImageCopy_FileToDisk get as far as writing to bd?  FALSE =
+ * it was refused before the first block (cannot open, empty, too large,
+ * out of memory ...): the destination is exactly as it was. */
+BOOL ImageCopy_FileToDiskWrote(void);
 
 /* Copy every block of src (block 0 upward) directly onto dst, block for
  * block - RDB, MBR, all partitions and filesystems on dst are overwritten.

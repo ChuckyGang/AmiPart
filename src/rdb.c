@@ -2518,7 +2518,12 @@ static void wipe_new_boot_blocks(struct BlockDev *bd, struct RDBInfo *rdb)
     UWORD  i;
 
     rb = (UBYTE *)AllocVec(bsz * 2, MEMF_PUBLIC | MEMF_CLEAR);
-    if (!rb) return;
+    if (!rb) {
+        /* The table is on the disk: none of its partitions is "new" any
+           more, whether or not their boot blocks could be looked at. */
+        for (i = 0; i < rdb->num_parts; i++) rdb->parts[i].is_new = 0;
+        return;
+    }
     zb = rb + bsz;                                   /* stays zeroed */
 
     for (i = 0; i < rdb->num_parts; i++) {

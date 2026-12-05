@@ -56,6 +56,10 @@ Groups:
                 partition that counts in its own cylinder size; DRYRUN
                 ADDMBR / DELMBR; TYPE names; double quotes and long
                 comments in scripts.
+  endpass_gui   end-of-pass review, GUI: Write after a failed table write;
+                the damaged-chain / drive-init acknowledgement across a
+                reload; a refused image restore; requester line widths;
+                Add + Cancel after a Last Disk tick.
 
 Build first:  make linux linux-gui
 Run:          python3 test/reviewtest.py        (from the repo root)
@@ -2724,7 +2728,7 @@ def group_endpass_cli(d):
         if os.path.exists(GUI):
             odd_image()
             rc, out = gui(d, gui_open("t.hdf") + ["gadid 3", "expect Add Partition", "dump",
-                                                  "gadid 9"])
+                                                  "gadid 10"])
             lo = [l for l in out.splitlines() if "id=18 " in l]
             hi = [l for l in out.splitlines() if "id=19 " in l]
             check("GUI Add proposes the real gap, cylinders 82-101",
@@ -2842,6 +2846,195 @@ def group_endpass_cli(d):
     attempt("endpass cli: quotes and comments", b6_quotes)
 
 
+# =====================================================================
+# Group: end-of-pass review - GUI
+# =====================================================================
+
+def group_endpass_gui(d):
+    """Write after a failed table write does not threaten data loss; the
+    damaged-chain / drive-init acknowledgement survives a reload; an image
+    restore that was refused leaves the session alone; requester lines fit
+    a 640-pixel screen; RDB backup is in the Advanced menu; Add + Cancel on
+    a disk without RDB keeps a pending Last Disk tick."""
+    print("--- end-of-pass review: GUI ---")
+    if not os.path.exists(GUI):
+        check("GUI tests (host/amipart-gui missing - run make linux-gui)", False)
+        return
+    wide = []
+
+    def g(lines, **kw):
+        """gui(), and every requester line of every dump is measured."""
+        rc, out = gui(d, lines, **kw)
+        for l in out.splitlines():
+            if l.startswith("  | ") and len(l) - 4 > 72:
+                wide.append(l[4:])
+        return rc, out
+
+    def last_title(out, name):
+        t = [l for l in out.splitlines() if l.startswith('DUMP window "AmiPart') and name in l]
+        return t[-1] if t else ""
+
+    def c1_fs_ahead():
+        fail = {"AMIPART_SHIM_FAILWRITE": "0-1007"}
+        move = ["lvrow 1 1", "gadid 11", "set 201 105", "gadid 202", "gadid 203",
+                "expect Partition Moved", "gadid 1"]
+        make_plain_image(d, "m.hdf")
+        rc, out = g(gui_open("m.hdf") + move + [
+            "gadid 8", "expect If you leave now", "gadid 1", "dump"], env_extra=fail)
+        check("GUI exit after a failed table write: Write is not followed by "
+              "'All existing data may be lost'",
+              rc == 0 and "Write failed" in out and "may be lost" not in out,
+              "rc=%d %s" % (rc, out[-600:]))
+        make_plain_image(d, "m.hdf")
+        rc, out = g(gui_open("m.hdf") + move + [
+            "gadid 7", "expect has to be written to match", "dump", "gadid 2", "dump"],
+            env_extra=fail)
+        check("GUI Write button in that state: its own question, no data-loss warning",
+              rc == 0 and "may be lost" not in out and "UNSAVED" in last_title(out, "m.hdf"),
+              "rc=%d %s" % (rc, out[-600:]))
+        # the table really is written when the device takes it
+        p = make_plain_image(d, "m.hdf")
+        rc, out = g(gui_open("m.hdf") + [
+            "lvrow 1 1", "gadid 5", "expect Delete", "gadid 1",
+            "gadid 7", "expect may be lost", "gadid 1", "dump"])
+        check("GUI Write of an ordinary destructive edit still warns",
+              rc == 0 and " DH1 " not in cli(d, "m.hdf", "INFO")[1], out[-300:])
+    attempt("endpass gui: write after failed table write", c1_fs_ahead)
+
+    def set_driveinit(p):
+        blk, b = find_block(p, b"RDSK")
+        struct.pack_into(">I", b, 36, 40)
+        _put(p, blk, b)
+
+    def c2_ack():
+        p = make_plain_image(d, "di.hdf")
+        set_driveinit(p)
+        opened = gui_open("di.hdf")[:-1] + ["expect drive-init code", "dump", "gadid 1",
+                                           "expect di.hdf unit 0"]
+        rc, out = g(opened + [
+            "gadid 9", "menu 0 2", "expect Discard ALL", "gadid 1",      # Undo: reload
+            "gadid 9", "gadid 7", "expect Write partition table", "gadid 1", "dump"])
+        b = data(p)[:512]
+        check("GUI: 'Continue' for drive-init code still holds after Undo (reload)",
+              rc == 0 and b[36:40] == b"\xff\xff\xff\xff" and "refused" not in out.lower(),
+              "rc=%d %s" % (rc, out[-500:]))
+        check("GUI drive-init / damaged-chain warning names the Advanced menu",
+              "Back up the RDB first (Advanced menu)" in out and "Health menu" not in out,
+              out[:600])
+        # not acknowledged: still refused after a reload
+        p = make_plain_image(d, "di.hdf")
+        set_driveinit(p)
+        before = data(p)
+        rc, out = g(gui_open("di.hdf")[:-1] + [
+            "expect drive-init code", "gadid 2", "expect di.hdf unit 0",
+            "gadid 9", "menu 0 2", "expect Discard ALL", "gadid 1",
+            "gadid 9", "gadid 7", "expect Write partition table", "gadid 1", "dump"])
+        check("GUI: without 'Continue' the write stays refused after a reload",
+              rc == 0 and data(p) == before, "rc=%d %s" % (rc, out[-500:]))
+        # a damaged chain: same requester family, long device name
+        p = make_plain_image(d, "di.hdf")
+        blk, b = find_block(p, b"PART", "DH0")
+        struct.pack_into(">I", b, 16, 5000)          # pb_Next: far outside
+        _put(p, blk, b)
+        rc, out = g(gui_open("di.hdf")[:-1] + ["expect cut short", "dump", "gadid 2"])
+        check("GUI damaged-chain warning: shown, names the Advanced menu",
+              rc == 0 and "(Advanced menu)" in out, "rc=%d %s" % (rc, out[-500:]))
+    attempt("endpass gui: acknowledgement across a reload", c2_ack)
+
+    def c3_image():
+        p = os.path.join(d, "im.hdf")
+        if os.path.exists(p):
+            os.remove(p)
+        for a in ("CREATE SIZE=64M", "INIT NEW FORCE",
+                  "ADDPART NAME=DH0 LOW=2 HIGH=60 TYPE=DOS3 FORCE"):
+            cli(d, "im.hdf", a)
+        before = data(p)
+        big = os.path.join(d, "big.img")
+        subprocess.run(["truncate", "-s", "80M", big], check=True)
+        rc, out = g(gui_open("im.hdf") + [
+            "gadid 9",                                    # pending edit
+            "menu 1 12", "expect OVERWRITE", "gadid 1", "expect Select",
+            "set 3 big.img", "expect Nothing was written", "dump", "gadid 1", "dump"])
+        os.remove(big)
+        box = [l for l in out.splitlines() if 'id=9 checkbox' in l]
+        check("GUI Restore Image refused (too large): edits, title and disk untouched",
+              rc == 0 and data(p) == before and "UNSAVED" in last_title(out, "im.hdf")
+              and box and "checked=1" in box[-1], "rc=%d %s" % (rc, out[-500:]))
+        # a restore that did write reloads as before
+        cli(d, "src.hdf", "CREATE SIZE=64M")
+        for a in ("INIT NEW FORCE", "ADDPART NAME=QQ0 LOW=2 HIGH=30 TYPE=DOS3 FORCE"):
+            cli(d, "src.hdf", a)
+        rc, out = g(gui_open("im.hdf") + [
+            "gadid 9", "menu 1 12", "expect OVERWRITE", "gadid 1", "expect Select",
+            "set 3 src.hdf", "expect", "gadid 1", "dump"])
+        check("GUI Restore Image that ran: table reloaded, nothing unsaved",
+              rc == 0 and "QQ0" in out[out.rfind("DUMP window"):]
+              and "UNSAVED" not in last_title(out, "im.hdf"), "rc=%d %s" % (rc, out[-500:]))
+    attempt("endpass gui: image restore refused", c3_image)
+
+    def c4_wide():
+        # PC partition on the RDB's own blocks and on an Amiga partition
+        p = os.path.join(d, "ov.hdf")
+        if os.path.exists(p):
+            os.remove(p)
+        rc, out = script(d, ["CREATE FILE ov.hdf SIZE=200M", "INIT NEW MBR",
+                             "ADDPART NAME=DH0 LOW=2 HIGH=100 TYPE=DOS3", "WRITE"])
+        set_mbr_entry(p, 0, 1, 2, 0x82)              # on the RDB's own blocks
+        set_mbr_entry(p, 1, 3000, 5000, 0x0B)        # on DH0
+        rc, out = g(gui_open("ov.hdf")[:-1] + ["expect Old PC partition table", "dump",
+                                              "gadid 2"])
+        blk = out[out.find("Old PC partition table"):]
+        check("GUI stale-MBR requester: one entry per two lines, nothing cut",
+              "|     same blocks as DH0\n" in blk and "blocks 3000-7999:\n" in blk
+              and "|     same blocks as the Amiga partition table (RDB)\n" in blk, blk[:900])
+        p = make_plain_image(d, "bbw.hdf")
+        blk, b = find_block(p, b"RDSK")
+        struct.pack_into(">I", b, 16, 123456789)
+        _put(p, blk, b)
+        rc, out = g(gui_open("bbw.hdf")[:-1] + ["expect bytes per block", "dump", "gadid 1"])
+        check("requester lines of this group's dumps are at most 72 characters",
+              not wide, " / ".join(wide[:6]))
+    attempt("endpass gui: requester widths", c4_wide)
+
+    def c6_addcancel():
+        e = os.path.join(d, "e.hdf")
+        if os.path.exists(e):
+            os.remove(e)
+        cli(d, "e.hdf", "CREATE SIZE=50M")
+        rc, out = g(gui_open("e.hdf") + [
+            "gadid 9", "gadid 3", "expect Add Partition", "gadid 10", "dump"])
+        box = [l for l in out.splitlines() if 'id=9 checkbox' in l]
+        title = last_title(out, "e.hdf")
+        check("GUI tick Last Disk, Add, Cancel on a disk without RDB: tick and title agree",
+              rc == 0 and box and ("checked=1" in box[-1]) == ("UNSAVED" in title),
+              "rc=%d box=%s title=%s" % (rc, box[-1:], title))
+    attempt("endpass gui: Add + Cancel after a tick", c6_addcancel)
+
+    def c4_catalog():
+        """Every line of every string from id 1619 on that a requester can
+        show stays within 72 characters with typical values put in."""
+        import re
+        with open(os.path.join(ROOT, "catalogs", "AmiPart.cd"), encoding="latin-1") as f:
+            L = f.read().split("\n")
+        names = [(L[i], L[i + 1]) for i in range(len(L) - 1)
+                 if re.match(r"^MSG_[A-Z0-9_]+$", L[i])]
+        # one line each by nature (check / report lines), not requester bodies
+        one_line = ("MSG_RDBC_",)
+        bad = []
+        for idx, (n, t) in enumerate(names):
+            if idx < 1619 or n.startswith(one_line):
+                continue
+            t = re.sub(r"%-?\d*l?[ud]", "1234567", t.replace("%%", "%"))
+            t = re.sub(r"%0?\d*l?[xX]", "0000FFFF", t)
+            t = re.sub(r"%-?[\d.]*s", "DH0", t)
+            m = max(len(x) for x in t.split("\\n"))
+            if m > (72 if not n.startswith(("MSG_CLI_", "MSG_SCR_", "MSG_ARG_")) else 77):
+                bad.append("%s (%d)" % (n, m))
+        check("catalog: strings added since id 1619 keep their lines short", not bad,
+              ", ".join(bad))
+    attempt("endpass gui: catalog line lengths", c4_catalog)
+
+
 def main():
     if not os.path.exists(CLI):
         sys.exit("missing %s - run: make linux" % CLI)
@@ -2854,6 +3047,7 @@ def main():
         group_lastbatch(d)
         group_endpass_core(d)
         group_endpass_cli(d)
+        group_endpass_gui(d)
     finally:
         shutil.rmtree(d, ignore_errors=True)
     print("ALL PASS" if fails == 0 else "%d FAILED" % fails)

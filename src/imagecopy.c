@@ -205,6 +205,13 @@ BOOL ImageCopy_DiskToFile(struct BlockDev *bd, const char *path,
     return TRUE;
 }
 
+static BOOL s_f2d_wrote;    /* the last ImageCopy_FileToDisk tried a write */
+
+BOOL ImageCopy_FileToDiskWrote(void)
+{
+    return s_f2d_wrote;
+}
+
 BOOL ImageCopy_FileToDisk(struct BlockDev *bd, const char *path,
                           ImageCopyCb cb, void *ud,
                           char *errbuf, ULONG ebsz)
@@ -215,6 +222,7 @@ BOOL ImageCopy_FileToDisk(struct BlockDev *bd, const char *path,
     ULONG  block;
     ULONG  hint_total;          /* progress hint, 0 = unknown */
 
+    s_f2d_wrote = FALSE;
     if (!bd || !path || !*path) {
         set_err(errbuf, ebsz, GS(MSG_IC_BAD_PARAMETERS));
         return FALSE;
@@ -281,6 +289,7 @@ BOOL ImageCopy_FileToDisk(struct BlockDev *bd, const char *path,
             set_err(errbuf, ebsz, GS(MSG_IC_IMAGE_TOO_LARGE));
             return FALSE;
         }
+        s_f2d_wrote = TRUE;     /* from here on the destination is touched */
         for (i = 0; i < got_blocks; i++) {
             if (i == 0 && BlockDev_WriteBlocks(bd, block, got_blocks, buf))
                 break;                       /* whole batch in one transfer */
