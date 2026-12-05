@@ -1605,6 +1605,97 @@ def group_badinput(d):
     if os.path.exists(GUI):
         attempt("badinput: % in requester texts", h_percent)
 
+    # ---- I: RESCUE and crafted blocks ----------------------------------
+    def rdsk_block(cyls, heads, secs, lo=0):
+        b = bytearray(512)
+        b[0:4] = b"RDSK"
+        struct.pack_into(">I", b, 4, 64)
+        struct.pack_into(">I", b, 12, 7)
+        struct.pack_into(">I", b, 16, 512)
+        for off in (24, 28, 32, 36, 40):
+            struct.pack_into(">I", b, off, 0xFFFFFFFF)
+        struct.pack_into(">III", b, 64, cyls, secs, heads)
+        struct.pack_into(">I", b, 128, lo)
+        struct.pack_into(">I", b, 132, heads * secs - 1 & 0xFFFFFFFF)
+        struct.pack_into(">II", b, 136, 1, cyls - 1)
+        struct.pack_into(">I", b, 144, heads * secs & 0xFFFFFFFF)
+        _fix_sum(b)
+        return b
+
+    def crashed(rc):
+        return rc < 0 or rc >= 128            # killed by a signal
+
+    def i_hash():
+        with open(t, "wb") as f:
+            f.write(bytes(20 * 1024 * 1024))
+        b = bytearray(512)
+        struct.pack_into(">I", b, 0, 2)              # T_SHORT
+        struct.pack_into(">I", b, 12, 0x40000048)    # hash-table size
+        struct.pack_into(">I", b, 508, 1)            # ST_ROOT
+        _put(t, 5000, b)
+        before = data(t)
+        for words in ("RESCUE", "RESCUE DEEP", "RESCUE WRITE FORCE"):
+            rc, out = cli(d, "t.hdf", words)
+            check("%s: a block with hash-table size 0x40000048 does not crash it" % words,
+                  not crashed(rc) and data(t) == before, "rc=%d %s" % (rc, out[-200:]))
+    attempt("badinput: RESCUE hash-table size", i_hash)
+
+    def i_div0():
+        for label, heads, secs in (("65536 x 65536", 0x10000, 0x10000),
+                                   ("2^31 x 2", 0x80000000, 2)):
+            with open(t, "wb") as f:
+                f.write(bytes(20 * 1024 * 1024))
+            _put(t, 0, rdsk_block(100, heads, secs))
+            before = data(t)
+            for words in ("RESCUE", "RESCUE WRITE FORCE"):
+                rc, out = cli(d, "t.hdf", words)
+                check("%s: RDSK with heads x sectors = %s does not crash it" % (words, label),
+                      not crashed(rc) and data(t) == before, "rc=%d %s" % (rc, out[-200:]))
+            rc, out = script(d, ["OPEN FILE:t.hdf 0", "RESCUE"])
+            check("script RESCUE: the same RDSK (%s) does not crash it" % label,
+                  not crashed(rc), "rc=%d %s" % (rc, out[-200:]))
+        # the same geometry in a PART block, no RDSK
+        fresh()
+        blk, pb = find_block(t, b"PART", "DH0")
+        struct.pack_into(">I", pb, 128 + 4 * 3, 0x10000)     # heads
+        struct.pack_into(">I", pb, 128 + 4 * 5, 0x10000)     # blocks per track
+        struct.pack_into(">I", pb, 128 + 4 * 9, 0)           # low cylinder
+        _fix_sum(pb)
+        _put(t, blk, pb)
+        _put(t, 0, bytearray(512))                           # lose the RDSK
+        for words in ("RESCUE", "RESCUE WRITE FORCE"):
+            rc, out = cli(d, "t.hdf", words)
+            check("%s: PART block with heads x sectors = 2^32 does not crash it" % words,
+                  not crashed(rc), "rc=%d %s" % (rc, out[-200:]))
+    attempt("badinput: RESCUE cylinder size 0", i_div0)
+
+    def i_nested():
+        if os.path.exists(t):
+            os.remove(t)
+        rc, out = script(d, ["CREATE FILE t.hdf SIZE=40M", "INIT NEW",
+                             "ADDPART NAME=DH0 LOW=START HIGH=END TYPE=DOS3 VOLNAME=Sys",
+                             "WRITE"])
+        if rc != 0:
+            raise RuntimeError(out[-300:])
+        want = part_cyls(t, "DH0")
+        # an RDSK of another disk (1 head x 32 sectors) inside DH0's data,
+        # as in a disk image file stored there
+        _put(t, 20000, rdsk_block(2000, 1, 32))
+        rc, out = cli(d, "t.hdf", "CLEARRDB FORCE")
+        rc, out = cli(d, "t.hdf", "RESCUE WRITE FORCE")
+        got = None
+        if has_block(t, b"PART") is not None:
+            _, pb = find_block(t, b"PART")
+            got = (struct.unpack_from(">I", pb, 128 + 36)[0],
+                   struct.unpack_from(">I", pb, 128 + 40)[0],
+                   struct.unpack_from(">I", pb, 128 + 12)[0],
+                   struct.unpack_from(">I", pb, 128 + 20)[0])
+        check("RESCUE WRITE: an RDSK inside a partition's data does not set the "
+              "geometry; the partition comes back where it was",
+              rc == 0 and got == (want[0], want[1], 16, 63),
+              "want %s 16x63, got %s; %s" % (want, got, out[-400:]))
+    attempt("badinput: RESCUE nested RDSK", i_nested)
+
 
 def main():
     if not os.path.exists(CLI):

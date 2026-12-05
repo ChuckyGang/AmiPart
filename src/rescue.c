@@ -185,6 +185,16 @@ static void rs_check_rdsk(struct RsCtx *c, ULONG blk, const UBYTE *p)
 {
     struct RescueResult *r = c->res;
     if (r->rdsk_found || !rdb_blk_ok(p)) return;
+    /* Only where the ROM looks for it.  A checksum-valid RDSK further in is
+       a copy inside a file (a disk image stored on a partition) or what an
+       older layout left behind: its geometry is not this disk's. */
+    if (blk >= RDB_SCAN_LIMIT) return;
+    /* heads x sectors must be a usable 32-bit cylinder size (a crafted or
+       damaged block could make the product 0 modulo 2^32) */
+    {
+        UQUAD cb = (UQUAD)g32(p, 72) * g32(p, 68);
+        if (cb == 0 || cb > 0xFFFFFFFFULL) return;
+    }
     r->rdsk_found   = TRUE;
     r->rdsk_block   = blk;
     r->rdsk_cyls    = g32(p, 64);
@@ -240,6 +250,9 @@ static void rs_check_part(struct RsCtx *c, ULONG blk, const UBYTE *p)
         return;
     }
     cylblk = (UQUAD)pi->heads * pi->sectors;
+    /* a cylinder size that does not fit 32 bits is not a geometry (and
+       would be 0 when the proposal's cylinder size is taken from it) */
+    if (cylblk > 0xFFFFFFFFULL) { rp->flags |= RPF_BADGEO; return; }
     s64 = cylblk * pi->low_cyl;
     e64 = cylblk * ((UQUAD)pi->high_cyl + 1);
     if (s64 >= c->total) { rp->flags |= RPF_BADGEO; return; }
@@ -445,6 +458,10 @@ static void rs_check_ffs_root(struct RsCtx *c, ULONG blk, const UBYTE *p)
     /* Cheap pre-filter on the 512 bytes in hand: T_SHORT, no own key, no
        sequence number, a hash-table size that fits a block size. */
     if (g32(p, 4) != 0 || g32(p, 8) != 0 || g32(p, 16) != 0) return;
+    /* bound ht BEFORE the arithmetic: ht = 0x40000048 makes (ht + 56) * 4
+       wrap to 512 and every nlongs-based offset below point far outside
+       the block */
+    if (ht > RS_MAXFSB / 4 - 56) return;
     nlongs = ht + 56;
     bsz = nlongs * 4;
     if (bsz < 512 || bsz > 16384 || (bsz & (bsz - 1))) return;
@@ -809,6 +826,16 @@ static void rs_resolve(struct RsCtx *c)
         }
     }
     if (r->geo_src == RESCUE_GEO_NONE) return;
+    /* never divide by a cylinder size of 0 (heads x sectors from the disk,
+       overflowing 32 bits) */
+    {
+        UQUAD cb = (UQUAD)r->heads * r->sectors;
+        if (cb == 0 || cb > 0xFFFFFFFFULL) {
+            r->geo_src = RESCUE_GEO_NONE;
+            r->heads = r->sectors = 0;
+            return;
+        }
+    }
     cylblk = r->heads * r->sectors;
     r->cylinders = (r->geo_src == RESCUE_GEO_RDSK && r->rdsk_cyls)
                  ? r->rdsk_cyls : c->total / cylblk;
@@ -1176,6 +1203,9 @@ static BOOL load_fshd(struct BlockDev *bd, ULONG blk, struct FSInfo *fi)
             sl = g32(buf, 4);
             bytes = (sl > 5) ? (sl - 5) * 4UL : 0;
             if (bytes > 492) bytes = 492;
+            /* the chain must not read longer the second time than the
+               buffer was sized for the first time */
+            if (pass == 1 && cnt >= n) goto out_code;
             if (pass == 1) { memcpy(code + off, buf + 20, bytes); off += bytes; }
             cnt++;
             lseg = g32(buf, 16);
@@ -1228,6 +1258,14 @@ UWORD Rescue_Apply(struct BlockDev *bd, const struct RescueResult *r,
         RS_LINE(GS(MSG_RS_WR_KEEPRDB_FMT), (unsigned long)rdb->num_parts,
                 (unsigned long)rdb->num_fs);
         if (rdb->chain_truncated) emit(ud, GS(MSG_RS_WR_TRUNC));
+    }
+    {   /* an RDSK on the disk can claim heads x sectors that is 0 modulo
+           2^32: no cylinder size to divide by */
+        UQUAD cb = (UQUAD)rdb->heads * rdb->sectors;
+        if (cb == 0 || cb > 0xFFFFFFFFULL) {
+            emit(ud, GS(MSG_RS_WR_NOGEO));
+            return 0;
+        }
     }
     cylblk = rdb->heads * rdb->sectors;
 
