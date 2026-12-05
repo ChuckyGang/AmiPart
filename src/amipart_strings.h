@@ -1657,8 +1657,21 @@
 #define MSG_CLI_ADDMBR_ASK_FMT       1651
 #define MSG_CLI_DELMBR_ASK_FMT       1652
 #define MSG_SCR_MBR_NOW_ASK_FMT      1653
+#define MSG_RSTCHK_NOT_RDSK          1654
+#define MSG_RSTCHK_HOME_FMT          1655
+#define MSG_RSTCHK_LO_FMT            1656
+#define MSG_RSTCHK_RANGE_FMT         1657
+#define MSG_RSTCHK_DEVICE_FMT        1658
+#define MSG_CLI_RESTORE_REFUSED_FMT  1659
+#define MSG_CLI_LAST_CHANCE_BLOCKN_FMT 1660
+#define MSG_CLI_WRITING_BLOCKN_FMT   1661
+#define MSG_SCR_RESTORE_OK_FMT       1662
+#define MSG_SCR_RESTORE_DRYRUN_FMT   1663
+#define MSG_RDB_RESTORE_REFUSED_FMT  1664
+#define MSG_RDB_LAST_CHANCE_BLOCKN_FMT 1665
+#define MSG_RDB_BLOCK_RESTORED_FMT   1666
 
-#define MSG_COUNT 1654
+#define MSG_COUNT 1667
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -1751,7 +1764,7 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /*  78 MSG_CLI_SAVING_TO */ "Saving to %s... ",
     /*  79 MSG_CLI_FAILED_CREATE_FILE */ "FAILED (cannot create file).\n",
     /*  80 MSG_CLI_FAILED_WRITE_ERROR */ "FAILED (write error).\n",
-    /*  81 MSG_CLI_RESTORE_WARNING */ "WARNING: This will OVERWRITE block 0 on the disk!\nRestoring an incorrect backup WILL cause data loss.\n\n",
+    /*  81 MSG_CLI_RESTORE_WARNING */ "WARNING: This will OVERWRITE the RDB header block (block 0-15) on the disk!\nRestoring an incorrect backup WILL cause data loss.\n\n",
     /*  82 MSG_CLI_ASK_RESTORE */ "Are you sure you want to restore?",
     /*  83 MSG_CLI_CANNOT_OPEN_FILE */ "ERROR: Cannot open \"%s\".\n",
     /*  84 MSG_CLI_FILESIZE_NE_BLOCKSIZE */ "ERROR: File size (%ld) != block size (%lu). Aborted.\n",
@@ -2468,7 +2481,7 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 795 MSG_RDB_BLOCK_RESTORED */ "RDB block restored to block 0.\nPlease reboot for changes to take effect.",
     /* 796 MSG_RDB_WRITE_BLOCK_FAILED */ "Failed to write block to disk.",
     /* 797 MSG_RDB_BACKUP_SIZE_MISMATCH */ "Backup file size does not match\nthe device block size. Aborted.",
-    /* 798 MSG_RDB_RESTORE_WARN_BODY */ "WARNING: This will OVERWRITE block 0\non the disk with data from the backup file!\n\nRestoring an incorrect or mismatched backup\nWILL cause permanent data loss.\n\nEnsure the backup matches THIS disk.\n\nAre you absolutely sure?",
+    /* 798 MSG_RDB_RESTORE_WARN_BODY */ "WARNING: This will OVERWRITE the RDB header\nblock on the disk with data from the backup file!\n\nRestoring an incorrect or mismatched backup\nWILL cause permanent data loss.\n\nEnsure the backup matches THIS disk.\n\nAre you absolutely sure?",
     /* 799 MSG_RDB_EXT_RESTORE_WARN_BODY */ "WARNING: This will OVERWRITE multiple blocks\n(RDB, partitions, filesystems) on the disk!\n\nAn incorrect backup WILL destroy the disk layout.\nEnsure the backup matches THIS disk.\n\nAre you absolutely sure?",
     /* 800 MSG_RDB_YES_RESTORE_CANCEL */ "Yes, restore|Cancel",
     /* 801 MSG_RDB_WRITE_IT_CANCEL */ "Write it|Cancel",
@@ -3324,5 +3337,18 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1651 MSG_CLI_ADDMBR_ASK_FMT */ "Add a %s PC partition on cyls %lu-%lu? Block 0 (the MBR) is written at once.",
     /* 1652 MSG_CLI_DELMBR_ASK_FMT */ "Remove PC partition %s (blocks %lu-%lu) from the MBR? Block 0 is written at once.",
     /* 1653 MSG_SCR_MBR_NOW_ASK_FMT */ "%s writes the PC partition table (block 0) at once, not at WRITE. Continue?",
+    /* 1654 MSG_RSTCHK_NOT_RDSK */ "The file is not an RDB header\n(RDSK block with a valid checksum).",
+    /* 1655 MSG_RSTCHK_HOME_FMT */ "The saved RDB header belongs at block %lu,\noutside blocks 0-%lu where the Amiga looks for it.",
+    /* 1656 MSG_RSTCHK_LO_FMT */ "The backup says it starts at block %lu,\nbut its RDB header belongs at block %lu.",
+    /* 1657 MSG_RSTCHK_RANGE_FMT */ "The backup covers blocks %lu-%lu,\nbut its RDB reserves only blocks up to %lu.",
+    /* 1658 MSG_RSTCHK_DEVICE_FMT */ "The backup covers blocks %lu-%lu,\npast the end of this disk (%lu blocks).",
+    /* 1659 MSG_CLI_RESTORE_REFUSED_FMT */ "REFUSED: %s\nNothing was written.\n",
+    /* 1660 MSG_CLI_LAST_CHANCE_BLOCKN_FMT */ "LAST CHANCE: Write backup to block %lu of %s unit %lu?",
+    /* 1661 MSG_CLI_WRITING_BLOCKN_FMT */ "Writing block %lu... ",
+    /* 1662 MSG_SCR_RESTORE_OK_FMT */ "RESTORE: Block %lu written. Reboot required for the OS to see it.\n",
+    /* 1663 MSG_SCR_RESTORE_DRYRUN_FMT */ "DRYRUN: would write backup to block %lu.\n",
+    /* 1664 MSG_RDB_RESTORE_REFUSED_FMT */ "%s\n\nNothing was written.",
+    /* 1665 MSG_RDB_LAST_CHANCE_BLOCKN_FMT */ "LAST CHANCE\n\nWrite backup to block %lu of\n%s unit %lu ?\n\nThis CANNOT be undone.",
+    /* 1666 MSG_RDB_BLOCK_RESTORED_FMT */ "RDB block restored to block %lu.\nPlease reboot for changes to take effect.",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

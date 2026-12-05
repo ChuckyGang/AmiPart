@@ -22,7 +22,7 @@
  *   VERIFYEXT FILE=<path>
  *   PARTCLONE <src> TO=<dst> [TODEV=<device>:<unit>]
  *   BACKUP FILE=<path>          ; save the RDSK block to a file
- *   RESTORE FILE=<path>         ; write a single-block backup to block 0
+ *   RESTORE FILE=<path>         ; write a single-block backup (RDSK) back to its block
  *   BACKUPEXT FILE=<path>       ; save all RDB blocks (ERDB format)
  *   RESTOREEXT FILE=<path>      ; restore all RDB blocks from an ERDB file
  *   ADDFS TYPE=<t> [VERSION=<hex>] [FILE=<path>] [STACKSIZE=<n>]
@@ -1347,6 +1347,7 @@ static LONG do_restore(ULONG ln, char **tok, UWORD ntok)
     UBYTE *buf;
     BPTR   fh;
     LONG   fsize;
+    ULONG  home = 0;
     LONG   rc = RETURN_ERROR;
 
     if (!s_st->bd)
@@ -1376,9 +1377,21 @@ static LONG do_restore(ULONG ln, char **tok, UWORD ntok)
     }
     Close(fh);
 
+    /* Only an RDSK block goes back, and only to the block it names
+       (checked in DRYRUN too; FORCE does not override it). */
+    {
+        static char why[200];
+        if (!RDB_RestoreCheck(s_st->bd, buf, FALSE, 0, 1, &home,
+                              why, sizeof(why))) {
+            FreeVec(buf);
+            sc_err(ln, why); return RETURN_ERROR;
+        }
+    }
+
     if (s_st->dryrun) {
         FreeVec(buf);
-        sc_puts(GS(MSG_SCR_RESTORE_DRYRUN));
+        DP_SNPRINTF(s_msg, GS(MSG_SCR_RESTORE_DRYRUN_FMT), (unsigned long)home);
+        sc_puts(s_msg);
         return RETURN_OK;
     }
     if (!sc_confirm_now("RESTORE")) { FreeVec(buf); return RETURN_ERROR; }
@@ -1387,17 +1400,13 @@ static LONG do_restore(ULONG ln, char **tok, UWORD ntok)
         sc_warn(ln, GS(MSG_SCR_PREV_UNSAVED));
 
     {
-        /* Write the RDSK back where its own RDBBlocksLo says it lives (1 on
-           an MBR+RDB disk) instead of clobbering block 0. */
-        const struct RigidDiskBlock *r = (const struct RigidDiskBlock *)buf;
-        ULONG home = 0;
-        if (BE32R(r->rdb_ID) == IDNAME_RIGIDDISK &&
-            BE32R(r->rdb_RDBBlocksLo) < RDB_SCAN_LIMIT)
-            home = BE32R(r->rdb_RDBBlocksLo);
+        /* The RDSK goes back where its own RDBBlocksLo says it lives (1 on
+           an MBR+RDB disk), see RDB_RestoreCheck above. */
         if (!BlockDev_WriteBlock(s_st->bd, home, buf)) {
             sc_err(ln, GS(MSG_SCR_RESTORE_WRITE_ERR));
         } else {
-            sc_puts(GS(MSG_SCR_RESTORE_OK));
+            DP_SNPRINTF(s_msg, GS(MSG_SCR_RESTORE_OK_FMT), (unsigned long)home);
+            sc_puts(s_msg);
             restore_reload_rdb();
             rc = RETURN_OK;
         }
@@ -1547,13 +1556,26 @@ static LONG do_restoreext(ULONG ln, char **tok, UWORD ntok)
         sc_err(ln, GS(MSG_SCR_RESTOREEXT_SIZE_MISMATCH)); return RETURN_ERROR;
     }
 
-    /* Does the backup belong to THIS disk?  Compare its RDSK geometry and
+    /* The header's block numbers are only believed when the saved RDSK
+       itself agrees with them (FORCE does not override this).  Then: does
+       the backup belong to THIS disk?  Compare its RDSK geometry and
        product string with the open RDB; FORCE overrides a mismatch. */
-    if (s_st->rdb_ready && s_st->rdb.valid) {
+    {
         UBYTE *first = (UBYTE *)AllocVec(block_size, MEMF_PUBLIC | MEMF_CLEAR);
-        if (first) {
+        static char why[200];
+        if (!first) { Close(fh); return RETURN_ERROR; }
+        if (Read(fh, first, (LONG)block_size) != (LONG)block_size) {
+            FreeVec(first); Close(fh);
+            sc_err(ln, GS(MSG_SCR_RESTORE_READ_ERR)); return RETURN_ERROR;
+        }
+        if (!RDB_RestoreCheck(s_st->bd, first, TRUE, block_lo, num_blocks,
+                              NULL, why, sizeof(why))) {
+            FreeVec(first); Close(fh);
+            sc_err(ln, why); return RETURN_ERROR;
+        }
+        {
             BOOL same = TRUE;
-            if (Read(fh, first, (LONG)block_size) == (LONG)block_size)
+            if (s_st->rdb_ready && s_st->rdb.valid)
                 same = RDB_SameDisk(first, &s_st->rdb);
             Seek(fh, ERDB_HDR_SZ, OFFSET_BEGINNING);
             FreeVec(first);

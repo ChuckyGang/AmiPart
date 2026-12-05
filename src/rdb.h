@@ -306,6 +306,21 @@ BOOL RDB_GrowToDevice(const struct RDBInfo *rdb, const struct BlockDev *bd,
    a backup onto a disk.  A `cur` that is not valid compares TRUE (unknown). */
 BOOL RDB_SameDisk(const UBYTE *blk, const struct RDBInfo *cur);
 
+/* May a saved RDB be written to this disk?  `first` is the saved RDSK block
+   (the whole file of a single-block backup, the first block of an extended
+   one).  It must be an RDSK with a valid checksum whose rdb_RDBBlocksLo lies
+   in the blocks the ROM scans (0..RDB_SCAN_LIMIT-1); that block is returned
+   in *home and is where the RDSK is written.  With ext: block_lo / num_blocks
+   are from the backup file's header - block_lo must be that same block and
+   the whole range must stay inside the saved RDB's reserved area (below its
+   first partitionable cylinder) and on the device.  On FALSE `why` holds one
+   localized line without a newline.  Not something FORCE may override: a
+   file that fails this would put an RDSK or other blocks into partition
+   data. */
+BOOL RDB_RestoreCheck(const struct BlockDev *bd, const UBYTE *first,
+                      BOOL ext, ULONG block_lo, ULONG num_blocks,
+                      ULONG *home, char *why, ULONG whysz);
+
 /* TRUE when writing `rdb` over the table that is on the disk right now cannot
    cost any data: every partition on the disk is still in `rdb`, at the same
    place and with the same filesystem layout.  Flags (Last Disk / Last LUN,

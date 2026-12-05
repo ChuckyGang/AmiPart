@@ -1197,6 +1197,81 @@ BOOL RDB_SameDisk(const UBYTE *blk, const struct RDBInfo *cur)
     return TRUE;
 }
 
+static UQUAD mul_sat(UQUAD a, UQUAD b);
+
+BOOL RDB_RestoreCheck(const struct BlockDev *bd, const UBYTE *first,
+                      BOOL ext, ULONG block_lo, ULONG num_blocks,
+                      ULONG *home, char *why, ULONG whysz)
+{
+    const struct RigidDiskBlock *r = (const struct RigidDiskBlock *)first;
+    const ULONG *lp = (const ULONG *)first;
+    ULONG sl, sum = 0, ci, lo, dev_blocks;
+    UQUAD end, limit, devq;
+
+    if (whysz) why[0] = '\0';
+    if (home) *home = 0;
+
+    /* A real RDSK: ID, a SummedLongs that fits the block, sum zero.  (RDB_Read
+       also takes a header whose SummedLongs cannot be checked; what is about
+       to be WRITTEN has to prove itself.) */
+    sl = BE32R(r->rdb_SummedLongs);
+    if (BE32R(r->rdb_ID) != IDNAME_RIGIDDISK || sl < 2 || sl > 128) {
+        snprintf(why, whysz, "%s", GS(MSG_RSTCHK_NOT_RDSK));
+        return FALSE;
+    }
+    for (ci = 0; ci < sl; ci++) sum += BE32R(lp[ci]);
+    if (sum != 0) {
+        snprintf(why, whysz, "%s", GS(MSG_RSTCHK_NOT_RDSK));
+        return FALSE;
+    }
+
+    /* It goes back to the block its own rdb_RDBBlocksLo names, and that must
+       be one the ROM scans. */
+    lo = BE32R(r->rdb_RDBBlocksLo);
+    if (lo >= RDB_SCAN_LIMIT) {
+        snprintf(why, whysz, GS(MSG_RSTCHK_HOME_FMT), (unsigned long)lo,
+                 (unsigned long)(RDB_SCAN_LIMIT - 1));
+        return FALSE;
+    }
+    if (!ext) { block_lo = lo; num_blocks = 1; }
+    if (block_lo != lo) {
+        snprintf(why, whysz, GS(MSG_RSTCHK_LO_FMT), (unsigned long)block_lo,
+                 (unsigned long)lo);
+        return FALSE;
+    }
+    if (num_blocks == 0) num_blocks = 1;
+    end = (UQUAD)block_lo + num_blocks;          /* first block after */
+
+    /* Extended backup: every block inside the area the saved RDB keeps for
+       itself - below its first partitionable cylinder, or up to
+       rdb_RDBBlocksHi when it names none. */
+    if (ext) {
+        ULONG lc = BE32R(r->rdb_LoCylinder);
+        ULONG h  = BE32R(r->rdb_Heads), sc = BE32R(r->rdb_Sectors);
+        if (lc > 0 && h > 0 && sc > 0)
+            limit = mul_sat(mul_sat(lc, h), sc);
+        else
+            limit = (UQUAD)BE32R(r->rdb_RDBBlocksHi) + 1;
+        if (end > limit) {
+            snprintf(why, whysz, GS(MSG_RSTCHK_RANGE_FMT),
+                     (unsigned long)block_lo, (unsigned long)(end - 1),
+                     (unsigned long)(limit ? limit - 1 : 0));
+            return FALSE;
+        }
+    }
+
+    devq = bd->block_size ? bd->total_bytes / bd->block_size : 0;
+    dev_blocks = devq > 0xFFFFFFFFUL ? 0xFFFFFFFFUL : (ULONG)devq;
+    if (devq > 0 && end > devq) {
+        snprintf(why, whysz, GS(MSG_RSTCHK_DEVICE_FMT),
+                 (unsigned long)block_lo, (unsigned long)(end - 1),
+                 (unsigned long)dev_blocks);
+        return FALSE;
+    }
+    if (home) *home = lo;
+    return TRUE;
+}
+
 ULONG RDB_LastMetaBlock(const struct RDBInfo *rdb)
 {
     ULONG hi = rdb->rdb_block_lo;

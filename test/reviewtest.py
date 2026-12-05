@@ -31,6 +31,14 @@ Groups:
                 RDB; ADDMBR / DELMBR ask before writing block 0; script
                 state (queued MBR entries, pending unmounts, the MBR in
                 memory) does not survive INIT NEW / OPEN / CLOSE / IMAGEIN.
+  badinput      bad input is refused before anything is written: RESTORE /
+                RESTOREEXT files (CLI, script, GUI), IMAGEIN larger than the
+                destination, truncated partition dumps, unknown words and
+                over-long lines in scripts, declined questions (return code
+                5), DRYRUN without SCRIPT, TYPE / number / size parsing,
+                ADDFS (replace, load-file check), names with % in
+                requesters, crafted blocks in RESCUE, the internal PFS3
+                formatter on tiny partitions, a format string ending in %.
 
 Build first:  make linux linux-gui
 Run:          python3 test/reviewtest.py        (from the repo root)
@@ -997,6 +1005,145 @@ def group_pcparts(d):
 
 # =====================================================================
 
+# =====================================================================
+# Group: bad input is refused before anything is written
+# =====================================================================
+
+def cli_in(d, img, args, stdin_text):
+    """Like cli() but with text on standard input (answers to Y/N)."""
+    p = subprocess.run([CLI, "IMAGE=" + img] + args.split(), cwd=d,
+                       input=stdin_text, capture_output=True,
+                       text=True, errors="replace", timeout=300)
+    return p.returncode, p.stdout + p.stderr
+
+
+def group_badinput(d):
+    t = os.path.join(d, "t.hdf")
+
+    def fresh(extra=()):
+        if os.path.exists(t):
+            os.remove(t)
+        rc, out = script(d, ["CREATE FILE t.hdf SIZE=20M", "INIT NEW",
+                             "ADDPART NAME=DH0 LOW=START HIGH=END TYPE=DOS3",
+                             "WRITE"] + list(extra))
+        if rc != 0:
+            raise RuntimeError("setup failed: " + out[-300:])
+
+    # ---- A: RESTORE / RESTOREEXT ------------------------------------
+    def restore_files():
+        fresh(["BACKUP FILE=ok.bak", "BACKUPEXT FILE=ok.erdb"])
+        with open(os.path.join(d, "junk.bak"), "wb") as f:
+            f.write(bytes(range(256)) * 2)
+        b = bytearray(data(os.path.join(d, "ok.bak")))
+        b[20] ^= 1                                   # RDSK id, bad checksum
+        with open(os.path.join(d, "sum.bak"), "wb") as f:
+            f.write(b)
+        b = bytearray(data(os.path.join(d, "ok.bak")))
+        struct.pack_into(">I", b, 128, 5000)         # rdb_RDBBlocksLo
+        _fix_sum(b)
+        with open(os.path.join(d, "far.bak"), "wb") as f:
+            f.write(b)
+        e = bytearray(data(os.path.join(d, "ok.erdb")))
+        struct.pack_into(">I", e, 8, 5000)           # header block_lo
+        with open(os.path.join(d, "lo.erdb"), "wb") as f:
+            f.write(e)
+        # 1024 blocks from block 0: far past the reserved area (1 cylinder)
+        e = bytearray(data(os.path.join(d, "ok.erdb")))
+        struct.pack_into(">I", e, 16, 1024)
+        e = e[:32 + 512] + bytes(1023 * 512)
+        with open(os.path.join(d, "long.erdb"), "wb") as f:
+            f.write(e)
+        # first block is not an RDSK
+        e = bytearray(data(os.path.join(d, "ok.erdb")))
+        e[32:36] = b"XXXX"
+        with open(os.path.join(d, "nordsk.erdb"), "wb") as f:
+            f.write(e)
+
+    def a_cli():
+        restore_files()
+        before = data(t)
+        for f in ("junk.bak", "sum.bak", "far.bak"):
+            rc, out = cli(d, "t.hdf", "RESTORE=%s FORCE" % f)
+            check("CLI RESTORE %s: refused with FORCE, nothing written" % f,
+                  rc >= 10 and "REFUSED" in out and data(t) == before, out[-300:])
+        for f in ("lo.erdb", "long.erdb", "nordsk.erdb"):
+            rc, out = cli(d, "t.hdf", "RESTOREEXT=%s FORCE" % f)
+            check("CLI RESTOREEXT %s: refused with FORCE, nothing written" % f,
+                  rc >= 10 and "REFUSED" in out and data(t) == before, out[-300:])
+        rc, out = cli(d, "t.hdf", "RESTORE=ok.bak FORCE")
+        check("CLI RESTORE of a real backup still works and names block 0",
+              rc == 0 and "to block 0 of" in out and "Writing block 0" in out
+              and data(t) == before, out[-300:])
+        rc, out = cli(d, "t.hdf", "RESTOREEXT=ok.erdb FORCE")
+        check("CLI RESTOREEXT of a real backup still works",
+              rc == 0 and data(t) == before, out[-300:])
+    attempt("badinput: CLI restore", a_cli)
+
+    def a_mbr():
+        # MBR + RDB disk: the RDSK lives at block 1 and RESTORE says so
+        if os.path.exists(t):
+            os.remove(t)
+        rc, out = script(d, ["CREATE FILE t.hdf SIZE=20M", "INIT NEW MBR",
+                             "ADDPART NAME=DH0 LOW=START HIGH=END TYPE=DOS3",
+                             "WRITE", "BACKUP FILE=m.bak", "BACKUPEXT FILE=m.erdb"])
+        before = data(t)
+        rc, out = cli(d, "t.hdf", "RESTORE=m.bak FORCE")
+        check("CLI RESTORE on an MBR+RDB disk: prompt and progress name block 1",
+              rc == 0 and "to block 1 of" in out and "Writing block 1" in out
+              and data(t) == before, out[-300:])
+        rc, out = script(d, ["OPEN FILE:t.hdf 0", "RESTORE FILE=m.bak"])
+        check("script RESTORE on an MBR+RDB disk names block 1",
+              rc == 0 and "Block 1 written" in out and data(t) == before, out[-300:])
+        rc, out = cli(d, "t.hdf", "RESTOREEXT=m.erdb FORCE")
+        check("CLI RESTOREEXT on an MBR+RDB disk still works",
+              rc == 0 and data(t) == before, out[-300:])
+    attempt("badinput: restore on MBR+RDB", a_mbr)
+
+    def a_script():
+        restore_files()
+        before = data(t)
+        for cmd in ("RESTORE FILE=junk.bak", "RESTORE FILE=far.bak",
+                    "RESTOREEXT FILE=lo.erdb", "RESTOREEXT FILE=long.erdb",
+                    "RESTOREEXT FILE=nordsk.erdb"):
+            rc, out = script(d, ["OPEN FILE:t.hdf 0", cmd])
+            check("script %s: error with FORCE, nothing written" % cmd,
+                  rc != 0 and "line 2" in out and data(t) == before, out[-300:])
+            rc, out = script(d, ["OPEN FILE:t.hdf 0", cmd], extra="DRYRUN")
+            check("script %s: DRYRUN reports the error too" % cmd,
+                  rc != 0 and data(t) == before, out[-300:])
+        rc, out = script(d, ["OPEN FILE:t.hdf 0", "RESTORE FILE=ok.bak",
+                             "RESTOREEXT FILE=ok.erdb"])
+        check("script RESTORE + RESTOREEXT of real backups still work",
+              rc == 0 and "Block 0 written" in out and data(t) == before, out[-300:])
+    attempt("badinput: script restore", a_script)
+
+    def a_gui():
+        restore_files()
+        before = data(t)
+        for item, f in ((1, "junk.bak"), (1, "far.bak"),
+                        (4, "lo.erdb"), (4, "long.erdb"), (4, "nordsk.erdb")):
+            rc, out = gui(d, gui_open("t.hdf") + [
+                "menu 1 %d" % item, "expect WARNING", "gadid 1",
+                "expect Select", "set 3 " + f,
+                "expect Nothing was written", "dump", "gadid 1"])
+            check("GUI restore (menu item %d) of %s: refused, nothing written" % (item, f),
+                  rc == 0 and data(t) == before, out[-500:])
+        rc, out = gui(d, gui_open("t.hdf") + [
+            "menu 1 1", "expect WARNING", "gadid 1", "expect Select",
+            "set 3 ok.bak", "expect to block 0 of", "gadid 1",
+            "expect restored to block 0", "gadid 1"])
+        check("GUI Restore RDB Block of a real backup still works, names block 0",
+              rc == 0 and data(t) == before, out[-500:])
+        rc, out = gui(d, gui_open("t.hdf") + [
+            "menu 1 4", "expect WARNING", "gadid 1", "expect Select",
+            "set 3 ok.erdb", "expect LAST CHANCE", "gadid 1",
+            "expect restored", "gadid 1"])
+        check("GUI Extended Restore of a real backup still works",
+              rc == 0 and data(t) == before, out[-500:])
+    if os.path.exists(GUI):
+        attempt("badinput: GUI restore", a_gui)
+
+
 def main():
     if not os.path.exists(CLI):
         sys.exit("missing %s - run: make linux" % CLI)
@@ -1005,6 +1152,7 @@ def main():
         group_blockranges(d)
         group_livehandler(d)
         group_pcparts(d)
+        group_badinput(d)
     finally:
         shutil.rmtree(d, ignore_errors=True)
     print("ALL PASS" if fails == 0 else "%d FAILED" % fails)

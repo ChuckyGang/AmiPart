@@ -280,8 +280,12 @@ BACKUP <file>
   Example:  AmiPart DEV uaehf.device:3 BACKUP ram:rdb.bak
 
 RESTORE <file>
-  Restore a single-block backup to block 0.  Two Y/N questions
-  are asked before writing (FORCE auto-answers both).
+  Restore a single-block backup (a BACKUP file).  The file must be an
+  RDB header: an RDSK block with a valid checksum.  It is written to the
+  block the header itself names (rdb_RDBBlocksLo: block 0, or block 1 on
+  a disk with a PC partition table) - the questions and the progress
+  line show that block.  Any other file is refused, also with FORCE.
+  Two Y/N questions are asked before writing (FORCE auto-answers both).
 
   Example:  AmiPart DEV uaehf.device:3 RESTORE ram:rdb.bak
             AmiPart DEV uaehf.device:3 RESTORE ram:rdb.bak FORCE
@@ -295,8 +299,12 @@ BACKUPEXT <file>
 
 RESTOREEXT <file>
   Restore an extended backup (ERDB format).  Validates magic,
-  version and block-size before writing.  Two Y/N questions
-  (FORCE auto-answers both).
+  version and block-size before writing.  The first saved block must be
+  an RDB header (RDSK, valid checksum) that names the block the file
+  says it starts at (0-15), and all saved blocks must lie inside the
+  area that RDB reserves for itself (before its first partition
+  cylinder) and on the disk; a file that fails this is refused, also
+  with FORCE.  Two Y/N questions (FORCE auto-answers both).
 
   Example:  AmiPart DEV uaehf.device:3 RESTOREEXT ram:rdb_ext.bak
             AmiPart DEV uaehf.device:3 RESTOREEXT ram:rdb_ext.bak FORCE
@@ -763,8 +771,11 @@ BACKUPEXT FILE=<path>
     VERIFYEXT FILE=ram:disk0.erdb    ; confirm what's on disk
 
 RESTORE FILE=<path>
-  Write a single-block BACKUP file to block 0 of the open device.
-  The file size must equal the device block size.  The in-memory RDB is
+  Write a single-block BACKUP file back to the open device.  The file
+  size must equal the device block size and the file must be an RDB
+  header (RDSK block with a valid checksum); it is written to the block
+  the header names (block 0, or 1 on a disk with a PC partition table).
+  Anything else is an error, also with FORCE.  The in-memory RDB is
   re-read from disk afterwards; a reboot is required before the OS sees
   the restored layout.  In DRYRUN mode, validates the file and writes
   nothing.
@@ -772,7 +783,10 @@ RESTORE FILE=<path>
 RESTOREEXT FILE=<path>
   Restore a full ERDB backup (all RDB blocks) to the open device.  The
   backup's block size must match the device and the file must pass the
-  built-in corruption checks.  The in-memory RDB is re-read afterwards;
+  built-in corruption checks: its first block must be an RDB header that
+  names the block the file starts at, and every block must lie inside
+  that RDB's reserved area (FORCE does not override this).  The
+  in-memory RDB is re-read afterwards;
   reboot required.  In DRYRUN mode, validates the file and writes nothing.
 
 GROW <drive> <size[KMG]|END> [NOUNMOUNT]

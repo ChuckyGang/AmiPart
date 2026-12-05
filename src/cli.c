@@ -543,18 +543,6 @@ static BOOL cli_parse_high(const char *s, ULONG low, ULONG hi_cyl,
 
 static BOOL s_force_all = FALSE;   /* FORCE/S on the command line */
 
-/* Block a saved RDSK belongs at: its own rdb_RDBBlocksLo (1 on an MBR+RDB
-   disk), never blindly block 0 - that would overwrite the MBR and leave the
-   header at a block its own fields do not describe. */
-static ULONG rdsk_home_block(const UBYTE *blk)
-{
-    const struct RigidDiskBlock *r = (const struct RigidDiskBlock *)blk;
-    if (BE32R(r->rdb_ID) == IDNAME_RIGIDDISK &&
-        BE32R(r->rdb_RDBBlocksLo) < RDB_SCAN_LIMIT)
-        return BE32R(r->rdb_RDBBlocksLo);
-    return 0;
-}
-
 /* RDB_Read + the truncated-chain warning (see rdb.h chain_truncated).
    FORCE acknowledges the warning so a later write is allowed. */
 static BOOL cli_read_rdb(struct BlockDev *bd, struct RDBInfo *rdb)
@@ -1221,6 +1209,7 @@ static LONG cmd_restore(const char *devname, ULONG unit,
     UBYTE *buf;
     BPTR   fh;
     LONG   fsize;
+    ULONG  home = 0;
     LONG   rc = RETURN_ERROR;
 
     cli_puts(GS(MSG_CLI_RESTORE_WARNING));
@@ -1258,12 +1247,23 @@ static LONG cmd_restore(const char *devname, ULONG unit,
     }
     Close(fh); fh = 0;
 
-    DP_SNPRINTF(outbuf, GS(MSG_CLI_LAST_CHANCE_BLOCK0),
-            devname, unit);
+    /* Only an RDSK block goes back, and only to the block it names. */
+    {
+        static char why[200];
+        if (!RDB_RestoreCheck(bd, buf, FALSE, 0, 1, &home, why, sizeof(why))) {
+            DP_SNPRINTF(outbuf, GS(MSG_CLI_RESTORE_REFUSED_FMT), why);
+            cli_puts(outbuf);
+            goto restore_done;
+        }
+    }
+
+    DP_SNPRINTF(outbuf, GS(MSG_CLI_LAST_CHANCE_BLOCKN_FMT),
+            (unsigned long)home, devname, unit);
     if (!ask_yn(outbuf, force)) { cli_puts(GS(MSG_CLI_ABORTED)); rc = RETURN_OK; goto restore_done; }
 
-    cli_puts(GS(MSG_CLI_WRITING_BLOCK0));
-    if (!BlockDev_WriteBlock(bd, rdsk_home_block(buf), buf))
+    DP_SNPRINTF(outbuf, GS(MSG_CLI_WRITING_BLOCKN_FMT), (unsigned long)home);
+    cli_puts(outbuf);
+    if (!BlockDev_WriteBlock(bd, home, buf))
         cli_puts(GS(MSG_CLI_FAILED));
     else {
         cli_puts(GS(MSG_CLI_OK));
@@ -1421,9 +1421,23 @@ static LONG cmd_restoreext(const char *devname, ULONG unit,
        geometry and product string with what is on the disk now. */
     {
         UBYTE *first = (UBYTE *)AllocVec(block_size, MEMF_PUBLIC | MEMF_CLEAR);
-        if (first) {
+        if (!first) { cli_puts(GS(MSG_CLI_OUT_OF_MEMORY)); goto restoreext_done; }
+        {
             BOOL same = TRUE;
-            if (Read(fh, first, (LONG)block_size) == (LONG)block_size) {
+            static char why[200];
+            /* The header's block numbers are only believed when the saved
+               RDSK itself agrees with them (FORCE does not change that). */
+            if (Read(fh, first, (LONG)block_size) != (LONG)block_size) {
+                cli_puts(GS(MSG_CLI_FILE_READ_ERROR));
+                FreeVec(first); goto restoreext_done;
+            }
+            if (!RDB_RestoreCheck(bd, first, TRUE, block_lo, num_blocks,
+                                  NULL, why, sizeof(why))) {
+                DP_SNPRINTF(outbuf, GS(MSG_CLI_RESTORE_REFUSED_FMT), why);
+                cli_puts(outbuf);
+                FreeVec(first); goto restoreext_done;
+            }
+            {
                 if (cli_read_rdb(bd, s_rdb) && s_rdb->valid)
                     same = RDB_SameDisk(first, s_rdb);
                 RDB_FreeCode(s_rdb);

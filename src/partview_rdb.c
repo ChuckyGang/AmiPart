@@ -221,6 +221,7 @@ BOOL rdb_restore_block(struct Window *win, struct BlockDev *bd)
     static char load_path[256];
     BPTR fh;
     LONG fsize;
+    ULONG home = 0;
 
     if (!bd) {
         es.es_StructSize=sizeof(es); es.es_Flags=0;
@@ -305,23 +306,31 @@ BOOL rdb_restore_block(struct Window *win, struct BlockDev *bd)
     }
     Close(fh);
 
+    /* Only an RDSK block goes back, and only to the block it names (its own
+       RDBBlocksLo: 1 on an MBR+RDB disk). */
+    { static char why[200]; static char rmsg[260];
+      if (!RDB_RestoreCheck(bd, buf, FALSE, 0, 1, &home, why, sizeof(why))) {
+          DP_SNPRINTF(rmsg, GS(MSG_RDB_RESTORE_REFUSED_FMT), why);
+          es.es_StructSize=sizeof(es); es.es_Flags=0;
+          es.es_Title=(UBYTE*)GS(MSG_RDB_RESTORE_TITLE);
+          es.es_TextFormat=(UBYTE*)"%s";
+          es.es_GadgetFormat=(UBYTE*)GS(MSG_OK);
+          EasyRequest(win, &es, NULL, (IPTR)rmsg);
+          FreeVec(buf);
+          return FALSE;
+      } }
+
     /* Second confirmation - shown after the file is chosen, names the device */
-    { char msg[160];
-      DP_SNPRINTF(msg, GS(MSG_RDB_LAST_CHANCE_BLOCK0_FMT),
-          bd->devname, (unsigned long)bd->unit);
+    { static char msg[200];
+      DP_SNPRINTF(msg, GS(MSG_RDB_LAST_CHANCE_BLOCKN_FMT),
+          (unsigned long)home, bd->devname, (unsigned long)bd->unit);
       es.es_StructSize=sizeof(es); es.es_Flags=0;
       es.es_Title=(UBYTE*)GS(MSG_RDB_RESTORE_TITLE_FINAL);
-      es.es_TextFormat=(UBYTE*)msg;
+      es.es_TextFormat=(UBYTE*)"%s";
       es.es_GadgetFormat=(UBYTE*)GS(MSG_RDB_WRITE_IT_CANCEL);
-      if (EasyRequest(win, &es, NULL) != 1) { FreeVec(buf); return FALSE; } }
+      if (EasyRequest(win, &es, NULL, (IPTR)msg) != 1) { FreeVec(buf); return FALSE; } }
 
     {
-    /* write the RDSK back where its own RDBBlocksLo says it lives (1 on an
-       MBR+RDB disk) instead of clobbering block 0 */
-    const struct RigidDiskBlock *rr = (const struct RigidDiskBlock *)buf;
-    ULONG home = 0;
-    if (BE32R(rr->rdb_ID) == IDNAME_RIGIDDISK && BE32R(rr->rdb_RDBBlocksLo) < RDB_SCAN_LIMIT)
-        home = BE32R(rr->rdb_RDBBlocksLo);
     if (!BlockDev_WriteBlock(bd, home, buf)) {
         es.es_StructSize=sizeof(es); es.es_Flags=0;
         es.es_Title=(UBYTE*)GS(MSG_RDB_RESTORE_TITLE);
@@ -334,9 +343,9 @@ BOOL rdb_restore_block(struct Window *win, struct BlockDev *bd)
     }
     es.es_StructSize=sizeof(es); es.es_Flags=0;
     es.es_Title=(UBYTE*)GS(MSG_RDB_RESTORE_TITLE);
-    es.es_TextFormat=(UBYTE*)GS(MSG_RDB_BLOCK_RESTORED);
+    es.es_TextFormat=(UBYTE*)GS(MSG_RDB_BLOCK_RESTORED_FMT);
     es.es_GadgetFormat=(UBYTE*)GS(MSG_OK);
-    EasyRequest(win, &es, NULL);
+    EasyRequest(win, &es, NULL, (IPTR)home);
     FreeVec(buf);
     return TRUE;
 }
@@ -613,17 +622,35 @@ BOOL rdb_restore_extended(struct Window *win, struct BlockDev *bd)
         EasyRequest(win, &es, NULL); return FALSE;
     }
 
-    /* Does the backup belong to THIS disk?  Compare its RDSK geometry and
-       product string with the RDB read from the disk. */
+    /* The header's block numbers are only believed when the saved RDSK
+       itself agrees with them.  Then: does the backup belong to THIS disk?
+       Compare its RDSK geometry and product string with the RDB read from
+       the disk. */
     {
         struct RDBInfo *cur = (struct RDBInfo *)AllocVec(sizeof(*cur), MEMF_PUBLIC | MEMF_CLEAR);
         UBYTE *first = (UBYTE *)AllocVec(block_size, MEMF_PUBLIC | MEMF_CLEAR);
-        if (cur && first && RDB_Read(bd, cur) && cur->valid) {
+        static char why[200]; static char rmsg[260];
+        BOOL fine = FALSE;
+        if (first && Read(fh, first, (LONG)block_size) == (LONG)block_size) {
+            fine = RDB_RestoreCheck(bd, first, TRUE, block_lo, num_blocks,
+                                    NULL, why, sizeof(why));
+            DP_SNPRINTF(rmsg, GS(MSG_RDB_RESTORE_REFUSED_FMT), why);
+        } else
+            DP_SNPRINTF(rmsg, "%s", GS(MSG_RDB_READ_ERR_BACKUP));
+        Seek(fh, ERDB_HDR_SZ, OFFSET_BEGINNING);
+        if (!fine) {
+            if (cur) FreeVec(cur);
+            if (first) FreeVec(first);
+            Close(fh);
+            es.es_StructSize=sizeof(es); es.es_Flags=0;
+            es.es_Title=(UBYTE*)GS(MSG_RDB_EXT_RESTORE_TITLE);
+            es.es_TextFormat=(UBYTE*)"%s";
+            es.es_GadgetFormat=(UBYTE*)GS(MSG_OK);
+            EasyRequest(win, &es, NULL, (IPTR)rmsg); return FALSE;
+        }
+        if (cur && RDB_Read(bd, cur) && cur->valid) {
             const struct RDBInfo *rdb = cur;
-            BOOL same = TRUE;
-            if (Read(fh, first, (LONG)block_size) == (LONG)block_size)
-                same = RDB_SameDisk(first, rdb);
-            Seek(fh, ERDB_HDR_SZ, OFFSET_BEGINNING);
+            BOOL same = RDB_SameDisk(first, rdb);
             if (!same) {
                 const struct RigidDiskBlock *r = (const struct RigidDiskBlock *)first;
                 char prod[17]; static char omsg[320];
