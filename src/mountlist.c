@@ -32,15 +32,15 @@ static ULONG pi_sectors(const struct RDBInfo *rdb, const struct PartInfo *pi)
     return (pi->sectors > 0) ? pi->sectors : rdb->sectors;
 }
 
-/* Find a filesystem handler file name in the RDB matching this DosType.
- * Returns the path (e.g. "L:pfs3aio") or NULL when none / handler embedded. */
-static const char *fs_handler_name(const struct RDBInfo *rdb, ULONG dos_type)
+/* Find the filesystem entry in the RDB matching this DosType that names a
+ * handler file (e.g. "L:pfs3aio"); NULL when none / handler embedded. */
+static const struct FSInfo *fs_handler(const struct RDBInfo *rdb, ULONG dos_type)
 {
     UWORD i;
     for (i = 0; i < rdb->num_fs; i++) {
         const struct FSInfo *fi = &rdb->filesystems[i];
         if (fi->dos_type == dos_type && fi->fs_name[0] != '\0')
-            return fi->fs_name;
+            return fi;
     }
     return NULL;
 }
@@ -65,7 +65,7 @@ BOOL MountList_Write(BPTR fh, const struct RDBInfo *rdb,
 
     for (i = 0; i < rdb->num_parts; i++) {
         const struct PartInfo *pi = &rdb->parts[i];
-        const char *fsname;
+        const struct FSInfo *fsi;
 
         /* Partition key, e.g. "DH0:" */
         DP_SNPRINTF(line, "%s:\n", pi->drive_name);
@@ -113,11 +113,22 @@ BOOL MountList_Write(BPTR fh, const struct RDBInfo *rdb,
             ok &= ml_puts(fh, line);
         }
 
-        fsname = fs_handler_name(rdb, pi->dos_type);
-        if (fsname) {
-            DP_SNPRINTF(line, "    FileSystem      = %s\n", fsname);
+        fsi = fs_handler(rdb, pi->dos_type);
+        if (fsi) {
+            DP_SNPRINTF(line, "    FileSystem      = %s\n", fsi->fs_name);
             ok &= ml_puts(fh, line);
             ok &= ml_puts(fh, "    GlobVec         = -1\n");
+            /* The handler's stack size and priority as the RDB entry gives
+               them (0 = not given there: Mount's own default applies). */
+            if (fsi->stack_size) {
+                DP_SNPRINTF(line, "    StackSize       = %lu\n",
+                            (unsigned long)fsi->stack_size);
+                ok &= ml_puts(fh, line);
+            }
+            if (fsi->priority) {
+                DP_SNPRINTF(line, "    Priority        = %ld\n", (long)fsi->priority);
+                ok &= ml_puts(fh, line);
+            }
         }
 
         ok &= ml_puts(fh, "    Mount           = 1\n");

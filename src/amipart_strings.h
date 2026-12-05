@@ -1719,8 +1719,10 @@
 #define MSG_PV_BLOCKBYTES_BODY_FMT   1713
 #define MSG_CLI_BADB_LOST_FMT        1714
 #define MSG_PV_BADB_LOST_BODY_FMT    1715
+#define MSG_FS_NOT_LOADFILE          1716
+#define MSG_ATA_CAPACITY_S_FMT       1717
 
-#define MSG_COUNT 1716
+#define MSG_COUNT 1718
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3448,5 +3450,7 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1713 MSG_PV_BLOCKBYTES_BODY_FMT */ "The RDSK at block %lu of %s unit %lu\nis for %lu-byte blocks.\n\nAmiPart only handles 512-byte blocks and does\nNOT read this table: the disk is shown as having\nno RDB.  Creating a new table would replace it.",
     /* 1714 MSG_CLI_BADB_LOST_FMT */ "WARNING: the bad-block list (block %lu) was in the way of the larger table and is no longer in the RDB. Run the bad block scan again to record it.\n",
     /* 1715 MSG_PV_BADB_LOST_BODY_FMT */ "The bad-block list (block %lu) was in the way\nof the larger table and is no longer in the RDB.\n\nRun the bad block scan again to record it.",
+    /* 1716 MSG_FS_NOT_LOADFILE */ "This is not an AmigaDOS load file (no hunk\nheader $000003F3): not a filesystem handler.",
+    /* 1717 MSG_ATA_CAPACITY_S_FMT */ "  %s LBA sectors = %s  (%s)",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

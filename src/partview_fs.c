@@ -257,6 +257,18 @@ static BOOL fs_load_file(struct Window *win, const char *path, struct FSInfo *fi
         return FALSE;
     }
     Close(fh);
+    /* Same rule as ADDFS on the command line and in scripts: the boot ROM
+       LoadSegs this from the RDB, so anything that is not an AmigaDOS load
+       file is refused here rather than at the next reboot. */
+    if (!RDB_IsLoadFile(code, (ULONG)fsize)) {
+        FreeVec(code);
+        es.es_StructSize=sizeof(es); es.es_Flags=0;
+        es.es_Title=(UBYTE*)GS(MSG_FS_ERROR_TITLE);
+        es.es_TextFormat=(UBYTE*)GS(MSG_FS_NOT_LOADFILE);
+        es.es_GadgetFormat=(UBYTE*)GS(MSG_OK);
+        EasyRequest(win, &es, NULL);
+        return FALSE;
+    }
     if (fi->code) FreeVec(fi->code);
     fi->code      = code;
     fi->code_size = (ULONG)fsize;

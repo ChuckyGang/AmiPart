@@ -548,6 +548,33 @@ DAMAGED RDB CHAINS
   block are not in memory and would be dropped.  Take a BACKUPEXT, repair
   or restore, or add FORCE to write anyway.
 
+  The same WARNING / refusal / FORCE applies to an RDB that carries
+  drive-init code (rdb_DriveInit): AmiPart cannot keep it, and a write
+  removes it from the table.
+
+TABLES FROM OTHER TOOLS
+  Everything in an existing table that AmiPart has no setting for is
+  written back as it was read: host id, interleave, park / precomp /
+  reduced-write cylinder, step rate, auto-park, reserved fields, longer
+  DosEnvec tables, and the task fields and GlobalVec of a filesystem
+  entry.  Only a table created by INIT gets AmiPart's own defaults.
+
+  An RDSK whose block size (rdb_BlockBytes) is not 512 is NOT read: a
+  WARNING is printed and the disk is treated as having no RDB.
+
+  If a bad-block list in the RDB lies where a table with more entries
+  needs room, the write goes ahead and a WARNING says that the list is no
+  longer in the RDB (run the GUI's Bad Block Scan again to record it).
+
+DISKS LARGER THAN 2 TB
+  Block numbers are 32 bits (4294967295 blocks of 512 bytes = 2 TB).
+  Commands that have to cover the whole disk refuse a larger one instead
+  of working on its first 2 TB and calling that the disk: IMAGEOUT,
+  COPYDISK, BADBLOCKS (and the GUI's Bad Block Scan) and RESCUE.
+  MOVE, GROW and SHRINK refuse a partition that reaches past block
+  4294967295.  CLEARRDB still clears the start of such a disk, but cannot
+  reach a backup GPT at its end and says so.
+
 SCRIPT <file> [DRYRUN] [FORCE]
   Read and execute commands from a text file, one per line.
   Comments start with # or ;.  Blank lines are ignored.

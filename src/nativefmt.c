@@ -248,21 +248,25 @@ static BOOL ffs_format(struct BlockDev *bd, const struct RDBInfo *rdb,
     /* 2. Bitmap blocks.  Block k covers bits [k*bpbm, (k+1)*bpbm). */
     for (k = 0; k < num_bm; k++) {
         ULONG lo = k * bpbm;                       /* first bit in this block */
-        ULONG b;
+        ULONG first = reserved + lo;               /* first block it covers */
+        ULONG last  = first + (bpbm - 1);          /* last one              */
+        ULONG b, from, to, rel, idx;
         memset(buf, 0xFF, eff_bsz);                /* all free (incl. tail) */
-        for (b = root; b <= used_last + 1; b++) {
-            ULONG off, rel, idx;
-            if (b > used_last) {                   /* the dircache block */
-                if (!dircache) break;
-                b = dc_blk;
-            }
-            off = b - reserved;
-            if (off >= lo && off < lo + bpbm) {
-                rel = off - lo;
-                idx = 1 + rel / 32;
-                put32(buf, idx, get32(buf, idx) & ~(1UL << (rel % 32)));
-            }
-            if (b == dc_blk) break;
+        /* Used: root .. used_last, and the dircache block.  Only the part
+           of that run inside this bitmap block is visited (walking the
+           whole run for every block took num_bm * num_bm steps). */
+        from = (root > first) ? root : first;
+        to   = (used_last < last) ? used_last : last;
+        if (last < first) to = used_last;          /* range wraps: no upper bound */
+        for (b = from; b <= to && b >= from; b++) {
+            rel = b - first;
+            idx = 1 + rel / 32;
+            put32(buf, idx, get32(buf, idx) & ~(1UL << (rel % 32)));
+        }
+        if (dircache && dc_blk >= first && dc_blk - first < bpbm) {
+            rel = dc_blk - first;
+            idx = 1 + rel / 32;
+            put32(buf, idx, get32(buf, idx) & ~(1UL << (rel % 32)));
         }
         put32(buf, 0, 0);
         put32(buf, 0, blk_checksum(buf, nlongs));

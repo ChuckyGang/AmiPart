@@ -2153,20 +2153,20 @@ ULONG RDB_IntegrityCheck(struct BlockDev *bd, const struct RDBInfo *rdb,
             if (lseg_count >= MAX_LSEG_BLOCKS) {
                 IC_ERRLINE(GS(MSG_RDBC_LSEG_EXCEEDS),
                            (unsigned)MAX_LSEG_BLOCKS);
-                errors++; break;
+                break;
             }
             if (chain_seen(lseg_seen, &lseg_seen_n, lseg_blk)) {
                 IC_ERRLINE(GS(MSG_RDBC_LSEG_LOOP), lseg_blk);
-                errors++; break;
+                break;
             }
             if (!BlockDev_ReadBlock(bd, lseg_blk, buf)) {
                 IC_ERRLINE(GS(MSG_RDBC_LSEG_READ_FAILED), lseg_blk);
-                errors++; break;
+                break;
             }
             if (BE32R(buf[0]) != IDNAME_LOADSEG) {
                 IC_ERRLINE(GS(MSG_RDBC_LSEG_ID_WRONG),
                            lseg_blk, BE32R(buf[0]));
-                lseg_bad++; errors++; break;
+                lseg_bad++; break;
             }
             {
                 ULONG sl = BE32R(buf[1]);

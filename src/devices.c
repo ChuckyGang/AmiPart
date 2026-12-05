@@ -415,7 +415,7 @@ void Devices_GetUnitsForName(const char *devname, struct UnitList *ul,
     }
 
     rdb = (struct RDBInfo *)AllocVec(sizeof(*rdb), MEMF_PUBLIC | MEMF_CLEAR);
-    if (!rdb) return;
+    if (!rdb) { proc->pr_WindowPtr = saved_winptr; return; }
 
     for (unit = 0; unit <= max_unit; unit++) {
         struct BlockDev  *bd;

@@ -2250,6 +2250,53 @@ def group_lastbatch(d):
                   rc == 0 and "bad-block list (block %d)" % bb in out, out[-300:])
     attempt("lastbatch: bad-block list in the way", r_badb)
 
+    # ---- 5. small leftovers -----------------------------------------------
+    def l_leftovers():
+        p = foreign_image("lo.hdf")            # one FSHD for PFS3 with rt.bin
+        bl = blocks(p)
+        fb = find(bl, b"FSHD")[0]
+        raw = bytearray(bl[fb])
+        raw[172:172 + 84] = b"L:rtfs".ljust(84, b"\0")   # fhb_FileSysName
+        L = longs(bytes(raw))
+        L[15], L[16] = 4096, 5                 # fhb_StackSize, fhb_Priority
+        put_block(p, fb, L)
+        rc, out = cli(d, "lo.hdf", "MOUNTLIST=ml.txt")
+        ml = data(os.path.join(d, "ml.txt")).decode("latin-1")
+        dh1 = ml[ml.find("DH1:"):]
+        check("mount list carries StackSize / Priority of the filesystem entry",
+              rc == 0 and "StackSize       = 4096" in dh1 and "Priority        = 5" in dh1
+              and "StackSize" not in ml[:ml.find("DH1:")], ml[-500:])
+
+        # an LSEG block with a wrong ID is ONE error, not two
+        lb = find(bl, b"LSEG")[0]
+        with open(p, "r+b") as f:
+            f.seek(lb * 512)
+            f.write(b"XSEG")
+        rc, out = cli(d, "lo.hdf", "CHECK")
+        check("CHECK counts a bad LSEG block once",
+              "(1 error(s))" in out, out[-400:])
+
+        if have_gui:
+            with open(os.path.join(d, "text.txt"), "wb") as f:
+                f.write(b"this is not a filesystem handler\n" * 20)
+            make_plain_image(d, "lo.hdf")
+            rc, out = gui(d, gui_open("lo.hdf") + [
+                "gadid 6", "gadid 3", "expect Add FileSystem Driver",
+                "set 1 0x41424301", "set 2 " + os.path.join(d, "text.txt"),
+                "gadid 4", "expect not an AmigaDOS load file", "gadid 1",
+                "gadid 5", "dump"])
+            check("GUI Add FileSystem refuses a file that is not a load file",
+                  rc == 0 and "0x41424301" not in out[out.rfind("DUMP window"):],
+                  out[-500:])
+            # a disk above 2 TB: the scan refuses instead of scanning a part
+            subprocess.run(["truncate", "-s", "2300G", os.path.join(d, "lo.hdf")],
+                           check=True)
+            rc, out = gui(d, gui_open("lo.hdf") + ["menu 2 1", "expect Bad Block Scan", "dump"])
+            os.remove(os.path.join(d, "lo.hdf"))
+            check("GUI Bad Block Scan refuses a disk above 2 TB",
+                  rc == 0 and "2 TB" in out[out.rfind("DUMP window"):], out[-400:])
+    attempt("lastbatch: small leftovers", l_leftovers)
+
 
 def main():
     if not os.path.exists(CLI):

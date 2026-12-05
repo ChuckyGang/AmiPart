@@ -3208,6 +3208,15 @@ void bad_block_scan(struct Window *win, struct BlockDev *bd,
     }
 
     /* Determine total block count */
+    if (bd->block_size > 0 &&
+        bd->total_bytes / bd->block_size > 0xFFFFFFFFULL) {
+        /* a truncated count would scan part of the disk and call it all
+           (same refusal as BADBLOCKS on the command line) */
+        es.es_TextFormat   = (UBYTE *)GS(MSG_IC_OVER_2TB);
+        es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+        EasyRequest(win, &es, NULL);
+        return;
+    }
     if (bd->total_bytes > 0 && bd->block_size > 0)
         total_blks = (ULONG)(bd->total_bytes / bd->block_size);
     if (total_blks == 0 && rdb && rdb->valid)

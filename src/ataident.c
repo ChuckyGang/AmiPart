@@ -157,9 +157,14 @@ void ATA_IdentPrint(const struct AtaIdent *id, AtaEmitFn emit, void *ctx)
     emit(ctx, line);
 
     if (id->lba_sectors) {
+        /* a 48-bit count does not fit %lu: printed as decimal text */
+        char  dec[24];
+        UWORD n = sizeof(dec) - 1;
+        UQUAD v = id->lba_sectors;
         FormatSize(id->lba_sectors * 512ULL, sz);
-        DP_SNPRINTF(line, GS(MSG_ATA_CAPACITY_FMT),
-                (unsigned long)id->lba_sectors, sz,
+        dec[n] = '\0';
+        do { dec[--n] = (char)('0' + (UWORD)(v % 10)); v /= 10; } while (v && n);
+        DP_SNPRINTF(line, GS(MSG_ATA_CAPACITY_S_FMT), dec + n, sz,
                 id->lba48 ? GS(MSG_ATA_LBA48) : GS(MSG_ATA_LBA28));
         emit(ctx, line);
     }
