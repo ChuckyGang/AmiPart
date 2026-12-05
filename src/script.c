@@ -2052,7 +2052,8 @@ enum { GROW_FS_NONE, GROW_FS_FFS, GROW_FS_SFS, GROW_FS_PFS };
 /* Progress callback: indent and print each step the grow reports. */
 static void script_grow_progress(void *ud, const char *msg)
 {
-    char buf[96];
+    /* room for a whole engine message (see cli_grow_progress) */
+    static char buf[ENGINE_ERRBUF_SIZE + 16];
     (void)ud;
     DP_SNPRINTF(buf, GS(MSG_SCR_GROW_STEP_FMT), msg);
     sc_puts(buf);
@@ -2205,6 +2206,7 @@ static LONG do_grow(ULONG ln, char **tok, UWORD ntok)
         }
     }
 
+    s_msg[0] = '\0';      /* what the engine leaves here is its message */
     switch (fskind) {
         case GROW_FS_SFS:
             ok = SFS_GrowPartition(s_st->bd, &s_st->rdb, pi, old_hi, 0,
@@ -2234,6 +2236,9 @@ static LONG do_grow(ULONG ln, char **tok, UWORD ntok)
         sc_puts(s_msg);
         return RETURN_ERROR;
     }
+    /* Success can come with a message: the engine's summary and any
+       WARNING about a step after its commit point (see cli.c). */
+    if (s_msg[0]) { sc_puts(s_msg); sc_puts("\n"); }
 
     /* Write the RDB now so the on-disk geometry matches the grown FS. */
     script_grow_progress(NULL, GS(MSG_GROW_PROG_WRITING_RDB));
@@ -2467,6 +2472,7 @@ static LONG do_shrink(ULONG ln, char **tok, UWORD ntok)
         }
     }
 
+    s_msg[0] = '\0';
     ok = (fskind == GROW_FS_PFS)
          ? PFS_ShrinkPartition(s_st->bd, &s_st->rdb, pi, old_hi,
                                s_msg, script_grow_progress, NULL)
@@ -2486,6 +2492,7 @@ static LONG do_shrink(ULONG ln, char **tok, UWORD ntok)
         sc_puts(s_msg);
         return RETURN_ERROR;
     }
+    if (s_msg[0]) { sc_puts(s_msg); sc_puts("\n"); }
 
     script_grow_progress(NULL, GS(MSG_GROW_PROG_WRITING_RDB));
     sc_puts(GS(MSG_SCR_WRITING_RDB));

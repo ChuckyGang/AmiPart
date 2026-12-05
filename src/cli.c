@@ -1704,7 +1704,9 @@ enum { CLI_GROW_FFS = 1, CLI_GROW_SFS, CLI_GROW_PFS };
 
 static void cli_grow_progress(void *ud, const char *msg)
 {
-    char buf[96];
+    /* room for a whole engine message: a post-commit warning is sent here
+       too and must not be cut (static: off the stack) */
+    static char buf[ENGINE_ERRBUF_SIZE + 16];
     (void)ud;
     DP_SNPRINTF(buf, GS(MSG_SCR_GROW_STEP_FMT), msg);
     cli_puts(buf);
@@ -1856,6 +1858,7 @@ static LONG cmd_grow(const char *devname, ULONG unit, BOOL force,
         }
     }
 
+    outbuf[0] = '\0';     /* what the engine leaves here is its message */
     switch (fskind) {
         case CLI_GROW_SFS:
             ok = SFS_GrowPartition(bd, s_rdb, pi, old_hi, 0,
@@ -1883,6 +1886,10 @@ static LONG cmd_grow(const char *devname, ULONG unit, BOOL force,
         cli_puts(outbuf);
         RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_ERROR;
     }
+    /* Success can come with a message: the engine's summary and any
+       WARNING about a step after its commit point.  The resize stands and
+       the table is written below - but the user must see it. */
+    if (outbuf[0]) { cli_puts(outbuf); cli_puts("\n"); }
 
     cli_grow_progress(NULL, GS(MSG_GROW_PROG_WRITING_RDB));
     cli_puts(GS(MSG_CLI_WRITING_RDB));
@@ -2175,6 +2182,7 @@ static LONG cmd_shrink(const char *devname, ULONG unit, BOOL force,
         }
     }
 
+    outbuf[0] = '\0';
     ok = (fskind == CLI_GROW_PFS)
          ? PFS_ShrinkPartition(bd, s_rdb, pi, old_hi,
                                outbuf, cli_grow_progress, NULL)
@@ -2194,6 +2202,8 @@ static LONG cmd_shrink(const char *devname, ULONG unit, BOOL force,
         cli_puts(outbuf);
         RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_ERROR;
     }
+    /* a WARNING from after the engine's commit point (see cmd_grow) */
+    if (outbuf[0]) { cli_puts(outbuf); cli_puts("\n"); }
 
     cli_grow_progress(NULL, GS(MSG_GROW_PROG_WRITING_RDB));
     cli_puts(GS(MSG_CLI_WRITING_RDB));

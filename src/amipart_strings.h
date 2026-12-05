@@ -1690,8 +1690,27 @@
 #define MSG_PV_FS_AHEAD_BODY         1684
 #define MSG_PV_UNDO_FS_AHEAD_BODY    1685
 #define MSG_RDB_BADB_NOT_RDSK_FMT    1686
+#define MSG_RSZ_NOT_LARGER_FMT       1687
+#define MSG_RSZ_UNDO_WARN            1688
+#define MSG_RSZ_IN_USE_FMT           1689
+#define MSG_PFS_DISKSIZE_MISMATCH_FMT 1690
+#define MSG_SFS_SIZE_LARGER_FMT      1691
+#define MSG_SFS_POSTCOMMIT_WARN      1692
+#define MSG_SFS_READBACK_WARN        1693
+#define MSG_FFS_RP_UNREADABLE        1694
+#define MSG_FFS_RP_NOT_HEADER        1695
+#define MSG_FFS_RP_BAD_CHECKSUM      1696
+#define MSG_FFS_RP_OTHER_PARENT      1697
+#define MSG_FFS_RP_CHAIN_LOOPS       1698
+#define MSG_FFS_RP_OUTSIDE           1699
+#define MSG_FFS_RP_UNWRITABLE        1700
+#define MSG_FFS_RP_ENTRY_FMT         1701
+#define MSG_FFS_BM_CHAIN_LOOPS_FMT   1702
+#define MSG_FFS_BM_PTR_OUTSIDE_FMT   1703
+#define MSG_FFS_TWO_ROOTS_FMT        1704
+#define MSG_FFS_RP_SKIPPED_WARN_FMT  1705
 
-#define MSG_COUNT 1687
+#define MSG_COUNT 1706
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3390,5 +3409,24 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1684 MSG_PV_FS_AHEAD_BODY */ "A filesystem was already resized or moved on the disk,\nbut the partition table could not be written.\n\nIf you leave now, the table on disk still shows the old\nsize or place and that partition's data will not be\nreadable (DATA LOSS).\n\nWrite the partition table now?",
     /* 1685 MSG_PV_UNDO_FS_AHEAD_BODY */ "A filesystem was already resized or moved on the disk,\nbut the partition table could not be written.\n\nUndo reloads the OLD table from the disk: that\npartition's data will not be readable (DATA LOSS).\nUse Write instead if you can.\n\nReally undo?",
     /* 1686 MSG_RDB_BADB_NOT_RDSK_FMT */ "Block %lu does not hold a valid RDSK: the partition table\non disk is not the one shown. Nothing was changed there.",
+    /* 1687 MSG_RSZ_NOT_LARGER_FMT */ "New size (%lu blocks) is not larger than the filesystem (%lu blocks).",
+    /* 1688 MSG_RSZ_UNDO_WARN */ "\nWARNING: could not undo all changes - check the volume.",
+    /* 1689 MSG_RSZ_IN_USE_FMT */ "%s is in use and cannot be locked for the resize.",
+    /* 1690 MSG_PFS_DISKSIZE_MISMATCH_FMT */ "PFS3 disksize (%lu) does not match the partition (%lu blocks).\nThe volume and the partition table disagree.",
+    /* 1691 MSG_SFS_SIZE_LARGER_FMT */ "SFS size (%lu blocks) is larger than the partition (%lu blocks).",
+    /* 1692 MSG_SFS_POSTCOMMIT_WARN */ "WARNING: free-block count or old root block not updated - run SFScheck.",
+    /* 1693 MSG_SFS_READBACK_WARN */ "WARNING: the new SFS root block could not be read back - run SFScheck.",
+    /* 1694 MSG_FFS_RP_UNREADABLE */ "cannot be read",
+    /* 1695 MSG_FFS_RP_NOT_HEADER */ "is not a header block",
+    /* 1696 MSG_FFS_RP_BAD_CHECKSUM */ "has a bad checksum",
+    /* 1697 MSG_FFS_RP_OTHER_PARENT */ "names another parent directory",
+    /* 1698 MSG_FFS_RP_CHAIN_LOOPS */ "is on a hash chain that loops",
+    /* 1699 MSG_FFS_RP_OUTSIDE */ "lies outside the volume",
+    /* 1700 MSG_FFS_RP_UNWRITABLE */ "cannot be written",
+    /* 1701 MSG_FFS_RP_ENTRY_FMT */ "Root directory entry at block %lu %s.\nNothing was changed - repair the volume first.",
+    /* 1702 MSG_FFS_BM_CHAIN_LOOPS_FMT */ "Bitmap extension chain loops or is longer than %u blocks.",
+    /* 1703 MSG_FFS_BM_PTR_OUTSIDE_FMT */ "Bitmap pointer %lu lies outside the volume (%lu blocks).",
+    /* 1704 MSG_FFS_TWO_ROOTS_FMT */ "Two root blocks found (%lu from the partition size, %lu in the boot block)\nand the volume is empty: cannot tell which one is current.",
+    /* 1705 MSG_FFS_RP_SKIPPED_WARN_FMT */ "WARNING: %lu root directory entries not updated (block %lu) - check the volume.",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

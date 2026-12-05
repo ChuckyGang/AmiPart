@@ -1989,6 +1989,67 @@ def group_lastbatch(d):
     if have_gui:
         attempt("lastbatch: Add + Cancel, lost mouse-up", s_addcancel)
 
+    # ---- 3. warnings the resize engines return together with success ----
+    def ffs_image(name):
+        p = os.path.join(d, name)
+        if os.path.exists(p):
+            os.remove(p)
+        for a in ("CREATE SIZE=200M", "INIT NEW FORCE",
+                  "ADDPART NAME=DH0 LOW=2 HIGH=100 TYPE=DOS3 VOLNAME=Sys FORCE"):
+            rc, out = cli(d, name, a)
+            if rc != 0:
+                raise RuntimeError(a + ": " + out[-200:])
+        return p
+
+    def cli_env(img, args, env):
+        p = subprocess.run([CLI, "IMAGE=" + img] + args.split(), cwd=d,
+                           env=dict(os.environ, **env), stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, errors="replace", timeout=300)
+        return p.returncode, p.stdout + p.stderr
+
+    def e_warnings():
+        # The boot block (first block of the partition, device block 2016)
+        # is rewritten after the engines' commit point: failing that write
+        # is a WARNING with success, and the table is still written.
+        bad = {"AMIPART_SHIM_FAILWRITE": "2016-2017"}
+        warn = "Failed to update boot block"
+
+        def final_lines(out):       # lines that are not progress steps
+            return [l for l in out.splitlines() if not l.startswith("    ")]
+        ffs_image("e.hdf")
+        rc, out = cli_env("e.hdf", "GROW DH0 10M FORCE", bad)
+        rc2, out2 = cli(d, "e.hdf", "INFO")
+        check("CLI GROW prints the engine's warning on success",
+              rc == 0 and any(warn in l for l in final_lines(out)) and "2- 120" in out2,
+              "rc=%d %s" % (rc, out[-500:]))
+        ffs_image("e.hdf")
+        rc, out = cli_env("e.hdf", "SHRINK=DH0 SIZE=30M FORCE", bad)
+        rc2, out2 = cli(d, "e.hdf", "INFO")
+        check("CLI SHRINK prints the engine's warning on success",
+              rc == 0 and any(warn in l for l in final_lines(out)) and "2-  " in out2
+              and "2- 100" not in out2, "rc=%d %s %s" % (rc, out[-500:], out2[-200:]))
+        for cmd, tag in (("GROW DH0 10M", "GROW"), ("SHRINK DH0 30M", "SHRINK")):
+            ffs_image("e.hdf")
+            rc, out = script(d, ["OPEN FILE:e.hdf 0", cmd], env=bad)
+            check("script %s prints the engine's warning on success" % tag,
+                  rc == 0 and any(warn in l for l in final_lines(out)),
+                  "rc=%d %s" % (rc, out[-500:]))
+        # a progress / warning line longer than the old 96-byte step buffer
+        ffs_image("e.hdf")
+        rc, out = cli(d, "e.hdf", "GROW DH0 10M FORCE")
+        check("CLI GROW without a fault: success, summary printed, no WARNING",
+              rc == 0 and "new_root=" in out and "WARNING" not in out and warn not in out,
+              out[-400:])
+        if have_gui:
+            ffs_image("e.hdf")
+            rc, out = gui(d, gui_open("e.hdf") + [
+                "lvrow 1 0", "gadid 4", "set 19 150", "gadid 8",
+                "expect Grow Filesystem", "gadid 1", "expect Filesystem Grown", "dump"],
+                env_extra=bad)
+            check("GUI grow shows the engine's warning in the result requester",
+                  rc == 0 and warn in out[out.rfind("Filesystem Grown"):], out[-600:])
+    attempt("lastbatch: engine warnings with success", e_warnings)
+
 
 def main():
     if not os.path.exists(CLI):

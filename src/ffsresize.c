@@ -472,15 +472,15 @@ static BOOL ffs_reparent(struct BlockDev *bd, ULONG part_abs, ULONG spb,
 /* Text for a failed read-only pass over the root directory. */
 static void ffs_reparent_msg(char *err_buf, ULONG blk, int why)
 {
-    static const char *const what[] = {
-        "", "cannot be read", "is not a header block", "has a bad checksum",
-        "names another parent directory", "is on a hash chain that loops",
-        "lies outside the volume", "cannot be written"
+    static const LONG what[] = {
+        0, MSG_FFS_RP_UNREADABLE, MSG_FFS_RP_NOT_HEADER, MSG_FFS_RP_BAD_CHECKSUM,
+        MSG_FFS_RP_OTHER_PARENT, MSG_FFS_RP_CHAIN_LOOPS,
+        MSG_FFS_RP_OUTSIDE, MSG_FFS_RP_UNWRITABLE
     };
     snprintf(err_buf, ENGINE_ERRBUF_SIZE,
-             "Root directory entry at block %lu %s.\n"
-             "Nothing was changed - repair the volume first.",
-             (unsigned long)blk, what[(why >= 1 && why <= 7) ? why : 0]);
+             GS(MSG_FFS_RP_ENTRY_FMT),
+             (unsigned long)blk,
+             (why >= 1 && why <= 7) ? (const char *)GS(what[why]) : "");
 }
 
 /* Collect the bitmap chain: bm_pages[] of the root, then the bm_ext
@@ -513,13 +513,13 @@ static BOOL ffs_read_bm_chain(struct BlockDev *bd, ULONG part_abs, ULONG spb,
             if (ext_blks[i] == ext_blk) loop = TRUE;
         if (loop || ext_count >= MAX_EXT_CHAIN) {
             snprintf(err_buf, ENGINE_ERRBUF_SIZE,
-                     "Bitmap extension chain loops or is longer than %u blocks.",
+                     GS(MSG_FFS_BM_CHAIN_LOOPS_FMT),
                      (unsigned)MAX_EXT_CHAIN);
             return FALSE;
         }
         if (!ffs_ptr_ok(ext_blk, reserved, blocks)) {
             snprintf(err_buf, ENGINE_ERRBUF_SIZE,
-                     "Bitmap pointer %lu lies outside the volume (%lu blocks).",
+                     GS(MSG_FFS_BM_PTR_OUTSIDE_FMT),
                      (unsigned long)ext_blk, (unsigned long)blocks);
             return FALSE;
         }
@@ -554,7 +554,7 @@ static BOOL ffs_check_bm_ptrs(const ULONG *bm_list, ULONG need, ULONG reserved,
         if (!ffs_ptr_ok(bm_list[i], reserved, blocks) ||
             bm_list[i] == root_blk) {
             snprintf(err_buf, ENGINE_ERRBUF_SIZE,
-                     "Bitmap pointer %lu lies outside the volume (%lu blocks).",
+                     GS(MSG_FFS_BM_PTR_OUTSIDE_FMT),
                      (unsigned long)bm_list[i], (unsigned long)blocks);
             return FALSE;
         }
@@ -684,7 +684,7 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
        and "new" blocks would be laid over the existing volume. */
     if (new_blocks <= old_blocks) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE,
-                 "New size (%lu blocks) is not larger than the filesystem (%lu blocks).",
+                 GS(MSG_RSZ_NOT_LARGER_FMT),
                  (unsigned long)new_blocks, (unsigned long)old_blocks);
         goto done;
     }
@@ -944,8 +944,7 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
         }
         if (alt_root != 0 && n_entries == 0) {
             snprintf(err_buf, ENGINE_ERRBUF_SIZE,
-                     "Two root blocks found (%lu from the partition size, %lu in the boot block)\n"
-                     "and the volume is empty: cannot tell which one is current.",
+                     GS(MSG_FFS_TWO_ROOTS_FMT),
                      (unsigned long)root_blk, (unsigned long)alt_root);
             goto done;
         }
@@ -1305,7 +1304,7 @@ BOOL FFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
                                reserved, old_blocks, FFS_RP_FORCE, new_root, 0,
                                NULL, &skipped, NULL, NULL);
             snprintf(warn, sizeof(warn),
-                     "WARNING: %lu root directory entries not updated (block %lu) - check the volume.",
+                     GS(MSG_FFS_RP_SKIPPED_WARN_FMT),
                      (unsigned long)(skipped ? skipped : 1), (unsigned long)bad);
         }
     }
@@ -1416,7 +1415,7 @@ done:
     if (!ok && !committed && undo.n > 0) {
         if (!ffs_undo_rollback(&undo, bd, part_abs, spb))
             ffs_msg_append(err_buf,
-                "\nWARNING: could not undo all changes - check the volume.");
+                GS(MSG_RSZ_UNDO_WARN));
     }
     ffs_undo_free(&undo);
 
@@ -2153,8 +2152,7 @@ BOOL FFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
         }
         if (alt_root != 0 && n_entries == 0) {
             snprintf(err_buf, ENGINE_ERRBUF_SIZE,
-                     "Two root blocks found (%lu from the partition size, %lu in the boot block)\n"
-                     "and the volume is empty: cannot tell which one is current.",
+                     GS(MSG_FFS_TWO_ROOTS_FMT),
                      (unsigned long)root_blk, (unsigned long)alt_root);
             goto done;
         }
@@ -2366,7 +2364,7 @@ BOOL FFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
                                reserved, old_blocks, FFS_RP_FORCE, new_root, 0,
                                NULL, &skipped, NULL, NULL);
             snprintf(warn, sizeof(warn),
-                     "WARNING: %lu root directory entries not updated (block %lu) - check the volume.",
+                     GS(MSG_FFS_RP_SKIPPED_WARN_FMT),
                      (unsigned long)(skipped ? skipped : 1), (unsigned long)bad);
         }
     }
@@ -2411,7 +2409,7 @@ done:
     if (!ok && !committed && undo.n > 0) {
         if (!ffs_undo_rollback(&undo, bd, part_abs, spb))
             ffs_msg_append(err_buf,
-                "\nWARNING: could not undo all changes - check the volume.");
+                GS(MSG_RSZ_UNDO_WARN));
     }
     ffs_undo_free(&undo);
     if (did_inhibit) Inhibit((STRPTR)inh_name, DOSFALSE);

@@ -1007,7 +1007,7 @@ int offer_ffs_grow(struct Window *win, struct BlockDev *bd,
                                    ffs_grow_progress, &prog_ud);
         if (result) {
             struct EasyStruct ok_es;
-            static char ok_msg[512];
+            static char ok_msg[512 + ENGINE_ERRBUF_SIZE];
 
             if (no_unmount) {
                 /* Grown in place. The live handler still holds the OLD
@@ -1155,7 +1155,7 @@ int offer_pfs_grow(struct Window *win, struct BlockDev *bd,
         if (result) {
             BOOL wrote_rdb;
             struct EasyStruct ok_es;
-            static char ok_msg[512];
+            static char ok_msg[512 + ENGINE_ERRBUF_SIZE];
             /* PFS_GrowPartition writes the rootblock but NOT the RDB.  Persist
                the new partition geometry now (as the CLI and SFS paths do):
                if the user reboots before a manual Write, the grown rootblock
@@ -1245,7 +1245,7 @@ int offer_sfs_grow(struct Window *win, struct BlockDev *bd,
         if (result) {
             BOOL wrote_rdb;
             struct EasyStruct ok_es;
-            static char ok_msg[512];
+            static char ok_msg[512 + ENGINE_ERRBUF_SIZE];
             grow_say(&prog_ud, GS(MSG_GROW_PROG_WRITING_RDB), NULL);
             wrote_rdb = RDB_Write(bd, rdb);
             pv_rdb_result = wrote_rdb ? PV_RDB_WRITTEN : PV_RDB_FAILED;
@@ -1459,6 +1459,7 @@ int offer_shrink(struct Window *win, struct BlockDev *bd,
             no_unmount = TRUE;
         }
 
+        errbuf[0] = '\0';
         result = (fskind == 2)
                  ? PFS_ShrinkPartition(bd, rdb, pi, old_hi, errbuf,
                                        ffs_grow_progress, &prog_ud)
@@ -1470,7 +1471,7 @@ int offer_shrink(struct Window *win, struct BlockDev *bd,
 
         if (result) {
             struct EasyStruct ok_es;
-            static char ok_msg[512];
+            static char ok_msg[512 + ENGINE_ERRBUF_SIZE];
             BOOL wrote_rdb;
 
             /* Commit the new envelope NOW - the engines' reversibility
@@ -1511,6 +1512,12 @@ int offer_shrink(struct Window *win, struct BlockDev *bd,
             }
             grow_say(&prog_ud, GS(MSG_GROW_PROG_DONE), NULL);
             if (prog_win) CloseWindow(prog_win);
+            /* a WARNING from after the engine's commit point: the shrink
+               stands, the user is told */
+            if (errbuf[0]) {
+                ULONG l = (ULONG)strlen(ok_msg);
+                snprintf(ok_msg + l, sizeof(ok_msg) - l, "\n\n%s", errbuf);
+            }
 
             ok_es.es_StructSize   = sizeof(ok_es);
             ok_es.es_Flags        = 0;

@@ -460,7 +460,7 @@ BOOL SFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
             }
             if (new_total_ovr > env_sfs || totalblocks > env_sfs) {
                 snprintf(err_buf, ENGINE_ERRBUF_SIZE,
-                         "SFS size (%lu blocks) is larger than the partition (%lu blocks).",
+                         GS(MSG_SFS_SIZE_LARGER_FMT),
                          (unsigned long)(new_total_ovr > env_sfs ? new_total_ovr
                                                                  : totalblocks),
                          (unsigned long)env_sfs);
@@ -475,13 +475,13 @@ BOOL SFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
             if (!sfs_envelope(rdb, pi, old_high_cyl, sfs_phys, &old_env_sfs, NULL) ||
                 totalblocks > old_env_sfs) {
                 snprintf(err_buf, ENGINE_ERRBUF_SIZE,
-                         "SFS size (%lu blocks) is larger than the partition (%lu blocks).",
+                         GS(MSG_SFS_SIZE_LARGER_FMT),
                          (unsigned long)totalblocks, (unsigned long)old_env_sfs);
                 goto done;
             }
             if (new_totalblocks <= totalblocks) {
                 snprintf(err_buf, ENGINE_ERRBUF_SIZE,
-                         "New size (%lu blocks) is not larger than the filesystem (%lu blocks).",
+                         GS(MSG_RSZ_NOT_LARGER_FMT),
                          (unsigned long)new_totalblocks, (unsigned long)totalblocks);
                 goto done;
             }
@@ -1055,8 +1055,7 @@ BOOL SFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     /* A best-effort step after the commit point did not go through: the
        grow stands, the user is told. */
     if (!(old_end_inv & 1) || !objc_updated) {
-        static const char w[] =
-            "WARNING: free-block count or old root block not updated - run SFScheck.";
+        const char *w = (const char *)GS(MSG_SFS_POSTCOMMIT_WARN);
         sfs_msg_append(err_buf, "\n");
         sfs_msg_append(err_buf, w);
         SFS_PROGRESS(w);
@@ -1086,7 +1085,7 @@ done:
             undone = FALSE;
         if (!undone)
             sfs_msg_append(err_buf,
-                "\nWARNING: could not undo all changes - check the volume.");
+                GS(MSG_RSZ_UNDO_WARN));
     }
 
     /* On success: leave partition INHIBITED so SFS cannot flush its stale
@@ -1453,7 +1452,7 @@ BOOL SFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     /* the filesystem must fit the partition it is in now */
     if (totalblocks > old_env_sfs) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE,
-                 "SFS size (%lu blocks) is larger than the partition (%lu blocks).",
+                 GS(MSG_SFS_SIZE_LARGER_FMT),
                  (unsigned long)totalblocks, (unsigned long)old_env_sfs);
         goto done;
     }
@@ -1689,11 +1688,11 @@ BOOL SFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     if (!sfs_read_block(bd, phys_base, 0, sfs_phys, buf_read) ||
         sfs_getl(buf_read, SFS_RB_TOTALBLOCKS) != new_totalblocks) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE,
-                 "WARNING: the new SFS root block could not be read back - run SFScheck.");
+                 "%s", GS(MSG_SFS_READBACK_WARN));
         SFS_SPROG(err_buf);
     } else if (post_fail) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE,
-                 "WARNING: free-block count or old root block not updated - run SFScheck.");
+                 "%s", GS(MSG_SFS_POSTCOMMIT_WARN));
         SFS_SPROG(err_buf);
     }
 
@@ -1714,7 +1713,7 @@ done:
             undone = FALSE;
         if (!undone)
             sfs_msg_append(err_buf,
-                "\nWARNING: could not undo all changes - check the volume.");
+                GS(MSG_RSZ_UNDO_WARN));
     }
     if (did_inhibit) {
         /* flush cycle like the grow: Delay then release */

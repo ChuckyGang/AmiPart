@@ -270,8 +270,7 @@ static BOOL pfs_size_ok(ULONG options, ULONG disksize, ULONG env,
 {
     if ((options & PFS_MODE_SIZEFIELD) && disksize != env) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE,
-                 "PFS3 disksize (%lu) does not match the partition (%lu blocks).\n"
-                 "The volume and the partition table disagree.",
+                 GS(MSG_PFS_DISKSIZE_MISMATCH_FMT),
                  (unsigned long)disksize, (unsigned long)env);
         return FALSE;
     }
@@ -296,7 +295,7 @@ static BOOL pfs_inhibit(const struct PartInfo *pi, char *inh_name,
     }
     if (IoErr() == ERROR_OBJECT_IN_USE) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE,
-                 "%s is in use and cannot be locked for the resize.",
+                 GS(MSG_RSZ_IN_USE_FMT),
                  inh_name);
         return FALSE;
     }
@@ -372,7 +371,7 @@ BOOL PFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
         !pfs_env_blocks(pi->low_cyl, pi->high_cyl, heads, sectors, &new_env) ||
         new_env <= old_env) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE,
-                 "New size (%lu blocks) is not larger than the filesystem (%lu blocks).",
+                 GS(MSG_RSZ_NOT_LARGER_FMT),
                  (unsigned long)new_env, (unsigned long)old_env);
         return FALSE;
     }
