@@ -67,9 +67,9 @@ void image_dump_disk(struct Window *win, struct BlockDev *bd)
         DP_SNPRINTF(body, GS(MSG_IMG_DUMP_LARGE_WARN_FMT), size_str);
         es.es_StructSize=sizeof(es); es.es_Flags=0;
         es.es_Title=(UBYTE*)GS(MSG_IMG_DUMP_WARN_TITLE);
-        es.es_TextFormat=(UBYTE*)body;
+        es.es_TextFormat = (UBYTE *)"%s";
         es.es_GadgetFormat=(UBYTE*)GS(MSG_IMG_CONTINUE_CANCEL);
-        if (EasyRequest(win, &es, NULL) != 1) return;
+        if (EasyRequest(win, &es, NULL, (IPTR)body) != 1) return;
     }
 
     if (!AslBase) {
@@ -131,9 +131,9 @@ void image_dump_disk(struct Window *win, struct BlockDev *bd)
             snprintf(done_msg, sizeof(done_msg), GS(MSG_IMG_DUMP_FAILED_FMT),
                     errbuf[0] ? errbuf : GS(MSG_IMG_UNKNOWN_ERROR));
         }
-        es.es_TextFormat=(UBYTE*)done_msg;
+        es.es_TextFormat = (UBYTE *)"%s";
         es.es_GadgetFormat=(UBYTE*)GS(MSG_OK);
-        EasyRequest(win, &es, NULL);
+        EasyRequest(win, &es, NULL, (IPTR)done_msg);
     }
 }
 
@@ -206,9 +206,9 @@ BOOL image_restore_disk(struct Window *win, struct BlockDev *bd)
               snprintf(done_msg, sizeof(done_msg), GS(MSG_IMG_DEST_MOUNTED_FMT), mn);
               es.es_StructSize=sizeof(es); es.es_Flags=0;
               es.es_Title=(UBYTE*)GS(MSG_IMG_RESTORE_TITLE);
-              es.es_TextFormat=(UBYTE*)done_msg;
+              es.es_TextFormat = (UBYTE *)"%s";
               es.es_GadgetFormat=(UBYTE*)GS(MSG_DC_MOUNTED_GADGETS);
-              if (EasyRequest(win, &es, NULL) != 1) return FALSE;
+              if (EasyRequest(win, &es, NULL, (IPTR)done_msg) != 1) return FALSE;
           } }
         snprintf(prog.title, sizeof(prog.title), GS(MSG_IMG_RESTORE_PROGRESS_TITLE_FMT), load_path);
         ProgressWin_Open(&prog, prog.title);
@@ -227,10 +227,10 @@ BOOL image_restore_disk(struct Window *win, struct BlockDev *bd)
         } else {
             snprintf(done_msg, sizeof(done_msg), GS(MSG_IMG_RESTORE_FAILED_FMT),
                     errbuf[0] ? errbuf : GS(MSG_IMG_UNKNOWN_ERROR));
-            es.es_TextFormat=(UBYTE*)done_msg;
+            es.es_TextFormat = (UBYTE *)"%s";
         }
         es.es_GadgetFormat=(UBYTE*)GS(MSG_OK);
-        EasyRequest(win, &es, NULL);
+        EasyRequest(win, &es, NULL, (IPTR)done_msg);
     }
     return TRUE;
 }

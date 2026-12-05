@@ -46,9 +46,9 @@ BOOL offer_clear_rdb(struct Window *win, struct BlockDev *bd,
         char mn[160];
         if (MountedPartitionsOnDevice(bd, mn, sizeof(mn))) {
             DP_SNPRINTF(body, GS(MSG_CLR_MOUNTED_FMT), mn);
-            es.es_TextFormat   = (UBYTE *)body;
+            es.es_TextFormat = (UBYTE *)"%s";
             es.es_GadgetFormat = (UBYTE *)GS(MSG_DC_MOUNTED_GADGETS);
-            if (EasyRequest(win, &es, NULL) != 1) return FALSE;
+            if (EasyRequest(win, &es, NULL, (IPTR)body) != 1) return FALSE;
         }
     }
 
@@ -59,15 +59,15 @@ BOOL offer_clear_rdb(struct Window *win, struct BlockDev *bd,
                 plan.gpt ? (plan.tail_uncertain ? GS(MSG_CLR_TAIL_NOTE)
                                                 : GS(MSG_CLR_GPT_NOTE)) : "",
                 plan.superfloppy ? GS(MSG_CLR_SUPERFLOPPY_NOTE) : "");
-    es.es_TextFormat   = (UBYTE *)body;
+    es.es_TextFormat = (UBYTE *)"%s";
     es.es_GadgetFormat = (UBYTE *)GS(MSG_IMG_CONTINUE_CANCEL);
-    if (EasyRequest(win, &es, NULL) != 1) return FALSE;
+    if (EasyRequest(win, &es, NULL, (IPTR)body) != 1) return FALSE;
 
     DP_SNPRINTF(body, GS(MSG_CLR_CONFIRM_BODY_FMT), bd->devname,
                 (unsigned long)bd->unit);
-    es.es_TextFormat   = (UBYTE *)body;
+    es.es_TextFormat = (UBYTE *)"%s";
     es.es_GadgetFormat = (UBYTE *)GS(MSG_CLR_CONFIRM_GADGETS);
-    if (EasyRequest(win, &es, NULL) != 1) return FALSE;
+    if (EasyRequest(win, &es, NULL, (IPTR)body) != 1) return FALSE;
 
     ok = ClearRDB_Run(bd, &plan, &zeroed, err);
 
@@ -75,9 +75,9 @@ BOOL offer_clear_rdb(struct Window *win, struct BlockDev *bd,
         DP_SNPRINTF(body, GS(MSG_CLR_DONE_FMT), (unsigned long)zeroed);
     else
         DP_SNPRINTF(body, GS(MSG_CLR_FAIL_FMT), err);
-    es.es_TextFormat   = (UBYTE *)body;
+    es.es_TextFormat = (UBYTE *)"%s";
     es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-    EasyRequest(win, &es, NULL);
+    EasyRequest(win, &es, NULL, (IPTR)body);
 
     return (BOOL)(zeroed > 0);   /* partial writes also need a re-read */
 }

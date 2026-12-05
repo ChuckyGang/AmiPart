@@ -677,8 +677,13 @@ static void probe_win_open(struct ProbeWin *pw, const char *devname)
 
     memset(pw, 0, sizeof(*pw));
     {
+        /* bounded: a long device name (or translation) is cut, not written
+           past the buffer */
         int n = DP_SNPRINTF(pw->title, "%s", AMIPART_VERTITLE);
-        sprintf(pw->title + n, GS(MSG_MAIN_TITLE_PROBING_FMT), devname);
+        if (n < 0) n = 0;
+        if (n > (int)sizeof(pw->title) - 1) n = (int)sizeof(pw->title) - 1;
+        snprintf(pw->title + n, sizeof(pw->title) - (ULONG)n,
+                 GS(MSG_MAIN_TITLE_PROBING_FMT), devname);
     }
 
     scr = LockPubScreen(NULL);
@@ -822,8 +827,13 @@ WORD DiskSelect_PickUnit(const char *devname, struct UnitList *ul)
     }
 
     {
+        /* bounded: a long device name (or translation) is cut, not written
+           past the buffer */
         int n = DP_SNPRINTF(win_title, "%s", AMIPART_VERTITLE);
-        sprintf(win_title + n, GS(MSG_MAIN_TITLE_DASH_FMT), devname);
+        if (n < 0) n = 0;
+        if (n > (int)sizeof(win_title) - 1) n = (int)sizeof(win_title) - 1;
+        snprintf(win_title + n, sizeof(win_title) - (ULONG)n,
+                 GS(MSG_MAIN_TITLE_DASH_FMT), devname);
     }
 
     scr = LockPubScreen(NULL);

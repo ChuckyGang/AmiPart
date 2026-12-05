@@ -104,8 +104,8 @@ void check_ffs_root(struct Window *win, struct BlockDev *bd,
                 (unsigned long)root,
                 (unsigned long)root_abs,
                 (unsigned long)root_abs);
-        es.es_TextFormat = (UBYTE *)msg;
-        EasyRequest(win, &es, NULL);
+        es.es_TextFormat = (UBYTE *)"%s";
+        EasyRequest(win, &es, NULL, (IPTR)msg);
         FreeVec(buf);
         return;
     }
@@ -160,8 +160,8 @@ void check_ffs_root(struct Window *win, struct BlockDev *bd,
             looks_ok ? GS(MSG_MOVE_CHK_ROOT_VALID)
                      : GS(MSG_MOVE_CHK_ROOT_INVALID));
 
-    es.es_TextFormat = (UBYTE *)msg;
-    EasyRequest(win, &es, NULL);
+    es.es_TextFormat = (UBYTE *)"%s";
+    EasyRequest(win, &es, NULL, (IPTR)msg);
     FreeVec(buf);
 }
 
@@ -672,9 +672,9 @@ BOOL offer_move_partition(struct Window *win,
                 ok_es.es_StructSize   = sizeof(ok_es);
                 ok_es.es_Flags        = 0;
                 ok_es.es_Title        = (UBYTE *)GS(MSG_MOVE_MOVED_TITLE);
-                ok_es.es_TextFormat   = (UBYTE *)ok_msg;
+                ok_es.es_TextFormat = (UBYTE *)"%s";
                 ok_es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-                EasyRequest(win, &ok_es, NULL);
+                EasyRequest(win, &ok_es, NULL, (IPTR)ok_msg);
                 result = TRUE;
             } else {
                 struct EasyStruct err_es;
@@ -685,9 +685,9 @@ BOOL offer_move_partition(struct Window *win,
                 err_es.es_StructSize   = sizeof(err_es);
                 err_es.es_Flags        = 0;
                 err_es.es_Title        = (UBYTE *)GS(MSG_MOVE_FAILED_TITLE);
-                err_es.es_TextFormat   = (UBYTE *)err_msg;
+                err_es.es_TextFormat = (UBYTE *)"%s";
                 err_es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-                EasyRequest(win, &err_es, NULL);
+                EasyRequest(win, &err_es, NULL, (IPTR)err_msg);
             }
         }
     }
@@ -992,9 +992,9 @@ int offer_ffs_grow(struct Window *win, struct BlockDev *bd,
             offer_es.es_StructSize   = sizeof(offer_es);
             offer_es.es_Flags        = 0;
             offer_es.es_Title        = (UBYTE *)GS(MSG_MOVE_BUSY_TITLE);
-            offer_es.es_TextFormat   = (UBYTE *)offer_msg;
+            offer_es.es_TextFormat = (UBYTE *)"%s";
             offer_es.es_GadgetFormat = (UBYTE *)GS(MSG_MOVE_BUSY_OFFER_GADGETS);
-            if (EasyRequest(win, &offer_es, NULL) != 1) {
+            if (EasyRequest(win, &offer_es, NULL, (IPTR)offer_msg) != 1) {
                 if (prog_win) CloseWindow(prog_win);
                 pi->high_cyl = old_hi;             /* undo the size change */
                 return GROW_ABORTED;
@@ -1043,9 +1043,9 @@ int offer_ffs_grow(struct Window *win, struct BlockDev *bd,
                 rf_es.es_StructSize   = sizeof(rf_es);
                 rf_es.es_Flags        = 0;
                 rf_es.es_Title        = (UBYTE *)GS(MSG_MOVE_GROWN_TITLE);
-                rf_es.es_TextFormat   = (UBYTE *)rf_msg;
+                rf_es.es_TextFormat = (UBYTE *)"%s";
                 rf_es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-                EasyRequest(win, &rf_es, NULL);
+                EasyRequest(win, &rf_es, NULL, (IPTR)rf_msg);
             }
             grow_say(&prog_ud, GS(MSG_GROW_PROG_REMOUNTING_FMT), pi->drive_name);
             if (RemountPartition(bd, rdb, pi, mnt, rmerr, sizeof(rmerr))) {
@@ -1073,9 +1073,9 @@ int offer_ffs_grow(struct Window *win, struct BlockDev *bd,
             ok_es.es_StructSize   = sizeof(ok_es);
             ok_es.es_Flags        = 0;
             ok_es.es_Title        = (UBYTE *)GS(MSG_MOVE_GROWN_TITLE);
-            ok_es.es_TextFormat   = (UBYTE *)ok_msg;
+            ok_es.es_TextFormat = (UBYTE *)"%s";
             ok_es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-            EasyRequest(win, &ok_es, NULL);
+            EasyRequest(win, &ok_es, NULL, (IPTR)ok_msg);
         } else {
             struct EasyStruct err_es;
             static char full_msg[384];
@@ -1095,9 +1095,9 @@ int offer_ffs_grow(struct Window *win, struct BlockDev *bd,
             err_es.es_StructSize   = sizeof(err_es);
             err_es.es_Flags        = 0;
             err_es.es_Title        = (UBYTE *)GS(MSG_MOVE_GROW_FAIL_TITLE);
-            err_es.es_TextFormat   = (UBYTE *)full_msg;
+            err_es.es_TextFormat = (UBYTE *)"%s";
             err_es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-            EasyRequest(win, &err_es, NULL);
+            EasyRequest(win, &err_es, NULL, (IPTR)full_msg);
         }
     }
     return rc;
@@ -1169,9 +1169,9 @@ int offer_pfs_grow(struct Window *win, struct BlockDev *bd,
             ok_es.es_StructSize   = sizeof(ok_es);
             ok_es.es_Flags        = 0;
             ok_es.es_Title        = (UBYTE *)GS(MSG_MOVE_GROWN_TITLE);
-            ok_es.es_TextFormat   = (UBYTE *)ok_msg;
+            ok_es.es_TextFormat = (UBYTE *)"%s";
             ok_es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-            EasyRequest(win, &ok_es, NULL);
+            EasyRequest(win, &ok_es, NULL, (IPTR)ok_msg);
         } else {
             struct EasyStruct err_es;
             static char full_msg[384];
@@ -1184,9 +1184,9 @@ int offer_pfs_grow(struct Window *win, struct BlockDev *bd,
             err_es.es_StructSize   = sizeof(err_es);
             err_es.es_Flags        = 0;
             err_es.es_Title        = (UBYTE *)GS(MSG_MOVE_GROW_FAIL_TITLE);
-            err_es.es_TextFormat   = (UBYTE *)full_msg;
+            err_es.es_TextFormat = (UBYTE *)"%s";
             err_es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-            EasyRequest(win, &err_es, NULL);
+            EasyRequest(win, &err_es, NULL, (IPTR)full_msg);
             return GROW_ABORTED;
         }
         return GROW_NEED_REBOOT;
@@ -1258,9 +1258,9 @@ int offer_sfs_grow(struct Window *win, struct BlockDev *bd,
             ok_es.es_StructSize   = sizeof(ok_es);
             ok_es.es_Flags        = 0;
             ok_es.es_Title        = (UBYTE *)GS(MSG_MOVE_GROWN_TITLE);
-            ok_es.es_TextFormat   = (UBYTE *)ok_msg;
+            ok_es.es_TextFormat = (UBYTE *)"%s";
             ok_es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-            EasyRequest(win, &ok_es, NULL);
+            EasyRequest(win, &ok_es, NULL, (IPTR)ok_msg);
         } else {
             struct EasyStruct err_es;
             static char full_msg[384];
@@ -1272,9 +1272,9 @@ int offer_sfs_grow(struct Window *win, struct BlockDev *bd,
             err_es.es_StructSize   = sizeof(err_es);
             err_es.es_Flags        = 0;
             err_es.es_Title        = (UBYTE *)GS(MSG_MOVE_GROW_FAIL_TITLE);
-            err_es.es_TextFormat   = (UBYTE *)full_msg;
+            err_es.es_TextFormat = (UBYTE *)"%s";
             err_es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-            EasyRequest(win, &err_es, NULL);
+            EasyRequest(win, &err_es, NULL, (IPTR)full_msg);
             return GROW_ABORTED;
         }
         return GROW_NEED_REBOOT;
@@ -1360,9 +1360,9 @@ int offer_shrink(struct Window *win, struct BlockDev *bd,
             es.es_StructSize   = sizeof(es);
             es.es_Flags        = 0;
             es.es_Title        = (UBYTE *)GS(MSG_PV_SHR_TITLE);
-            es.es_TextFormat   = (UBYTE *)body;
+            es.es_TextFormat = (UBYTE *)"%s";
             es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-            EasyRequest(win, &es, NULL);
+            EasyRequest(win, &es, NULL, (IPTR)body);
             return GROW_ABORTED;              /* pi->high_cyl already old */
         }
     }
@@ -1377,9 +1377,9 @@ int offer_shrink(struct Window *win, struct BlockDev *bd,
         es.es_StructSize   = sizeof(es);
         es.es_Flags        = 0;
         es.es_Title        = (UBYTE *)GS(MSG_PV_SHR_TITLE);
-        es.es_TextFormat   = (UBYTE *)body;
+        es.es_TextFormat = (UBYTE *)"%s";
         es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-        EasyRequest(win, &es, NULL);
+        EasyRequest(win, &es, NULL, (IPTR)body);
         return GROW_ABORTED;
     }
 
@@ -1392,9 +1392,9 @@ int offer_shrink(struct Window *win, struct BlockDev *bd,
         es.es_Flags        = 0;
         es.es_Title        = (UBYTE *)GS(MSG_PV_SHR_TITLE);
         shr_add_warranty(body, sizeof(body));
-        es.es_TextFormat   = (UBYTE *)body;
+        es.es_TextFormat = (UBYTE *)"%s";
         es.es_GadgetFormat = (UBYTE *)GS(MSG_PV_SHR_MIN_GADGETS);
-        if (EasyRequest(win, &es, NULL) != 1)
+        if (EasyRequest(win, &es, NULL, (IPTR)body) != 1)
             return GROW_ABORTED;
         new_hi = min_high;
     } else {
@@ -1407,9 +1407,9 @@ int offer_shrink(struct Window *win, struct BlockDev *bd,
         es.es_Flags        = 0;
         es.es_Title        = (UBYTE *)GS(MSG_PV_SHR_TITLE);
         shr_add_warranty(body, sizeof(body));
-        es.es_TextFormat   = (UBYTE *)body;
+        es.es_TextFormat = (UBYTE *)"%s";
         es.es_GadgetFormat = (UBYTE *)GS(MSG_PV_SHR_GADGETS);
-        if (EasyRequest(win, &es, NULL) != 1)
+        if (EasyRequest(win, &es, NULL, (IPTR)body) != 1)
             return GROW_ABORTED;
     }
 
@@ -1444,9 +1444,9 @@ int offer_shrink(struct Window *win, struct BlockDev *bd,
             offer_es.es_StructSize   = sizeof(offer_es);
             offer_es.es_Flags        = 0;
             offer_es.es_Title        = (UBYTE *)GS(MSG_MOVE_BUSY_TITLE);
-            offer_es.es_TextFormat   = (UBYTE *)offer_msg;
+            offer_es.es_TextFormat = (UBYTE *)"%s";
             offer_es.es_GadgetFormat = (UBYTE *)GS(MSG_PV_SHR_BUSY_GADGETS);
-            if (EasyRequest(win, &offer_es, NULL) != 1) {
+            if (EasyRequest(win, &offer_es, NULL, (IPTR)offer_msg) != 1) {
                 if (prog_win) CloseWindow(prog_win);
                 pi->high_cyl = old_hi;
                 return GROW_ABORTED;
@@ -1509,9 +1509,9 @@ int offer_shrink(struct Window *win, struct BlockDev *bd,
             ok_es.es_StructSize   = sizeof(ok_es);
             ok_es.es_Flags        = 0;
             ok_es.es_Title        = (UBYTE *)GS(MSG_PV_SHR_TITLE);
-            ok_es.es_TextFormat   = (UBYTE *)ok_msg;
+            ok_es.es_TextFormat = (UBYTE *)"%s";
             ok_es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-            EasyRequest(win, &ok_es, NULL);
+            EasyRequest(win, &ok_es, NULL, (IPTR)ok_msg);
         } else {
             struct EasyStruct err_es;
             static char full_msg[384];
@@ -1529,9 +1529,9 @@ int offer_shrink(struct Window *win, struct BlockDev *bd,
             err_es.es_StructSize   = sizeof(err_es);
             err_es.es_Flags        = 0;
             err_es.es_Title        = (UBYTE *)GS(MSG_PV_SHR_TITLE);
-            err_es.es_TextFormat   = (UBYTE *)full_msg;
+            err_es.es_TextFormat = (UBYTE *)"%s";
             err_es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-            EasyRequest(win, &err_es, NULL);
+            EasyRequest(win, &err_es, NULL, (IPTR)full_msg);
         }
     }
     return rc;

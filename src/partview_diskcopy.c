@@ -103,9 +103,9 @@ static void show_ok(struct Window *win, const char *title, const char *body)
     es.es_StructSize   = sizeof(es);
     es.es_Flags        = 0;
     es.es_Title        = (UBYTE *)title;
-    es.es_TextFormat   = (UBYTE *)body;
+    es.es_TextFormat = (UBYTE *)"%s";
     es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-    EasyRequest(win, &es, NULL);
+    EasyRequest(win, &es, NULL, (IPTR)body);
 }
 
 /* After a block-for-block copy the destination carries the SOURCE geometry.
@@ -132,9 +132,9 @@ static void offer_grow_dest_rdb(struct Window *win, struct BlockDev *dest)
         es.es_StructSize   = sizeof(es);
         es.es_Flags        = 0;
         es.es_Title        = (UBYTE *)GS(MSG_DC_TITLE);
-        es.es_TextFormat   = (UBYTE *)body;
+        es.es_TextFormat = (UBYTE *)"%s";
         es.es_GadgetFormat = (UBYTE *)GS(MSG_DC_GROW_GEOM_GADGETS);
-        if (EasyRequest(win, &es, NULL) == 1) {
+        if (EasyRequest(win, &es, NULL, (IPTR)body) == 1) {
             drdb->cylinders = nc;
             drdb->hi_cyl    = nc - 1;
             if (RDB_Write(dest, drdb)) {
@@ -215,9 +215,9 @@ void copy_whole_disk_to_disk(struct Window *win, struct BlockDev *bd,
         es.es_StructSize   = sizeof(es);
         es.es_Flags        = 0;
         es.es_Title        = (UBYTE *)GS(MSG_DC_CONFIRM_TITLE);
-        es.es_TextFormat   = (UBYTE *)body;
+        es.es_TextFormat = (UBYTE *)"%s";
         es.es_GadgetFormat = (UBYTE *)GS(MSG_DC_CONFIRM_GADGETS);
-        if (EasyRequest(win, &es, NULL) != 1) {
+        if (EasyRequest(win, &es, NULL, (IPTR)body) != 1) {
             BlockDev_Close(dest);
             return;
         }
@@ -236,9 +236,9 @@ void copy_whole_disk_to_disk(struct Window *win, struct BlockDev *bd,
               mes.es_StructSize   = sizeof(mes);
               mes.es_Flags        = 0;
               mes.es_Title        = (UBYTE *)GS(MSG_DC_TITLE);
-              mes.es_TextFormat   = (UBYTE *)done_msg;
+              mes.es_TextFormat = (UBYTE *)"%s";
               mes.es_GadgetFormat = (UBYTE *)GS(MSG_DC_MOUNTED_GADGETS);
-              if (EasyRequest(win, &mes, NULL) != 1) { BlockDev_Close(dest); return; }
+              if (EasyRequest(win, &mes, NULL, (IPTR)done_msg) != 1) { BlockDev_Close(dest); return; }
           } }
         snprintf(prog.title, sizeof(prog.title), GS(MSG_DC_PROGRESS_TITLE_FMT), dest_devname);
         ProgressWin_Open(&prog, prog.title);

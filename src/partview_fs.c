@@ -855,9 +855,9 @@ BOOL filesystem_manager_dialog(struct RDBInfo *rdb)
                             es.es_StructSize  = sizeof(es);
                             es.es_Flags       = 0;
                             es.es_Title       = (UBYTE*)GS(MSG_FS_DELETE_TITLE);
-                            es.es_TextFormat  = (UBYTE*)msg;
+                            es.es_TextFormat = (UBYTE *)"%s";
                             es.es_GadgetFormat = (UBYTE*)GS(MSG_YES_NO);
-                            if (EasyRequest(win, &es, NULL) == 1) {
+                            if (EasyRequest(win, &es, NULL, (IPTR)msg) == 1) {
                                 UWORD j;
                                 /* Partitions keep their DosType: relabelling a
                                    PFS3/SFS partition as FFS in the table would

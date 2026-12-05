@@ -398,9 +398,9 @@ static BOOL prepare_image(const char *path)
         es.es_StructSize   = sizeof(es);
         es.es_Flags        = 0;
         es.es_Title        = (UBYTE *)GS(MSG_INFO_TITLE);
-        es.es_TextFormat   = (UBYTE *)body;
+        es.es_TextFormat = (UBYTE *)"%s";
         es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-        EasyRequestArgs(NULL, &es, NULL, NULL);
+        EasyRequest(NULL, &es, NULL, (IPTR)body);
         return FALSE;
     }
     BlockDev_Close(bd);
@@ -530,9 +530,9 @@ int main(void)
             es.es_StructSize   = sizeof(es);
             es.es_Flags        = 0;
             es.es_Title        = (UBYTE *)GS(MSG_MAIN_WARN_TITLE);
-            es.es_TextFormat   = (UBYTE *)body;
+            es.es_TextFormat = (UBYTE *)"%s";
             es.es_GadgetFormat = (UBYTE *)GS(MSG_MAIN_WARN_GADGETS);
-            if (EasyRequestArgs(NULL, &es, NULL, NULL) != 1)
+            if (EasyRequest(NULL, &es, NULL, (IPTR)body) != 1)
                 goto cleanup;
         }
     }

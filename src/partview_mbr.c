@@ -667,9 +667,9 @@ static BOOL mbr_edit_dialog(struct Window *parent, struct BlockDev *bd,
                         es.es_StructSize   = sizeof(es);
                         es.es_Flags        = 0;
                         es.es_Title        = (UBYTE *)AMIPART_VERTITLE;
-                        es.es_TextFormat   = (UBYTE *)err;
+                        es.es_TextFormat = (UBYTE *)"%s";
                         es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-                        EasyRequest(win, &es, NULL);
+                        EasyRequest(win, &es, NULL, (IPTR)err);
                         continue;
                     }
 

@@ -468,9 +468,9 @@ static void offer_reboot(struct Window *win, const char *msg)
     EasyRequest(win, &es, NULL);
     return;
 #endif
-    es.es_TextFormat   = (UBYTE *)msg;
+    es.es_TextFormat = (UBYTE *)"%s";
     es.es_GadgetFormat = (UBYTE *)GS(MSG_PV_REBOOT_LATER);
-    if (EasyRequest(win, &es, NULL) == 1) {
+    if (EasyRequest(win, &es, NULL, (IPTR)msg) == 1) {
         /* Show a small window during the settle delay so the pause before the
            machine resets isn't a mystery. */
         struct Screen *scr = win ? win->WScreen : NULL;
@@ -2969,9 +2969,9 @@ BOOL partview_run(const char *devname, ULONG unit)
             tes.es_StructSize   = sizeof(tes);
             tes.es_Flags        = 0;
             tes.es_Title        = (UBYTE *)GS(MSG_PV_TRUNC_TITLE);
-            tes.es_TextFormat   = (UBYTE *)tmsg;
+            tes.es_TextFormat = (UBYTE *)"%s";
             tes.es_GadgetFormat = (UBYTE *)GS(MSG_PV_TRUNC_GADGETS);
-            rdb->allow_truncated_write = (EasyRequest(NULL, &tes, NULL) == 1);
+            rdb->allow_truncated_write = (EasyRequest(NULL, &tes, NULL, (IPTR)tmsg) == 1);
         }
         /* nothing extra - names and DosTypes come from disk (PART/FSHD blocks) */
         fill_geometry_if_no_rdb(bd, rdb);
@@ -3511,9 +3511,9 @@ BOOL partview_run(const char *devname, ULONG unit)
                                 else
                                     DP_SNPRINTF(wfmt, GS(MSG_PV_WRITE_FAILED_FMT),
                                             (int)bd->last_io_err);
-                                es.es_TextFormat   = (UBYTE *)wfmt;
+                                es.es_TextFormat = (UBYTE *)"%s";
                                 es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-                                EasyRequest(win, &es, NULL);
+                                EasyRequest(win, &es, NULL, (IPTR)wfmt);
                                 break; /* stay open */
                             }
                         }
@@ -3840,8 +3840,8 @@ BOOL partview_run(const char *devname, ULONG unit)
                                 es.es_StructSize   = sizeof(es);
                                 es.es_Flags        = 0;
                                 es.es_Title        = (UBYTE *)GS(MSG_PV_RESIZE_TITLE);
-                                es.es_TextFormat   = (UBYTE *)msg;
-                                r = EasyRequest(win, &es, NULL);
+                                es.es_TextFormat = (UBYTE *)"%s";
+                                r = EasyRequest(win, &es, NULL, (IPTR)msg);
                                 /* is_grow:  1=Resize, 2=Cancel, 0=Grow without resize
                                    shrink:   1=Yes destroy, 0=Cancel */
                                 if (is_grow ? (r == 2) : (r == 0)) {
@@ -4328,8 +4328,8 @@ BOOL partview_run(const char *devname, ULONG unit)
                                             (unsigned long)rdb->cylinders, (unsigned long)rdb->heads,
                                             (unsigned long)rdb->sectors, sz_rdb, sz_dev);
                                     }
-                                    ges.es_TextFormat = (UBYTE *)gmsg;
-                                    EasyRequest(win, &ges, NULL);
+                                    ges.es_TextFormat = (UBYTE *)"%s";
+                                    EasyRequest(win, &ges, NULL, (IPTR)gmsg);
                                 } else if (choice == 3) {
                                     /* Manual - re-enter geometry, then re-show dialog */
                                     if (geometry_dialog(real_cyls, real_heads, real_secs,
@@ -4496,9 +4496,9 @@ BOOL partview_run(const char *devname, ULONG unit)
                             es.es_StructSize   = sizeof(es);
                             es.es_Flags        = 0;
                             es.es_Title        = (UBYTE *)GS(MSG_PV_DELETE_TITLE);
-                            es.es_TextFormat   = (UBYTE *)msg;
+                            es.es_TextFormat = (UBYTE *)"%s";
                             es.es_GadgetFormat = (UBYTE *)GS(MSG_YES_NO);
-                            if (EasyRequest(win, &es, NULL) == 1) {
+                            if (EasyRequest(win, &es, NULL, (IPTR)msg) == 1) {
                                 UWORD j;
                                 /* Remember the name so we can unmount it after
                                    the RDB is written - no reboot needed unless
@@ -4532,15 +4532,15 @@ BOOL partview_run(const char *devname, ULONG unit)
                             UBYTE mslot = part_mbr_slot[sel];
                             if (s_mbr->parts[mslot].present) {
                                 struct EasyStruct es;
-                                char msg[64];
-                                sprintf(msg, GS(MSG_MBR_DEL_BODY_FMT),
-                                        s_mbr->parts[mslot].name);
+                                static char msg[200];   /* room for a translation */
+                                DP_SNPRINTF(msg, GS(MSG_MBR_DEL_BODY_FMT),
+                                            s_mbr->parts[mslot].name);
                                 es.es_StructSize   = sizeof(es);
                                 es.es_Flags        = 0;
                                 es.es_Title        = (UBYTE *)GS(MSG_MBR_DEL_TITLE);
-                                es.es_TextFormat   = (UBYTE *)msg;
+                                es.es_TextFormat = (UBYTE *)"%s";
                                 es.es_GadgetFormat = (UBYTE *)GS(MSG_YES_NO);
-                                if (EasyRequest(win, &es, NULL) == 1) {
+                                if (EasyRequest(win, &es, NULL, (IPTR)msg) == 1) {
                                     s_mbr->parts[mslot].present = FALSE;
                                     if (MBR_Write(bd, s_mbr)) {
                                         sel = (WORD)rdb->num_parts - 1;
@@ -4633,9 +4633,9 @@ BOOL partview_run(const char *devname, ULONG unit)
                             }
                             why[sizeof(why)-1] = '\0';
                             DP_SNPRINTF(wfmt, GS(MSG_PV_WRITE_REFUSED_FMT), why);
-                            es.es_TextFormat   = (UBYTE *)wfmt;
+                            es.es_TextFormat = (UBYTE *)"%s";
                             es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-                            EasyRequest(win, &es, NULL);
+                            EasyRequest(win, &es, NULL, (IPTR)wfmt);
                         } else if (!write_ok && bd && bd->last_io_err == 0 &&
                                    bd->last_overflow_mbr) {
                             /* The RDB's blocks would run into a PC partition:
@@ -4644,9 +4644,9 @@ BOOL partview_run(const char *devname, ULONG unit)
                                 (unsigned long)bd->last_overflow_need,
                                 (unsigned long)bd->last_overflow_mbr,
                                 (unsigned long)bd->last_overflow_avail);
-                            es.es_TextFormat   = (UBYTE *)wfmt;
+                            es.es_TextFormat = (UBYTE *)"%s";
                             es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-                            EasyRequest(win, &es, NULL);
+                            EasyRequest(win, &es, NULL, (IPTR)wfmt);
                         } else if (!write_ok && bd && bd->last_io_err == 0) {
                             /* Metadata overflow - try to offer a lo_cyl increase */
                             ULONG blks_per_cyl = rdb->heads * rdb->sectors;
@@ -4670,18 +4670,18 @@ BOOL partview_run(const char *devname, ULONG unit)
                                     (unsigned long)rdb->lo_cyl,
                                     (unsigned long)blks_per_cyl,
                                     (unsigned long)new_lo);
-                                es.es_TextFormat   = (UBYTE *)wfmt;
+                                es.es_TextFormat = (UBYTE *)"%s";
                                 es.es_GadgetFormat = (UBYTE *)GS(MSG_PV_OVERFLOW_INCREASE_GADGETS);
-                                if (EasyRequest(win, &es, NULL) == 1) {
+                                if (EasyRequest(win, &es, NULL, (IPTR)wfmt) == 1) {
                                     rdb->lo_cyl = new_lo;
                                     dirty       = TRUE;
                                     write_ok    = RDB_Write(bd, rdb);
                                     if (!write_ok) {
                                         DP_SNPRINTF(wfmt, GS(MSG_PV_WRITE_FAILED_LOCYL),
                                             (int)bd->last_io_err);
-                                        es.es_TextFormat   = (UBYTE *)wfmt;
+                                        es.es_TextFormat = (UBYTE *)"%s";
                                         es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-                                        EasyRequest(win, &es, NULL);
+                                        EasyRequest(win, &es, NULL, (IPTR)wfmt);
                                     }
                                 }
                             } else if (blk_part >= 0) {
@@ -4692,16 +4692,16 @@ BOOL partview_run(const char *devname, ULONG unit)
                                     (unsigned long)rdb->parts[blk_part].low_cyl,
                                     rdb->parts[blk_part].drive_name,
                                     (unsigned long)new_lo);
-                                es.es_TextFormat   = (UBYTE *)wfmt;
+                                es.es_TextFormat = (UBYTE *)"%s";
                                 es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-                                EasyRequest(win, &es, NULL);
+                                EasyRequest(win, &es, NULL, (IPTR)wfmt);
                             } else {
                                 DP_SNPRINTF(wfmt, GS(MSG_PV_OVERFLOW_PLAIN),
                                     (unsigned long)bd->last_overflow_need,
                                     (unsigned long)bd->last_overflow_avail);
-                                es.es_TextFormat   = (UBYTE *)wfmt;
+                                es.es_TextFormat = (UBYTE *)"%s";
                                 es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-                                EasyRequest(win, &es, NULL);
+                                EasyRequest(win, &es, NULL, (IPTR)wfmt);
                             }
                         } else if (!write_ok) {
                             if (bd && bd->last_verify_fail == 2)
@@ -4715,9 +4715,9 @@ BOOL partview_run(const char *devname, ULONG unit)
                             else
                                 DP_SNPRINTF(wfmt, GS(MSG_PV_WRITE_FAILED_FMT),
                                     bd ? (int)bd->last_io_err : 0);
-                            es.es_TextFormat   = (UBYTE *)wfmt;
+                            es.es_TextFormat = (UBYTE *)"%s";
                             es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-                            EasyRequest(win, &es, NULL);
+                            EasyRequest(win, &es, NULL, (IPTR)wfmt);
                         }
 
                         if (write_ok) {
@@ -4774,9 +4774,9 @@ BOOL partview_run(const char *devname, ULONG unit)
                                 } else {
                                     DP_SNPRINTF(wfmt, GS(MSG_PV_WRITE_FAILED_FMT),
                                             (int)bd->last_io_err);
-                                    es.es_TextFormat   = (UBYTE *)wfmt;
+                                    es.es_TextFormat = (UBYTE *)"%s";
                                     es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-                                    EasyRequest(win, &es, NULL);
+                                    EasyRequest(win, &es, NULL, (IPTR)wfmt);
                                     break; /* stay open */
                                 }
                             }

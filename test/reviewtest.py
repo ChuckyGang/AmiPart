@@ -1570,6 +1570,41 @@ def group_badinput(d):
                   and b"FSTWOtwo" in raw[:1008 * 512], repr(fshds()) + out[-200:])
     attempt("badinput: ADDFS", g_addfs)
 
+    # ---- H: names with % in requesters ---------------------------------
+    def h_percent():
+        name = "A%sB%s%s"
+        if os.path.exists(t):
+            os.remove(t)
+        rc, out = script(d, ["CREATE FILE t.hdf SIZE=20M", "INIT NEW",
+                             "ADDPART NAME=" + name + " LOW=START HIGH=+5M TYPE=DOS3",
+                             "ADDPART NAME=DH1 LOW=START HIGH=END TYPE=DOS3", "WRITE"])
+        if rc != 0:
+            raise RuntimeError(out[-300:])
+        before = data(t)
+        # Delete: the confirmation shows the name as it is
+        rc, out = gui(d, gui_open("t.hdf") + [
+            "lvrow 1 0", "gadid 5", "expect " + name, "dump"])
+        check("GUI Delete: a drive name with %s is shown as text",
+              rc == 0 and name in out, out[-400:])
+        # Zero: confirmation, then the "zeroed" report
+        rc, out = gui(d, gui_open("t.hdf") + [
+            "lvrow 1 0", "menu 1 16", "expect " + name, "gadid 1",
+            "expect " + name, "dump", "gadid 1"])
+        check("GUI Zero: confirmation and result show the name with %s as text",
+              rc == 0 and ("Partition " + name + " zeroed") in out, out[-400:])
+        # an image file whose name contains %s, too large for the disk
+        with open(os.path.join(d, "big%s%s.img"), "wb") as f:
+            f.write(b"\xA5" * (30 * 1024 * 1024))
+        before = data(t)
+        rc, out = gui(d, gui_open("t.hdf") + [
+            "menu 1 12", "expect WARNING", "gadid 1", "expect Select",
+            "set 3 big%s%s.img", "expect larger than the destination", "gadid 1"])
+        check("GUI Restore Image: a file name with %s does not upset the requesters",
+              rc == 0 and data(t) == before, out[-400:])
+        os.remove(os.path.join(d, "big%s%s.img"))
+    if os.path.exists(GUI):
+        attempt("badinput: % in requester texts", h_percent)
+
 
 def main():
     if not os.path.exists(CLI):

@@ -67,9 +67,9 @@ static void pv_pc_msg(struct Window *win, const char *title, const char *body)
     struct EasyStruct es;
     es.es_StructSize = sizeof(es); es.es_Flags = 0;
     es.es_Title = (UBYTE *)title;
-    es.es_TextFormat = (UBYTE *)body;
+    es.es_TextFormat = (UBYTE *)"%s";
     es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-    EasyRequest(win, &es, NULL);
+    EasyRequest(win, &es, NULL, (IPTR)body);
 }
 
 void pv_dump_partition(struct Window *win, struct BlockDev *bd,
@@ -122,9 +122,9 @@ BOOL pv_restore_partition(struct Window *win, struct BlockDev *bd,
                 pi->drive_name, path, pi->drive_name);
     es.es_StructSize = sizeof(es); es.es_Flags = 0;
     es.es_Title = (UBYTE *)GS(MSG_PV_PC_RESTORE_REQ_TITLE);
-    es.es_TextFormat = (UBYTE *)body;
+    es.es_TextFormat = (UBYTE *)"%s";
     es.es_GadgetFormat = (UBYTE *)GS(MSG_PV_PC_RESTORE_GADGETS);
-    if (EasyRequest(win, &es, NULL) != 1) return FALSE;
+    if (EasyRequest(win, &es, NULL, (IPTR)body) != 1) return FALSE;
 
     DP_SNPRINTF(prog.title, GS(MSG_PV_PC_RESTORE_PROG_FMT), pi->drive_name);
     ProgressWin_Open(&prog, prog.title);

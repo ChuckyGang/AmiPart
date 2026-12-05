@@ -207,9 +207,9 @@ void pv_export_mountlist(struct Window *win, struct BlockDev *bd,
                 es.es_TextFormat = (UBYTE *)GS(MSG_ML_WRITE_ERR);
             } else {
                 DP_SNPRINTF(msg, GS(MSG_ML_SAVED), (ULONG)n);
-                es.es_TextFormat = (UBYTE *)msg;
+                es.es_TextFormat = (UBYTE *)"%s";
             }
-            EasyRequest(win, &es, NULL);
+            EasyRequest(win, &es, NULL, (IPTR)msg);
         }
     }
 }
@@ -504,9 +504,9 @@ void rdb_backup_extended(struct Window *win, struct BlockDev *bd,
                 (unsigned long)block_hi);
         es.es_StructSize=sizeof(es); es.es_Flags=0;
         es.es_Title=(UBYTE*)GS(MSG_RDB_EXT_BACKUP_TITLE);
-        es.es_TextFormat=(UBYTE*)msg;
+        es.es_TextFormat = (UBYTE *)"%s";
         es.es_GadgetFormat=(UBYTE*)GS(MSG_OK);
-        EasyRequest(win, &es, NULL); }
+        EasyRequest(win, &es, NULL, (IPTR)msg); }
     }
     FreeVec(buf);
 }
@@ -664,9 +664,9 @@ BOOL rdb_restore_extended(struct Window *win, struct BlockDev *bd)
                             (unsigned long)rdb->sectors, rdb->disk_product);
                 es.es_StructSize=sizeof(es); es.es_Flags=0;
                 es.es_Title=(UBYTE*)GS(MSG_RDB_EXT_RESTORE_TITLE);
-                es.es_TextFormat=(UBYTE*)omsg;
+                es.es_TextFormat = (UBYTE *)"%s";
                 es.es_GadgetFormat=(UBYTE*)GS(MSG_RDB_RESTORE_ANYWAY_CANCEL);
-                if (EasyRequest(win, &es, NULL) != 1) {
+                if (EasyRequest(win, &es, NULL, (IPTR)omsg) != 1) {
                     RDB_FreeCode(cur); FreeVec(cur); FreeVec(first); Close(fh); return FALSE;
                 }
             }
@@ -684,9 +684,9 @@ BOOL rdb_restore_extended(struct Window *win, struct BlockDev *bd)
           bd->devname, (unsigned long)bd->unit);
       es.es_StructSize=sizeof(es); es.es_Flags=0;
       es.es_Title=(UBYTE*)GS(MSG_RDB_EXT_RESTORE_TITLE_FINAL);
-      es.es_TextFormat=(UBYTE*)msg;
+      es.es_TextFormat = (UBYTE *)"%s";
       es.es_GadgetFormat=(UBYTE*)GS(MSG_RDB_WRITE_IT_CANCEL);
-      if (EasyRequest(win, &es, NULL) != 1) { Close(fh); return FALSE; }
+      if (EasyRequest(win, &es, NULL, (IPTR)msg) != 1) { Close(fh); return FALSE; }
     }
 
     buf = (UBYTE *)AllocVec(bd->block_size, MEMF_PUBLIC | MEMF_CLEAR);
@@ -707,9 +707,9 @@ BOOL rdb_restore_extended(struct Window *win, struct BlockDev *bd)
               DP_SNPRINTF(msg, GS(MSG_RDB_WRITE_FAILED_BLK_FMT), (unsigned long)(block_lo + blk));
               es.es_StructSize=sizeof(es); es.es_Flags=0;
               es.es_Title=(UBYTE*)GS(MSG_RDB_EXT_RESTORE_TITLE);
-              es.es_TextFormat=(UBYTE*)msg;
+              es.es_TextFormat = (UBYTE *)"%s";
               es.es_GadgetFormat=(UBYTE*)GS(MSG_OK);
-              EasyRequest(win, &es, NULL); }
+              EasyRequest(win, &es, NULL, (IPTR)msg); }
             return FALSE;
         }
     }
@@ -3405,9 +3405,9 @@ bbs_no_vrdb:
         static char badb_msg[160];
         DP_SNPRINTF(badb_msg, GS(MSG_RDB_BADB_OFFER_FMT),
                 (unsigned long)bad_count);
-        es.es_TextFormat   = (UBYTE *)badb_msg;
+        es.es_TextFormat = (UBYTE *)"%s";
         es.es_GadgetFormat = (UBYTE *)GS(MSG_RDB_WRITE_SKIP);
-        r = EasyRequest(win, &es, NULL);
+        r = EasyRequest(win, &es, NULL, (IPTR)badb_msg);
         if (r == 1) {
             if (write_badb(win, bd, rdb, bbl, bad_count)) {
                 es.es_TextFormat   = (UBYTE *)GS(MSG_RDB_BADB_WRITTEN);
@@ -3619,9 +3619,9 @@ void rdb_verify_block(struct Window *win, struct BlockDev *bd,
                 (long)fsize, (unsigned long)bd->block_size);
         es.es_StructSize=sizeof(es); es.es_Flags=0;
         es.es_Title=(UBYTE*)GS(MSG_RDB_VERIFY_TITLE);
-        es.es_TextFormat=(UBYTE*)msg;
+        es.es_TextFormat = (UBYTE *)"%s";
         es.es_GadgetFormat=(UBYTE*)GS(MSG_OK);
-        EasyRequest(win, &es, NULL); return;
+        EasyRequest(win, &es, NULL, (IPTR)msg); return;
     }
 
     fbuf = (UBYTE *)AllocVec(bd->block_size, MEMF_PUBLIC | MEMF_CLEAR);
@@ -3670,9 +3670,9 @@ void rdb_verify_block(struct Window *win, struct BlockDev *bd,
     }
     es.es_StructSize=sizeof(es); es.es_Flags=0;
     es.es_Title=(UBYTE*)GS(MSG_RDB_VERIFY_TITLE);
-    es.es_TextFormat=(UBYTE*)msg;
+    es.es_TextFormat = (UBYTE *)"%s";
     es.es_GadgetFormat=(UBYTE*)GS(MSG_OK);
-    EasyRequest(win, &es, NULL);
+    EasyRequest(win, &es, NULL, (IPTR)msg);
 
     FreeVec(fbuf); FreeVec(dbuf);
 }
@@ -3756,9 +3756,9 @@ void rdb_verify_extended(struct Window *win, struct BlockDev *bd)
                   (unsigned long)block_size, (unsigned long)bd->block_size);
           es.es_StructSize=sizeof(es); es.es_Flags=0;
           es.es_Title=(UBYTE*)GS(MSG_RDB_VERIFY_EXT_TITLE);
-          es.es_TextFormat=(UBYTE*)msg;
+          es.es_TextFormat = (UBYTE *)"%s";
           es.es_GadgetFormat=(UBYTE*)GS(MSG_OK);
-          EasyRequest(win, &es, NULL); }
+          EasyRequest(win, &es, NULL, (IPTR)msg); }
         return;
     }
 

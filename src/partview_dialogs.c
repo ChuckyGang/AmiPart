@@ -1492,9 +1492,9 @@ void show_about(struct Window *win)
     es.es_StructSize   = sizeof(es);
     es.es_Flags        = 0;
     es.es_Title        = (UBYTE *)about_title;
-    es.es_TextFormat   = (UBYTE *)body;
+    es.es_TextFormat = (UBYTE *)"%s";
     es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-    EasyRequestArgs(win, &es, NULL, NULL);
+    EasyRequest(win, &es, NULL, (IPTR)body);
 }
 
 /* ------------------------------------------------------------------ */

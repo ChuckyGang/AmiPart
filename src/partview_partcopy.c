@@ -166,9 +166,9 @@ static void pcp_msg(struct Window *win, const char *title, const char *body)
 {
     struct EasyStruct es;
     es.es_StructSize = sizeof(es); es.es_Flags = 0;
-    es.es_Title = (UBYTE *)title; es.es_TextFormat = (UBYTE *)body;
+    es.es_Title = (UBYTE *)title; es.es_TextFormat = (UBYTE *)"%s";
     es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-    EasyRequest(win, &es, NULL);
+    EasyRequest(win, &es, NULL, (IPTR)body);
 }
 
 /* ---- destination-partition list picker ---- */
@@ -487,9 +487,9 @@ static BOOL pcp_copy_body(struct Window *win, struct BlockDev *bd,
                     dpi->drive_name);
         es.es_StructSize = sizeof(es); es.es_Flags = 0;
         es.es_Title = (UBYTE *)GS(MSG_PCP_TITLE);
-        es.es_TextFormat = (UBYTE *)body;
+        es.es_TextFormat = (UBYTE *)"%s";
         es.es_GadgetFormat = (UBYTE *)GS(MSG_PCP_CONFIRM_GADGETS);
-        if (EasyRequest(win, &es, NULL) != 1) {
+        if (EasyRequest(win, &es, NULL, (IPTR)body) != 1) {
             RDB_FreeCode(drdb); BlockDev_Close(dest); return FALSE;
         }
     }
@@ -503,9 +503,9 @@ static BOOL pcp_copy_body(struct Window *win, struct BlockDev *bd,
         DP_SNPRINTF(body, GS(MSG_PCP_FS_ASK_FMT), dt);
         es.es_StructSize = sizeof(es); es.es_Flags = 0;
         es.es_Title = (UBYTE *)GS(MSG_PCP_TITLE);
-        es.es_TextFormat = (UBYTE *)body;
+        es.es_TextFormat = (UBYTE *)"%s";
         es.es_GadgetFormat = (UBYTE *)GS(MSG_PCP_FS_ASK_GADGETS);
-        if (EasyRequest(win, &es, NULL) == 1) {
+        if (EasyRequest(win, &es, NULL, (IPTR)body) == 1) {
             if (!PartClone_CopyFS(rdb, drdb, src->dos_type, err, sizeof(err)))
                 pcp_msg(win, GS(MSG_PCP_TITLE), err);   /* non-fatal; warn */
         }
