@@ -525,6 +525,7 @@ static void fill_geometry_if_no_rdb(struct BlockDev *bd, struct RDBInfo *rdb)
 }
 
 BOOL pv_other_edits_pending = FALSE;
+UBYTE pv_rdb_result = PV_RDB_NONE;
 
 BOOL pv_refuse_pending(struct Window *win)
 {
@@ -2541,6 +2542,8 @@ static void set_title_dirty(struct Window *win, const char *devname, ULONG unit,
    window (see partview_run) so a long ADDFS write - which can touch well
    over a hundred LSEG blocks on real hardware - is visible rather than
    looking like a hang, and so the last block shown pinpoints a stall. */
+static BOOL s_title_progress;   /* the titlebar shows write progress: put
+                                   the normal title back after the action */
 static void write_progress_title(void *ud, ULONG done, ULONG total,
                                  const char *phase)
 {
@@ -2549,6 +2552,7 @@ static void write_progress_title(void *ud, ULONG done, ULONG total,
     DP_SNPRINTF(t, "%s block %lu/%lu...", phase,
                 (unsigned long)done, (unsigned long)total);
     SetWindowTitles(win, (UBYTE *)t, (UBYTE *)~0UL);
+    s_title_progress = TRUE;
 }
 
 /* Case-insensitive equality for drive names. */
@@ -2694,6 +2698,186 @@ static BOOL load_window_geom(WORD *x, WORD *y, UWORD *w, UWORD *h)
 /* check_ffs_root - show what FFS would find at the expected root      */
 /* block position for the selected partition.  Useful post-reboot to   */
 /* verify the grown filesystem structure is intact on disk.            */
+/* The partition table as RDB_Write would put it on disk is the one the user
+   sees: write it, say why when it is refused or fails, then run the steps
+   that follow a successful write (unmount deleted partitions, format new
+   ones, offer to erase a foreign MBR, offer the reboot).  The Write button
+   and the Write answer of the Back / Close "unsaved changes" requesters all
+   come here.  ask: show the Write / Cancel confirmation first (the Write
+   button); without it the confirmation is still shown when the write can
+   cost data.  Returns TRUE when the table was written. */
+static char wfmt[512];   /* formatted write-fail message - static: off stack */
+static BOOL s_fs_ahead;  /* see partview_internal.h pv_rdb_result */
+
+static BOOL pv_do_write(struct Window *win, struct BlockDev *bd,
+                        struct RDBInfo *rdb, BOOL ask,
+                        BOOL *dirty, BOOL *needs_reboot)
+{
+    struct EasyStruct es;
+    BOOL write_ok;
+    BOOL keeps = (BOOL)(bd && RDB_WriteKeepsData(bd, rdb));
+
+    es.es_StructSize   = sizeof(es);
+    es.es_Flags        = 0;
+    es.es_Title        = (UBYTE *)AMIPART_VERTITLE;
+    if (ask || !keeps) {
+        /* Only warn about data loss when the new table really differs
+           from the one on the disk in a way that can cost data - not for
+           a Last Disk / Last LUN toggle, a rename, a new partition in
+           free space ... */
+        es.es_TextFormat   = (UBYTE *)GS(keeps ? MSG_PV_WRITE_CONFIRM_SAFE_BODY
+                                               : MSG_PV_WRITE_CONFIRM_BODY);
+        es.es_GadgetFormat = (UBYTE *)GS(MSG_PV_WRITE_CANCEL);
+        if (EasyRequest(win, &es, NULL) != 1) return FALSE;
+    }
+
+    write_ok = (bd != NULL) && RDB_Write(bd, rdb);
+
+    if (!write_ok && bd && bd->last_write_refused_trunc) {
+        /* refused: damaged chain not acknowledged */
+        es.es_TextFormat   = (UBYTE *)GS(MSG_PV_TRUNC_REFUSED_BODY);
+        es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+        EasyRequest(win, &es, NULL);
+    } else if (!write_ok && bd && bd->last_io_err == 0 &&
+               bd->last_write_fail != RDBW_OVERFLOW) {
+        /* Refused before any block was written: say why instead
+           of the old catch-all "metadata overflow" (issue #14/3). */
+        char why[200];
+        switch (bd->last_write_fail) {
+        case RDBW_INVALID: strncpy(why, GS(MSG_RDBW_INVALID), sizeof(why)-1); break;
+        case RDBW_COUNTS:  strncpy(why, GS(MSG_RDBW_COUNTS),  sizeof(why)-1); break;
+        case RDBW_NOMEM:   strncpy(why, GS(MSG_RDBW_NOMEM),   sizeof(why)-1); break;
+        case RDBW_RANGE: {
+            const struct PartInfo *rp = &rdb->parts[bd->last_write_fail_part];
+            DP_SNPRINTF(why, GS(MSG_RDBW_RANGE_FMT), rp->drive_name,
+                (unsigned long)rp->low_cyl, (unsigned long)rp->high_cyl,
+                (unsigned long)rdb->lo_cyl, (unsigned long)rdb->hi_cyl);
+            break; }
+        case RDBW_OVERLAP:
+            DP_SNPRINTF(why, GS(MSG_RDBW_OVERLAP_FMT),
+                rdb->parts[bd->last_write_fail_part].drive_name,
+                rdb->parts[bd->last_write_fail_part2].drive_name);
+            break;
+        default:           strncpy(why, GS(MSG_RDBW_UNKNOWN), sizeof(why)-1); break;
+        }
+        why[sizeof(why)-1] = '\0';
+        DP_SNPRINTF(wfmt, GS(MSG_PV_WRITE_REFUSED_FMT), why);
+        es.es_TextFormat = (UBYTE *)"%s";
+        es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+        EasyRequest(win, &es, NULL, (IPTR)wfmt);
+    } else if (!write_ok && bd && bd->last_io_err == 0 &&
+               bd->last_overflow_mbr) {
+        /* The RDB's blocks would run into a PC partition:
+           a larger reserved area does not help here. */
+        DP_SNPRINTF(wfmt, GS(MSG_PV_OVERFLOW_MBR_FMT),
+            (unsigned long)bd->last_overflow_need,
+            (unsigned long)bd->last_overflow_mbr,
+            (unsigned long)bd->last_overflow_avail);
+        es.es_TextFormat = (UBYTE *)"%s";
+        es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+        EasyRequest(win, &es, NULL, (IPTR)wfmt);
+    } else if (!write_ok && bd && bd->last_io_err == 0) {
+        /* Metadata overflow - try to offer a lo_cyl increase */
+        ULONG blks_per_cyl = rdb->heads * rdb->sectors;
+        ULONG new_lo       = (blks_per_cyl > 0)
+            ? (bd->last_overflow_need + blks_per_cyl - 1) / blks_per_cyl
+            : 0;
+        WORD  blk_part     = -1;
+        UWORD j;
+
+        for (j = 0; j < rdb->num_parts; j++) {
+            if (new_lo > 0 && rdb->parts[j].low_cyl < new_lo) {
+                blk_part = (WORD)j; break;
+            }
+        }
+
+        if (new_lo > rdb->lo_cyl && blk_part < 0) {
+            /* Safe: no partition starts inside the new reserved area */
+            DP_SNPRINTF(wfmt, GS(MSG_PV_OVERFLOW_INCREASE_BODY),
+                (unsigned long)bd->last_overflow_need,
+                (unsigned long)bd->last_overflow_avail,
+                (unsigned long)rdb->lo_cyl,
+                (unsigned long)blks_per_cyl,
+                (unsigned long)new_lo);
+            es.es_TextFormat = (UBYTE *)"%s";
+            es.es_GadgetFormat = (UBYTE *)GS(MSG_PV_OVERFLOW_INCREASE_GADGETS);
+            if (EasyRequest(win, &es, NULL, (IPTR)wfmt) == 1) {
+                rdb->lo_cyl = new_lo;
+                *dirty      = TRUE;
+                write_ok    = RDB_Write(bd, rdb);
+                if (!write_ok) {
+                    DP_SNPRINTF(wfmt, GS(MSG_PV_WRITE_FAILED_LOCYL),
+                        (int)bd->last_io_err);
+                    es.es_TextFormat = (UBYTE *)"%s";
+                    es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+                    EasyRequest(win, &es, NULL, (IPTR)wfmt);
+                }
+            }
+        } else if (blk_part >= 0) {
+            /* A partition blocks the expansion */
+            DP_SNPRINTF(wfmt, GS(MSG_PV_OVERFLOW_BLOCKED),
+                (unsigned long)new_lo,
+                rdb->parts[blk_part].drive_name,
+                (unsigned long)rdb->parts[blk_part].low_cyl,
+                rdb->parts[blk_part].drive_name,
+                (unsigned long)new_lo);
+            es.es_TextFormat = (UBYTE *)"%s";
+            es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+            EasyRequest(win, &es, NULL, (IPTR)wfmt);
+        } else {
+            DP_SNPRINTF(wfmt, GS(MSG_PV_OVERFLOW_PLAIN),
+                (unsigned long)bd->last_overflow_need,
+                (unsigned long)bd->last_overflow_avail);
+            es.es_TextFormat = (UBYTE *)"%s";
+            es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+            EasyRequest(win, &es, NULL, (IPTR)wfmt);
+        }
+    } else if (!write_ok) {
+        if (bd && bd->last_verify_fail == 2)
+            DP_SNPRINTF(wfmt, GS(MSG_PV_VERIFY_FAIL_FMT),
+                (unsigned long)bd->last_verify_block,
+                (unsigned long)bd->last_verify_off,
+                bd->last_wrote[0], bd->last_wrote[1],
+                bd->last_wrote[2], bd->last_wrote[3],
+                bd->last_read[0],  bd->last_read[1],
+                bd->last_read[2],  bd->last_read[3]);
+        else
+            DP_SNPRINTF(wfmt, GS(MSG_PV_WRITE_FAILED_FMT),
+                bd ? (int)bd->last_io_err : 0);
+        es.es_TextFormat = (UBYTE *)"%s";
+        es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+        EasyRequest(win, &es, NULL, (IPTR)wfmt);
+    }
+
+    if (write_ok) {
+        *dirty = FALSE;
+        s_fs_ahead = FALSE;
+        /* deleted ones first: see unmount_deleted_partitions */
+        if (unmount_deleted_partitions(win, bd, rdb))
+            *needs_reboot = TRUE;
+        if (format_pending_partitions(win, bd, rdb))
+            *needs_reboot = TRUE;
+        /* Only offer to erase an MBR that we didn't put there
+           ourselves (s_mbr->valid means we wrote/read it).
+           A FAT superfloppy (boot sector, no partition
+           table) gets its own honest wording. */
+        if (!(s_mbr && s_mbr->valid) && BlockDev_HasMBR(bd)) {
+            es.es_TextFormat = (UBYTE *)
+                ((s_mbr && s_mbr->superfloppy)
+                 ? GS(MSG_PV_FAT_FOUND_BODY)
+                 : GS(MSG_PV_MBR_FOUND_BODY));
+            es.es_GadgetFormat = (UBYTE *)GS(MSG_PV_MBR_ERASE_KEEP);
+            if (EasyRequest(win, &es, NULL) == 1)
+                BlockDev_EraseMBR(bd);
+        }
+        if (*needs_reboot) {
+            offer_reboot(win, GS(MSG_PV_REBOOT_WRITTEN));
+            *needs_reboot = FALSE;
+        }
+    }
+    return write_ok;
+}
+
 /* ------------------------------------------------------------------ */
 /* After Edit changed a partition, offer the matching filesystem grow or
    shrink - only when its start stayed put.  A moved start means the
@@ -2705,6 +2889,10 @@ static int offer_resize_after_edit(struct Window *win, struct BlockDev *bd,
 {
     int g;
     if (pi->low_cyl != old_lo) return GROW_NONE;
+    /* Created this session and not written yet: there is no filesystem on
+       disk to grow or shrink - the new size is simply the size it will be
+       created with. */
+    if (pi->is_new) return GROW_NONE;
     g = offer_ffs_grow(win, bd, rdb, pi, old_hi);
     if (g == GROW_NONE) g = offer_pfs_grow(win, bd, rdb, pi, old_hi);
     if (g == GROW_NONE) g = offer_sfs_grow(win, bd, rdb, pi, old_hi);
@@ -2838,6 +3026,92 @@ static BOOL warn_mbr_overlap(struct BlockDev *bd, const struct RDBInfo *rdb,
     return TRUE;
 }
 
+/* Show the RDB's Last Disk / Last LUN flags in their checkboxes. */
+static void pv_show_flag_boxes(struct Window *win, const struct RDBInfo *rdb,
+                               struct Gadget *lastdisk_gad,
+                               struct Gadget *lastlun_gad)
+{
+    struct TagItem st[] = { { GTCB_Checked, 0 }, { TAG_DONE, 0 } };
+    if (lastdisk_gad) {
+        st[0].ti_Data = (rdb->flags & RDBFF_LAST) ? 1 : 0;
+        GT_SetGadgetAttrsA(lastdisk_gad, win, NULL, st);
+    }
+    if (lastlun_gad) {
+        st[0].ti_Data = (rdb->flags & RDBFF_LASTLUN) ? 1 : 0;
+        GT_SetGadgetAttrsA(lastlun_gad, win, NULL, st);
+    }
+}
+
+/* The disk was written behind the table in memory (restore of the RDB
+   block or the extended backup, image restore, clear, clone) or the user
+   asked to undo: read RDB and MBR again and drop every piece of session
+   state that described the old table - unsaved-changes flag, the list of
+   deleted partitions waiting to be unmounted, the "filesystem is ahead of
+   the table" mark, the geometry shown for a disk without RDB, the Last
+   Disk / Last LUN checkboxes and a selection past the end of the list. */
+static void pv_reload(struct BlockDev *bd, struct RDBInfo *rdb,
+                      struct MBRInfo *mbr_store, struct Window *win,
+                      struct Gadget *lastdisk_gad, struct Gadget *lastlun_gad,
+                      WORD *sel, BOOL *dirty)
+{
+    RDB_FreeCode(rdb);
+    memset(rdb, 0, sizeof(*rdb));
+    s_mbr = NULL;
+    if (bd) {
+        RDB_Read(bd, rdb);
+        fill_geometry_if_no_rdb(bd, rdb);
+        if (MBR_Read(bd, mbr_store)) s_mbr = mbr_store;
+    }
+    s_unmount_count = 0;
+    s_fs_ahead      = FALSE;
+    *dirty          = FALSE;
+    pv_show_flag_boxes(win, rdb, lastdisk_gad, lastlun_gad);
+    if (*sel >= (WORD)rdb->num_parts) *sel = (WORD)rdb->num_parts - 1;
+}
+
+/* Back / close gadget: may the window close?  Unsaved changes are offered
+   for writing (the same pv_do_write as the Write button).  When a grow,
+   shrink or move has already changed the filesystem or moved the data and
+   only the table write failed, there is no Discard: leaving the old table
+   on disk loses that partition, so it is Write or stay (Undo All Changes
+   remains the deliberate way out).  closing: the close gadget also asks
+   "exit?" when there is nothing to save. */
+static BOOL pv_exit_ok(struct Window *win, struct BlockDev *bd,
+                       struct RDBInfo *rdb, BOOL closing,
+                       BOOL *dirty, BOOL *needs_reboot)
+{
+    struct EasyStruct es;
+    LONG r;
+    es.es_StructSize = sizeof(es);
+    es.es_Flags      = 0;
+    es.es_Title      = (UBYTE *)AMIPART_VERTITLE;
+    if (*dirty) {
+        if (s_fs_ahead) {
+            es.es_TextFormat   = (UBYTE *)GS(MSG_PV_FS_AHEAD_BODY);
+            es.es_GadgetFormat = (UBYTE *)GS(MSG_PV_WRITE_CANCEL);
+            if (EasyRequest(win, &es, NULL) != 1) return FALSE;
+            r = 1;
+        } else {
+            es.es_TextFormat   = (UBYTE *)GS(MSG_PV_UNSAVED_BODY);
+            es.es_GadgetFormat = (UBYTE *)GS(MSG_PV_WRITE_DISCARD_CANCEL);
+            r = EasyRequest(win, &es, NULL);
+            if (r == 0) return FALSE;        /* Cancel - stay */
+        }
+        if (r == 1 && bd)                    /* Write; r == 2: Discard */
+            return pv_do_write(win, bd, rdb, FALSE, dirty, needs_reboot);
+    } else if (*needs_reboot) {
+        /* RDB was already written outside the dirty path
+           (e.g. by Partition Move, which writes RDB itself). */
+        offer_reboot(win, GS(MSG_PV_REBOOT_LAYOUT));
+        *needs_reboot = FALSE;
+    } else if (closing) {
+        es.es_TextFormat   = (UBYTE *)GS(MSG_PV_EXIT_BODY);
+        es.es_GadgetFormat = (UBYTE *)GS(MSG_YES_NO);
+        if (EasyRequest(win, &es, NULL) != 1) return FALSE;
+    }
+    return TRUE;
+}
+
 BOOL partview_run(const char *devname, ULONG unit)
 {
     struct BlockDev  *bd       = NULL;
@@ -2859,6 +3133,7 @@ BOOL partview_run(const char *devname, ULONG unit)
     static struct MBRInfo mbr_store;        /* MBR data for this session */
 
     s_unmount_count = 0;     /* no deletes pending unmount yet this session */
+    s_fs_ahead = FALSE;
     s_mbr = NULL;            /* no MBR loaded yet */
     s_view_lo = 0;           /* every disk opens showing the whole map */
     s_view_span = 0;
@@ -2867,7 +3142,6 @@ BOOL partview_run(const char *devname, ULONG unit)
        early-return path, so a selection from a previous disk never shows
        highlighted on a freshly-opened one. */
     g_part_sel = -1;
-    static char       wfmt[512];            /* formatted write-fail message - static: off stack */
     static char       win_title[160];
 
     /* Custom pointer - chip RAM copy of ptr_resize_src, NULL if alloc failed */
@@ -3104,7 +3378,7 @@ BOOL partview_run(const char *devname, ULONG unit)
                                 IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE |
                                 IDCMP_NEWSIZE | IDCMP_MENUPICK |
                                 IDCMP_INTUITICKS | IDCMP_VANILLAKEY |
-                                IDCMP_RAWKEY },
+                                IDCMP_RAWKEY | IDCMP_INACTIVEWINDOW },
                 { WA_Flags,     WFLG_DRAGBAR | WFLG_DEPTHGADGET |
                                 WFLG_CLOSEGADGET | WFLG_ACTIVATE |
                                 PV_REFRESH_FLAG | WFLG_REPORTMOUSE |
@@ -3202,6 +3476,7 @@ BOOL partview_run(const char *devname, ULONG unit)
                 struct Gadget *gad     = (struct Gadget *)imsg->IAddress;
                 GT_ReplyIMsg(imsg);
                 pv_other_edits_pending = dirty;   /* state before this action */
+                pv_rdb_result = PV_RDB_NONE;
 
                 switch (iclass) {
 
@@ -3225,19 +3500,12 @@ BOOL partview_run(const char *devname, ULONG unit)
                                 ues.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
                                 EasyRequest(win, &ues, NULL);
                             } else {
-                                ues.es_TextFormat   = (UBYTE *)GS(MSG_PV_UNDO_BODY);
+                                ues.es_TextFormat   = (UBYTE *)GS(s_fs_ahead
+                                    ? MSG_PV_UNDO_FS_AHEAD_BODY : MSG_PV_UNDO_BODY);
                                 ues.es_GadgetFormat = (UBYTE *)GS(MSG_PV_UNDO_GADGETS);
                                 if (EasyRequest(win, &ues, NULL) == 1) {
-                                    RDB_FreeCode(rdb);
-                                    memset(rdb, 0, sizeof(*rdb));
-                                    if (bd) {
-                                        RDB_Read(bd, rdb);
-                                        fill_geometry_if_no_rdb(bd, rdb);
-                                        if (MBR_Read(bd, &mbr_store)) s_mbr = &mbr_store;
-                                        else s_mbr = NULL;
-                                    } else {
-                                        s_mbr = NULL;
-                                    }
+                                    pv_reload(bd, rdb, &mbr_store, win, lastdisk_gad, lastlun_gad,
+                                              &sel, &dirty);
                                     { struct TagItem st[]={{GTCB_Checked,0},{TAG_DONE,0}};
                                       if (lastdisk_gad) { st[0].ti_Data=(rdb->flags&RDBFF_LAST)?1:0;    GT_SetGadgetAttrsA(lastdisk_gad,win,NULL,st); }
                                       if (lastlun_gad)  { st[0].ti_Data=(rdb->flags&RDBFF_LASTLUN)?1:0; GT_SetGadgetAttrsA(lastlun_gad, win,NULL,st); } }
@@ -3258,15 +3526,8 @@ BOOL partview_run(const char *devname, ULONG unit)
                         else if (MENUNUM(mcode) == 1 && ITEMNUM(mcode) == 1) {
                             if (rdb_restore_block(win, bd)) {
                                 bd = reopen_after_raw_write(bd, devname, unit);
-                                RDB_FreeCode(rdb);
-                                memset(rdb, 0, sizeof(*rdb));
-                                if (bd) {
-                                    RDB_Read(bd, rdb);
-                                    if (MBR_Read(bd, &mbr_store)) s_mbr = &mbr_store;
-                                    else s_mbr = NULL;
-                                } else {
-                                    s_mbr = NULL;
-                                }
+                                pv_reload(bd, rdb, &mbr_store, win, lastdisk_gad, lastlun_gad,
+                                          &sel, &dirty);
                                 if (sel >= (WORD)rdb->num_parts)
                                     sel = (WORD)rdb->num_parts - 1;
                                 needs_reboot = TRUE;
@@ -3282,15 +3543,8 @@ BOOL partview_run(const char *devname, ULONG unit)
                         else if (MENUNUM(mcode) == 1 && ITEMNUM(mcode) == 4) {
                             if (rdb_restore_extended(win, bd)) {
                                 bd = reopen_after_raw_write(bd, devname, unit);
-                                RDB_FreeCode(rdb);
-                                memset(rdb, 0, sizeof(*rdb));
-                                if (bd) {
-                                    RDB_Read(bd, rdb);
-                                    if (MBR_Read(bd, &mbr_store)) s_mbr = &mbr_store;
-                                    else s_mbr = NULL;
-                                } else {
-                                    s_mbr = NULL;
-                                }
+                                pv_reload(bd, rdb, &mbr_store, win, lastdisk_gad, lastlun_gad,
+                                          &sel, &dirty);
                                 if (sel >= (WORD)rdb->num_parts)
                                     sel = (WORD)rdb->num_parts - 1;
                                 needs_reboot = TRUE;
@@ -3316,15 +3570,8 @@ BOOL partview_run(const char *devname, ULONG unit)
                                over the restored one. */
                             if (image_restore_disk(win, bd)) {
                                 bd = reopen_after_raw_write(bd, devname, unit);
-                                RDB_FreeCode(rdb);
-                                memset(rdb, 0, sizeof(*rdb));
-                                if (bd) {
-                                    RDB_Read(bd, rdb);
-                                    if (MBR_Read(bd, &mbr_store)) s_mbr = &mbr_store;
-                                    else s_mbr = NULL;
-                                } else {
-                                    s_mbr = NULL;
-                                }
+                                pv_reload(bd, rdb, &mbr_store, win, lastdisk_gad, lastlun_gad,
+                                          &sel, &dirty);
                                 if (sel >= (WORD)rdb->num_parts)
                                     sel = (WORD)rdb->num_parts - 1;
                                 dirty = FALSE;
@@ -3358,16 +3605,8 @@ BOOL partview_run(const char *devname, ULONG unit)
                         else if (MENUNUM(mcode) == 1 && ITEMNUM(mcode) == 28) {
                             if (offer_clear_rdb(win, bd, rdb, s_mbr)) {
                                 bd = reopen_after_raw_write(bd, devname, unit);
-                                RDB_FreeCode(rdb);
-                                memset(rdb, 0, sizeof(*rdb));
-                                if (bd) {
-                                    RDB_Read(bd, rdb);
-                                    fill_geometry_if_no_rdb(bd, rdb);
-                                    if (MBR_Read(bd, &mbr_store)) s_mbr = &mbr_store;
-                                    else s_mbr = NULL;
-                                } else {
-                                    s_mbr = NULL;
-                                }
+                                pv_reload(bd, rdb, &mbr_store, win, lastdisk_gad, lastlun_gad,
+                                          &sel, &dirty);
                                 sel = -1;
                                 dirty = FALSE;      /* nothing left to write */
                                 needs_reboot = TRUE;
@@ -3425,15 +3664,8 @@ BOOL partview_run(const char *devname, ULONG unit)
                             } else if (copy_partition_to_disk(win, bd, rdb, sp,
                                                               devname, unit)) {
                                 needs_reboot = TRUE;   /* new partition mounts at boot */
-                                RDB_FreeCode(rdb);
-                                memset(rdb, 0, sizeof(*rdb));
-                                if (bd) {
-                                    RDB_Read(bd, rdb);
-                                    if (MBR_Read(bd, &mbr_store)) s_mbr = &mbr_store;
-                                    else s_mbr = NULL;
-                                } else {
-                                    s_mbr = NULL;
-                                }
+                                pv_reload(bd, rdb, &mbr_store, win, lastdisk_gad, lastlun_gad,
+                                          &sel, &dirty);
                                 if (sel >= (WORD)rdb->num_parts)
                                     sel = (WORD)rdb->num_parts - 1;
                                 refresh_listview(win, lv_gad, rdb, sel);
@@ -3499,57 +3731,12 @@ BOOL partview_run(const char *devname, ULONG unit)
                     break;
                 }
 
-                case IDCMP_CLOSEWINDOW: {
-                    struct EasyStruct es;
-                    LONG r;
-                    es.es_StructSize = sizeof(es);
-                    es.es_Flags      = 0;
-                    es.es_Title      = (UBYTE *)AMIPART_VERTITLE;
-                    if (dirty) {
-                        es.es_TextFormat   = (UBYTE *)GS(MSG_PV_UNSAVED_BODY);
-                        es.es_GadgetFormat = (UBYTE *)GS(MSG_PV_WRITE_DISCARD_CANCEL);
-                        r = EasyRequest(win, &es, NULL);
-                        if (r == 0) break;           /* Cancel - stay */
-                        if (r == 1 && bd) {          /* Write */
-                            if (RDB_Write(bd, rdb)) {
-                                dirty = FALSE;
-                                /* same post-write steps as Back > Write */
-                                /* deleted ones first: see unmount_deleted_partitions */
-                                if (unmount_deleted_partitions(win, bd, rdb))
-                                    needs_reboot = TRUE;
-                                if (format_pending_partitions(win, bd, rdb))
-                                    needs_reboot = TRUE;
-                                if (needs_reboot) {
-                                    offer_reboot(win, GS(MSG_PV_REBOOT_WRITTEN));
-                                    needs_reboot = FALSE;
-                                }
-                            } else {
-                                if (bd->last_write_refused_trunc)
-                                    DP_SNPRINTF(wfmt, "%s", GS(MSG_PV_TRUNC_REFUSED_BODY));
-                                else
-                                    DP_SNPRINTF(wfmt, GS(MSG_PV_WRITE_FAILED_FMT),
-                                            (int)bd->last_io_err);
-                                es.es_TextFormat = (UBYTE *)"%s";
-                                es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-                                EasyRequest(win, &es, NULL, (IPTR)wfmt);
-                                break; /* stay open */
-                            }
-                        }
-                        /* r == 2: Discard - fall through to exit */
-                    } else if (needs_reboot) {
-                        /* RDB was already written outside the dirty path
-                           (e.g. by Partition Move, which writes RDB itself). */
-                        offer_reboot(win, GS(MSG_PV_REBOOT_LAYOUT));
-                        needs_reboot = FALSE;
-                    } else {
-                        es.es_TextFormat   = (UBYTE *)GS(MSG_PV_EXIT_BODY);
-                        es.es_GadgetFormat = (UBYTE *)GS(MSG_YES_NO);
-                        if (EasyRequest(win, &es, NULL) != 1) break;
-                    }
+                case IDCMP_CLOSEWINDOW:
+                    if (!pv_exit_ok(win, bd, rdb, TRUE, &dirty, &needs_reboot))
+                        break;
                     exit_req = TRUE;
                     running  = FALSE;
                     break;
-                }
 
                 case IDCMP_MOUSEBUTTONS:
                     if (code == SELECTDOWN) {
@@ -3653,6 +3840,9 @@ BOOL partview_run(const char *devname, ULONG unit)
                                             /* a partition not written yet is not mounted: no reboot */
                                             if (g != GROW_REMOUNTED && g != GROW_ABORTED &&
                                                 !rdb->parts[sel].is_new) needs_reboot = TRUE;
+                                            /* still new: mounts live only if it will be formatted */
+                                            if (rdb->parts[sel].is_new && !rdb->parts[sel].want_format)
+                                                needs_reboot = TRUE;
                                             if (g != GROW_NONE) refresh_all_gadgets(win, glist);
                                             }
                                             refresh_listview(win, lv_gad, rdb, sel);
@@ -3807,7 +3997,12 @@ BOOL partview_run(const char *devname, ULONG unit)
                             }
 
                             /* Only ask if something actually changed */
-                            if (visually_changed)
+                            if (visually_changed &&
+                                rdb->parts[confirmed_part].is_new) {
+                                /* not written yet: no filesystem to resize
+                                   and no data to lose - take the new range */
+                                dirty = TRUE;
+                            } else if (visually_changed)
                             {
                                 struct EasyStruct es;
                                 char msg[256];
@@ -4159,6 +4354,9 @@ BOOL partview_run(const char *devname, ULONG unit)
                                     /* a partition not written yet is not mounted: no reboot */
                                     if (g != GROW_REMOUNTED && g != GROW_ABORTED &&
                                         !rdb->parts[sel].is_new) needs_reboot = TRUE;
+                                    /* still new: mounts live only if it will be formatted */
+                                    if (rdb->parts[sel].is_new && !rdb->parts[sel].want_format)
+                                        needs_reboot = TRUE;
                                     if (g != GROW_NONE) refresh_all_gadgets(win, glist);
                                     }
                                     refresh_listview(win, lv_gad, rdb, sel);
@@ -4205,14 +4403,16 @@ BOOL partview_run(const char *devname, ULONG unit)
                         break;
 
                     case GID_LASTDISK:
-                        if (rdb) rdb->flags ^= RDBFF_LAST;
+                    case GID_LASTLUN: {
+                        /* the gadget's own state, not a toggle of what the
+                           table happened to say */
+                        ULONG bit = (gad->GadgetID == GID_LASTDISK)
+                                    ? RDBFF_LAST : RDBFF_LASTLUN;
+                        if (gad->Flags & GFLG_SELECTED) rdb->flags |= bit;
+                        else                            rdb->flags &= ~bit;
                         dirty = TRUE;
                         break;
-
-                    case GID_LASTLUN:
-                        if (rdb) rdb->flags ^= RDBFF_LASTLUN;
-                        dirty = TRUE;
-                        break;
+                    }
 
                     case GID_INITRDB: {
                         ULONG real_cyls = 0, real_heads = 0, real_secs = 0;
@@ -4417,7 +4617,13 @@ BOOL partview_run(const char *devname, ULONG unit)
                     case GID_ADD: {
                         struct PartInfo new_pi;
                         ULONG lo, hi;
+                        /* table made here only so the dialog has one: taken
+                           back when the dialog is cancelled */
+                        BOOL  made_rdb = FALSE;
+                        ULONG keep_c = rdb->cylinders, keep_h = rdb->heads,
+                              keep_s = rdb->sectors;
                         if (!rdb->valid) {
+                            made_rdb = TRUE;
                             if (rdb->cylinders == 0) break;
                             RDB_InitFresh(rdb, rdb->cylinders,
                                           rdb->heads, rdb->sectors);
@@ -4434,7 +4640,16 @@ BOOL partview_run(const char *devname, ULONG unit)
                         }
                         if (rdb->num_parts >= MAX_PARTITIONS) break;
                         find_free_range(rdb, &lo, &hi);
-                        if (lo > hi) break;
+                        if (lo > hi) {
+                            if (made_rdb) {
+                                memset(rdb, 0, sizeof(*rdb));
+                                rdb->cylinders = keep_c;
+                                rdb->heads     = keep_h;
+                                rdb->sectors   = keep_s;
+                                pv_show_flag_boxes(win, rdb, lastdisk_gad, lastlun_gad);
+                            }
+                            break;
+                        }
 
                         memset(&new_pi, 0, sizeof(new_pi));
                         new_pi.is_new = 1;
@@ -4469,6 +4684,18 @@ BOOL partview_run(const char *devname, ULONG unit)
                             draw_static(win, devname, unit, rdb, (bd ? bd->disk_brand : ""),
                                         ix, iy, iw, bx, by, bw, bh,
                                         hx, hy, hw, sel, lastdisk_gad, lastlun_gad);
+                        } else if (made_rdb) {
+                            /* Cancelled: the disk has no RDB and none was
+                               asked for - back to the state before Add. */
+                            memset(rdb, 0, sizeof(*rdb));
+                            rdb->cylinders = keep_c;
+                            rdb->heads     = keep_h;
+                            rdb->sectors   = keep_s;
+                            pv_show_flag_boxes(win, rdb, lastdisk_gad, lastlun_gad);
+                            refresh_listview(win, lv_gad, rdb, sel);
+                            draw_static(win, devname, unit, rdb, (bd ? bd->disk_brand : ""),
+                                        ix, iy, iw, bx, by, bw, bh,
+                                        hx, hy, hw, sel, lastdisk_gad, lastlun_gad);
                         }
                         break;
                     }
@@ -4487,6 +4714,9 @@ BOOL partview_run(const char *devname, ULONG unit)
                                 /* a partition not written yet is not mounted: no reboot */
                                 if (g != GROW_REMOUNTED && g != GROW_ABORTED &&
                                     !rdb->parts[sel].is_new) needs_reboot = TRUE;
+                                /* still new: mounts live only if it will be formatted */
+                                if (rdb->parts[sel].is_new && !rdb->parts[sel].want_format)
+                                    needs_reboot = TRUE;
                                             if (g != GROW_NONE) refresh_all_gadgets(win, glist);
                                 }
                                 refresh_listview(win, lv_gad, rdb, sel);
@@ -4603,209 +4833,39 @@ BOOL partview_run(const char *devname, ULONG unit)
                         }
                         break;
 
-                    case GID_WRITE: {
-                        struct EasyStruct es;
-                        BOOL write_ok;
-                        es.es_StructSize   = sizeof(es);
-                        es.es_Flags        = 0;
-                        es.es_Title        = (UBYTE *)AMIPART_VERTITLE;
-                        /* Only warn about data loss when the new table really
-                           differs from the one on the disk in a way that can
-                           cost data - not for a Last Disk / Last LUN toggle,
-                           a rename, a new partition in free space ... */
-                        es.es_TextFormat   = (UBYTE *)GS(
-                            (bd && RDB_WriteKeepsData(bd, rdb))
-                                ? MSG_PV_WRITE_CONFIRM_SAFE_BODY
-                                : MSG_PV_WRITE_CONFIRM_BODY);
-                        es.es_GadgetFormat = (UBYTE *)GS(MSG_PV_WRITE_CANCEL);
-                        if (EasyRequest(win, &es, NULL) != 1) break;
-
-                        write_ok = (bd != NULL) && RDB_Write(bd, rdb);
-
-                        if (!write_ok && bd && bd->last_write_refused_trunc) {
-                            /* refused: damaged chain not acknowledged */
-                            es.es_TextFormat   = (UBYTE *)GS(MSG_PV_TRUNC_REFUSED_BODY);
-                            es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-                            EasyRequest(win, &es, NULL);
-                        } else if (!write_ok && bd && bd->last_io_err == 0 &&
-                                   bd->last_write_fail != RDBW_OVERFLOW) {
-                            /* Refused before any block was written: say why instead
-                               of the old catch-all "metadata overflow" (issue #14/3). */
-                            char why[200];
-                            switch (bd->last_write_fail) {
-                            case RDBW_INVALID: strncpy(why, GS(MSG_RDBW_INVALID), sizeof(why)-1); break;
-                            case RDBW_COUNTS:  strncpy(why, GS(MSG_RDBW_COUNTS),  sizeof(why)-1); break;
-                            case RDBW_NOMEM:   strncpy(why, GS(MSG_RDBW_NOMEM),   sizeof(why)-1); break;
-                            case RDBW_RANGE: {
-                                const struct PartInfo *rp = &rdb->parts[bd->last_write_fail_part];
-                                DP_SNPRINTF(why, GS(MSG_RDBW_RANGE_FMT), rp->drive_name,
-                                    (unsigned long)rp->low_cyl, (unsigned long)rp->high_cyl,
-                                    (unsigned long)rdb->lo_cyl, (unsigned long)rdb->hi_cyl);
-                                break; }
-                            case RDBW_OVERLAP:
-                                DP_SNPRINTF(why, GS(MSG_RDBW_OVERLAP_FMT),
-                                    rdb->parts[bd->last_write_fail_part].drive_name,
-                                    rdb->parts[bd->last_write_fail_part2].drive_name);
-                                break;
-                            default:           strncpy(why, GS(MSG_RDBW_UNKNOWN), sizeof(why)-1); break;
-                            }
-                            why[sizeof(why)-1] = '\0';
-                            DP_SNPRINTF(wfmt, GS(MSG_PV_WRITE_REFUSED_FMT), why);
-                            es.es_TextFormat = (UBYTE *)"%s";
-                            es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-                            EasyRequest(win, &es, NULL, (IPTR)wfmt);
-                        } else if (!write_ok && bd && bd->last_io_err == 0 &&
-                                   bd->last_overflow_mbr) {
-                            /* The RDB's blocks would run into a PC partition:
-                               a larger reserved area does not help here. */
-                            DP_SNPRINTF(wfmt, GS(MSG_PV_OVERFLOW_MBR_FMT),
-                                (unsigned long)bd->last_overflow_need,
-                                (unsigned long)bd->last_overflow_mbr,
-                                (unsigned long)bd->last_overflow_avail);
-                            es.es_TextFormat = (UBYTE *)"%s";
-                            es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-                            EasyRequest(win, &es, NULL, (IPTR)wfmt);
-                        } else if (!write_ok && bd && bd->last_io_err == 0) {
-                            /* Metadata overflow - try to offer a lo_cyl increase */
-                            ULONG blks_per_cyl = rdb->heads * rdb->sectors;
-                            ULONG new_lo       = (blks_per_cyl > 0)
-                                ? (bd->last_overflow_need + blks_per_cyl - 1) / blks_per_cyl
-                                : 0;
-                            WORD  blk_part     = -1;
-                            UWORD j;
-
-                            for (j = 0; j < rdb->num_parts; j++) {
-                                if (new_lo > 0 && rdb->parts[j].low_cyl < new_lo) {
-                                    blk_part = (WORD)j; break;
-                                }
-                            }
-
-                            if (new_lo > rdb->lo_cyl && blk_part < 0) {
-                                /* Safe: no partition starts inside the new reserved area */
-                                DP_SNPRINTF(wfmt, GS(MSG_PV_OVERFLOW_INCREASE_BODY),
-                                    (unsigned long)bd->last_overflow_need,
-                                    (unsigned long)bd->last_overflow_avail,
-                                    (unsigned long)rdb->lo_cyl,
-                                    (unsigned long)blks_per_cyl,
-                                    (unsigned long)new_lo);
-                                es.es_TextFormat = (UBYTE *)"%s";
-                                es.es_GadgetFormat = (UBYTE *)GS(MSG_PV_OVERFLOW_INCREASE_GADGETS);
-                                if (EasyRequest(win, &es, NULL, (IPTR)wfmt) == 1) {
-                                    rdb->lo_cyl = new_lo;
-                                    dirty       = TRUE;
-                                    write_ok    = RDB_Write(bd, rdb);
-                                    if (!write_ok) {
-                                        DP_SNPRINTF(wfmt, GS(MSG_PV_WRITE_FAILED_LOCYL),
-                                            (int)bd->last_io_err);
-                                        es.es_TextFormat = (UBYTE *)"%s";
-                                        es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-                                        EasyRequest(win, &es, NULL, (IPTR)wfmt);
-                                    }
-                                }
-                            } else if (blk_part >= 0) {
-                                /* A partition blocks the expansion */
-                                DP_SNPRINTF(wfmt, GS(MSG_PV_OVERFLOW_BLOCKED),
-                                    (unsigned long)new_lo,
-                                    rdb->parts[blk_part].drive_name,
-                                    (unsigned long)rdb->parts[blk_part].low_cyl,
-                                    rdb->parts[blk_part].drive_name,
-                                    (unsigned long)new_lo);
-                                es.es_TextFormat = (UBYTE *)"%s";
-                                es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-                                EasyRequest(win, &es, NULL, (IPTR)wfmt);
-                            } else {
-                                DP_SNPRINTF(wfmt, GS(MSG_PV_OVERFLOW_PLAIN),
-                                    (unsigned long)bd->last_overflow_need,
-                                    (unsigned long)bd->last_overflow_avail);
-                                es.es_TextFormat = (UBYTE *)"%s";
-                                es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-                                EasyRequest(win, &es, NULL, (IPTR)wfmt);
-                            }
-                        } else if (!write_ok) {
-                            if (bd && bd->last_verify_fail == 2)
-                                DP_SNPRINTF(wfmt, GS(MSG_PV_VERIFY_FAIL_FMT),
-                                    (unsigned long)bd->last_verify_block,
-                                    (unsigned long)bd->last_verify_off,
-                                    bd->last_wrote[0], bd->last_wrote[1],
-                                    bd->last_wrote[2], bd->last_wrote[3],
-                                    bd->last_read[0],  bd->last_read[1],
-                                    bd->last_read[2],  bd->last_read[3]);
-                            else
-                                DP_SNPRINTF(wfmt, GS(MSG_PV_WRITE_FAILED_FMT),
-                                    bd ? (int)bd->last_io_err : 0);
-                            es.es_TextFormat = (UBYTE *)"%s";
-                            es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-                            EasyRequest(win, &es, NULL, (IPTR)wfmt);
-                        }
-
-                        if (write_ok) {
-                            dirty = FALSE;
-                            /* deleted ones first: see unmount_deleted_partitions */
-                            if (unmount_deleted_partitions(win, bd, rdb))
-                                needs_reboot = TRUE;
-                            if (format_pending_partitions(win, bd, rdb))
-                                needs_reboot = TRUE;
-                            /* Only offer to erase an MBR that we didn't put there
-                               ourselves (s_mbr->valid means we wrote/read it).
-                               A FAT superfloppy (boot sector, no partition
-                               table) gets its own honest wording. */
-                            if (!(s_mbr && s_mbr->valid) && BlockDev_HasMBR(bd)) {
-                                es.es_TextFormat = (UBYTE *)
-                                    ((s_mbr && s_mbr->superfloppy)
-                                     ? GS(MSG_PV_FAT_FOUND_BODY)
-                                     : GS(MSG_PV_MBR_FOUND_BODY));
-                                es.es_GadgetFormat = (UBYTE *)GS(MSG_PV_MBR_ERASE_KEEP);
-                                if (EasyRequest(win, &es, NULL) == 1)
-                                    BlockDev_EraseMBR(bd);
-                            }
-                            if (needs_reboot) {
-                                offer_reboot(win, GS(MSG_PV_REBOOT_WRITTEN));
-                                needs_reboot = FALSE;
-                            }
-                        }
+                    case GID_WRITE:
+                        pv_do_write(win, bd, rdb, TRUE, &dirty, &needs_reboot);
                         break;
-                    }
 
                     case GID_BACK:
-                        if (dirty) {
-                            struct EasyStruct es;
-                            LONG r;
-                            es.es_StructSize   = sizeof(es);
-                            es.es_Flags        = 0;
-                            es.es_Title        = (UBYTE *)AMIPART_VERTITLE;
-                            es.es_TextFormat   = (UBYTE *)GS(MSG_PV_UNSAVED_BODY);
-                            es.es_GadgetFormat = (UBYTE *)GS(MSG_PV_WRITE_DISCARD_CANCEL);
-                            r = EasyRequest(win, &es, NULL);
-                            if (r == 0) break;           /* Cancel - stay */
-                            if (r == 1 && bd) {          /* Write */
-                                if (RDB_Write(bd, rdb)) {
-                                    dirty = FALSE;
-                                    /* deleted ones first: see unmount_deleted_partitions */
-                                    if (unmount_deleted_partitions(win, bd, rdb))
-                                        needs_reboot = TRUE;
-                                    if (format_pending_partitions(win, bd, rdb))
-                                        needs_reboot = TRUE;
-                                    if (needs_reboot) {
-                                        offer_reboot(win, GS(MSG_PV_REBOOT_WRITTEN));
-                                        needs_reboot = FALSE;
-                                    }
-                                } else {
-                                    DP_SNPRINTF(wfmt, GS(MSG_PV_WRITE_FAILED_FMT),
-                                            (int)bd->last_io_err);
-                                    es.es_TextFormat = (UBYTE *)"%s";
-                                    es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
-                                    EasyRequest(win, &es, NULL, (IPTR)wfmt);
-                                    break; /* stay open */
-                                }
-                            }
-                            /* r == 2: Discard - fall through to exit */
-                        } else if (needs_reboot) {
-                            /* RDB was already written outside the dirty path
-                               (Partition Move writes RDB itself). */
-                            offer_reboot(win, GS(MSG_PV_REBOOT_LAYOUT));
-                            needs_reboot = FALSE;
-                        }
+                        if (!pv_exit_ok(win, bd, rdb, FALSE, &dirty, &needs_reboot))
+                            break;
                         running = FALSE; break;
+                    }
+                    break;
+
+                case IDCMP_INACTIVEWINDOW:
+                    /* The window lost the input focus in the middle of a
+                       map drag: the mouse-up goes elsewhere and the drag
+                       would stay live, following the pointer on the next
+                       visit.  Cancel it and put the old values back. */
+                    if (drag_part >= 0 || drag_move_part >= 0 || drag_new) {
+                        if (drag_part >= 0) {
+                            rdb->parts[drag_part].low_cyl  = drag_orig_lo;
+                            rdb->parts[drag_part].high_cyl = drag_orig_hi;
+                            drag_part = -1;
+                        }
+                        if (drag_move_part >= 0) {
+                            rdb->parts[drag_move_part].low_cyl  = drag_move_orig_lo;
+                            rdb->parts[drag_move_part].high_cyl = drag_move_orig_hi;
+                            drag_move_part = -1;
+                        }
+                        drag_new = FALSE;
+                        if (ptr_custom) { ClearPointer(win); ptr_custom = FALSE; }
+                        refresh_listview(win, lv_gad, rdb, sel);
+                        draw_static(win, devname, unit, rdb, (bd ? bd->disk_brand : ""),
+                                    ix, iy, iw, bx, by, bw, bh,
+                                    hx, hy, hw, sel, lastdisk_gad, lastlun_gad);
                     }
                     break;
 
@@ -4902,13 +4962,23 @@ BOOL partview_run(const char *devname, ULONG unit)
                     if (glist) RefreshGList(glist, win, NULL, -1);
                     break;
                 }
+                /* A grow, shrink or move writes the table itself.  Written:
+                   disk and memory agree again, nothing is left to save.
+                   Failed after the filesystem / data was changed: the table
+                   MUST still be written - see pv_exit_ok(). */
+                if (pv_rdb_result == PV_RDB_WRITTEN) {
+                    dirty = FALSE; s_fs_ahead = FALSE;
+                } else if (pv_rdb_result == PV_RDB_FAILED) {
+                    dirty = TRUE;  s_fs_ahead = TRUE;
+                }
             }
             /* Keep the pan scroller in step with zoom/pan and disk changes. */
             sync_zoom_scroller(win, zoom_gad, rdb, bx, bw, FALSE);
             /* Flag/clear pending writes in the titlebar when the state changes. */
-            if (dirty != last_dirty) {
+            if (dirty != last_dirty || s_title_progress) {
                 set_title_dirty(win, devname, unit, dirty);
                 last_dirty = dirty;
+                s_title_progress = FALSE;
             }
         }
     }

@@ -655,9 +655,14 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
     UWORD           cur_fs       = 1;   /* default FFS */
     UWORD           cur_bsz      = 0;   /* default 512 */
     /* Extra rows shown only when adding a new partition. */
-    UWORD           dlg_rows     = is_new ? (PDLG_ROWS + PDLG_NEW_EXTRA_ROWS)
+    UWORD           dlg_rows     = (is_new || pi->is_new)
+                                          ? (PDLG_ROWS + PDLG_NEW_EXTRA_ROWS)
                                           : PDLG_ROWS;
     char            volname_str[32];
+    /* Edit of a partition added this session and not written yet: it is
+       still "new" - no data, nothing mounted - and keeps its format
+       request, shown as it was left and open to change. */
+    BOOL            re_new       = (BOOL)(!is_new && pi->is_new);
 
     /* Dynamic filesystem list: built-ins + whatever is in the RDB FSHD list */
 #define MAX_DLG_FS (NUM_BUILTIN_FS + MAX_FILESYSTEMS + 1)
@@ -759,6 +764,7 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
     /* PFS3 maximum filename size: what a new partition gets formatted with,
        or - editing - the mounted volume's current value, which can be
        raised (PFS3 can't lower it).  Blank and ghosted when not available. */
+    if (re_new) is_new = TRUE;
     strncpy(orig_name, pi->drive_name, sizeof(orig_name) - 1);
     orig_name[sizeof(orig_name) - 1] = '\0';
     fn_str[0] = '\0';
@@ -785,6 +791,8 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                     pi->drive_name, GS(MSG_DLG_VOLNAME_DEFAULT));
     else
         strncpy(volname_str, GS(MSG_DLG_VOLNAME_DEFAULT), sizeof(volname_str) - 1);
+    if (re_new)
+        strncpy(volname_str, pi->volume_name, sizeof(volname_str) - 1);
     volname_str[sizeof(volname_str) - 1] = '\0';
 
     scr = LockPubScreen(NULL);
@@ -1009,6 +1017,10 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                     struct TagItem ddt[] = { { GTCB_Checked, 0 }, { GA_Disabled, 0 },
                                              { TAG_DONE, 0 } };
                     cbt[0].ti_Data = (ULONG)FALSE;   /* format by default */
+                    if (re_new) {
+                        cbt[0].ti_Data = (ULONG)(pi->want_format ? FALSE : TRUE);
+                        ddt[0].ti_Data = (ULONG)(pi->deldir_blocks ? TRUE : FALSE);
+                    }
                     ng.ng_LeftEdge=bor_l+pad; ng.ng_TopEdge=ROW_Y(row);
                     ng.ng_Width=half; ng.ng_Height=row_h;
                     ng.ng_GadgetText=GS(MSG_DLG_DO_NOT_FORMAT); ng.ng_GadgetID=PDLG_NOFORMAT;
@@ -1038,6 +1050,7 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                     struct TagItem cbt[] = { { GTCB_Checked, 0 }, { TAG_DONE, 0 } };
 #endif
                     cbt[0].ti_Data = (ULONG)FALSE;   /* internal formatter by default */
+                    if (re_new && pi->format_safe) cbt[0].ti_Data = (ULONG)TRUE;
                     ng.ng_LeftEdge=bor_l+pad; ng.ng_TopEdge=ROW_Y(row);
                     ng.ng_Width=inner_w - pad * 2; ng.ng_Height=row_h;
                     ng.ng_GadgetText=GS(MSG_DLG_OS_FORMAT); ng.ng_GadgetID=PDLG_OSFORMAT;

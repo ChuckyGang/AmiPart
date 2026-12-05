@@ -114,6 +114,17 @@ BOOL  image_restore_disk (struct Window *win, struct BlockDev *bd);
 extern BOOL pv_other_edits_pending;
 BOOL  pv_refuse_pending(struct Window *win);
 
+/* Grow, shrink, move and restore-partition write the table themselves,
+   after the filesystem or the data has been changed.  They leave the
+   outcome here for the main window (which clears it before each action):
+   WRITTEN - disk and memory agree, no unsaved changes remain;
+   FAILED  - the filesystem is ahead of the table on disk: the changes
+             stay unsaved and leaving without writing is not offered. */
+#define PV_RDB_NONE    0
+#define PV_RDB_WRITTEN 1
+#define PV_RDB_FAILED  2
+extern UBYTE pv_rdb_result;
+
 
 /* ------------------------------------------------------------------ */
 /* partview_diskcopy.c                                                  */

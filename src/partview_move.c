@@ -658,6 +658,7 @@ BOOL offer_move_partition(struct Window *win,
 
             if (moved) {
                 BOOL wrote_rdb = RDB_Write(bd, rdb);
+                pv_rdb_result = wrote_rdb ? PV_RDB_WRITTEN : PV_RDB_FAILED;
                 struct EasyStruct ok_es;
                 static char ok_msg[384];
                 if (wrote_rdb) {
@@ -1020,6 +1021,7 @@ int offer_ffs_grow(struct Window *win, struct BlockDev *bd,
                 Inhibit((STRPTR)inh, DOSTRUE);
                 grow_say(&prog_ud, GS(MSG_GROW_PROG_WRITING_RDB), NULL);
                 wrote_rdb = RDB_Write(bd, (struct RDBInfo *)rdb);
+                pv_rdb_result = wrote_rdb ? PV_RDB_WRITTEN : PV_RDB_FAILED;
                 grow_say(&prog_ud, GS(MSG_GROW_PROG_DONE), NULL);
                 if (prog_win) CloseWindow(prog_win);
                 rc = GROW_NEED_REBOOT;
@@ -1036,6 +1038,7 @@ int offer_ffs_grow(struct Window *win, struct BlockDev *bd,
             BOOL wrote_rdb;
             grow_say(&prog_ud, GS(MSG_GROW_PROG_WRITING_RDB), NULL);
             wrote_rdb = RDB_Write(bd, (struct RDBInfo *)rdb);
+            pv_rdb_result = wrote_rdb ? PV_RDB_WRITTEN : PV_RDB_FAILED;
             if (!wrote_rdb) {
                 struct EasyStruct rf_es;
                 static char rf_msg[384];
@@ -1160,6 +1163,7 @@ int offer_pfs_grow(struct Window *win, struct BlockDev *bd,
                volume, exactly the unsafe state to avoid. */
             grow_say(&prog_ud, GS(MSG_GROW_PROG_WRITING_RDB), NULL);
             wrote_rdb = RDB_Write(bd, (struct RDBInfo *)rdb);
+            pv_rdb_result = wrote_rdb ? PV_RDB_WRITTEN : PV_RDB_FAILED;
             grow_say(&prog_ud, GS(MSG_GROW_PROG_DONE), NULL);
             if (prog_win) CloseWindow(prog_win);
             DP_SNPRINTF(ok_msg,
@@ -1244,6 +1248,7 @@ int offer_sfs_grow(struct Window *win, struct BlockDev *bd,
             static char ok_msg[512];
             grow_say(&prog_ud, GS(MSG_GROW_PROG_WRITING_RDB), NULL);
             wrote_rdb = RDB_Write(bd, rdb);
+            pv_rdb_result = wrote_rdb ? PV_RDB_WRITTEN : PV_RDB_FAILED;
             grow_say(&prog_ud, GS(MSG_GROW_PROG_DONE), NULL);
             if (prog_win) CloseWindow(prog_win);
             if (wrote_rdb) {
@@ -1477,6 +1482,7 @@ int offer_shrink(struct Window *win, struct BlockDev *bd,
             }
             grow_say(&prog_ud, GS(MSG_GROW_PROG_WRITING_RDB), NULL);
             wrote_rdb = RDB_Write(bd, rdb);
+            pv_rdb_result = wrote_rdb ? PV_RDB_WRITTEN : PV_RDB_FAILED;
 
             FormatSize((UQUAD)(new_hi - pi->low_cyl + 1) * blks_cyl * 512UL,
                        sz1);

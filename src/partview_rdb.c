@@ -3004,6 +3004,30 @@ smart_win_cleanup:
 /* each entry - marks the sector as unrecoverable.                    */
 /* ------------------------------------------------------------------ */
 
+/* TRUE when the 512-byte block is an RDSK with a good checksum. */
+static BOOL badb_is_rdsk(const UBYTE *buf)
+{
+    const struct RigidDiskBlock *r = (const struct RigidDiskBlock *)buf;
+    ULONG n = BE32R(r->rdb_SummedLongs), i, sum = 0;
+    if (BE32R(r->rdb_ID) != IDNAME_RIGIDDISK) return FALSE;
+    if (n < 16 || n > 128) return FALSE;
+    for (i = 0; i < n; i++) sum += BE32R(((const ULONG *)buf)[i]);
+    return (BOOL)(sum == 0);
+}
+
+static void badb_not_rdsk(struct Window *win, ULONG blk)
+{
+    static char msg[200];
+    struct EasyStruct es;
+    DP_SNPRINTF(msg, GS(MSG_RDB_BADB_NOT_RDSK_FMT), (unsigned long)blk);
+    es.es_StructSize   = sizeof(es);
+    es.es_Flags        = 0;
+    es.es_Title        = (UBYTE *)GS(MSG_RDB_BADBLOCKLIST_TITLE);
+    es.es_TextFormat   = (UBYTE *)"%s";
+    es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+    EasyRequest(win, &es, NULL, (IPTR)msg);
+}
+
 static BOOL write_badb(struct Window *win, struct BlockDev *bd,
                        const struct RDBInfo *rdb,
                        const ULONG *bad_blocks, ULONG bad_count)
@@ -3021,6 +3045,16 @@ static BOOL write_badb(struct Window *win, struct BlockDev *bd,
     es.es_StructSize = sizeof(es);
     es.es_Flags      = 0;
     es.es_Title      = (UBYTE *)GS(MSG_RDB_BADBLOCKLIST_TITLE);
+
+    /* The chain is placed after the blocks the table IN MEMORY uses and
+       the RDSK on disk is patched directly: both are only right while
+       memory and disk agree. */
+    if (pv_other_edits_pending) {
+        es.es_TextFormat   = (UBYTE *)GS(MSG_PV_WRITE_FIRST_BODY);
+        es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+        EasyRequest(win, &es, NULL);
+        return FALSE;
+    }
 
     /* first free block after everything in use (rdb_block_hi is the end of
        the reserved area, not the last used block) */
@@ -3041,6 +3075,19 @@ static BOOL write_badb(struct Window *win, struct BlockDev *bd,
 
     buf = (UBYTE *)AllocVec(512, MEMF_PUBLIC | MEMF_CLEAR);
     if (!buf) return FALSE;
+
+    /* The block that will be patched must be the RDSK - checked before the
+       first block is written. */
+    if (!BlockDev_ReadBlock(bd, rdb->block_num, buf)) {
+        es.es_TextFormat   = (UBYTE *)GS(MSG_RDB_BADB_READ_RDSK_FAILED);
+        es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+        EasyRequest(win, &es, NULL);
+        goto badb_done;
+    }
+    if (!badb_is_rdsk(buf)) {
+        badb_not_rdsk(win, rdb->block_num);
+        goto badb_done;
+    }
 
     /* Write each BADB block */
     for (b = 0; b < num_badb_blks; b++) {
@@ -3084,6 +3131,10 @@ static BOOL write_badb(struct Window *win, struct BlockDev *bd,
         es.es_TextFormat   = (UBYTE *)GS(MSG_RDB_BADB_READ_RDSK_FAILED);
         es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
         EasyRequest(win, &es, NULL);
+        goto badb_done;
+    }
+    if (!badb_is_rdsk(buf)) {
+        badb_not_rdsk(win, rdb->block_num);
         goto badb_done;
     }
     rdsk = (struct RigidDiskBlock *)buf;

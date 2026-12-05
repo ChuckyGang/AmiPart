@@ -1115,6 +1115,9 @@ static BOOL hg_script_step(void)
         hgad_draw(g);
         if (g->win) hw_post(g->win, IDCMP_GADGETUP, 0, 0, &g->g);   /* as if Return was pressed */
     }
+    else if (!strcmp(line, "inactive")) {         /* the window loses the input focus */
+        if (hg_top) hw_post(hg_top, IDCMP_INACTIVEWINDOW, 0, 0, &hg_top->w);
+    }
     else if (!strcmp(line, "expect")) {           /* expect <text in the window title or body> */
         struct HWin *hw = hg_top;
         if (!hw || (!strstr(hw->title, a) && !(hw->note && strstr(hw->note, a)))) {

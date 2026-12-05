@@ -64,10 +64,41 @@ LONG Seek(BPTR fh, LONG pos, LONG mode) {
 /* 64-bit positioned file I/O for rdb.c's image backend (AMIPART_HOST):
    dos.library's LONG Seek() caps images at 2 GB on the Amiga, but 4 GB+
    HDFs are everyday objects on the host. */
+/* Test hooks: AMIPART_SHIM_FAILWRITE=<first>-<last> makes every write that
+   touches a 512-byte block in that range fail, on image files and raw
+   devices alike; AMIPART_SHIM_FAILREAD does the same for reads
+   (test/reviewtest.py: a table write that fails after the data was moved,
+   bad blocks for the bad-block scan). */
+static int shim_fail_range(const char *var, int *parsed,
+                           unsigned long long *lo, unsigned long long *hi,
+                           UQUAD off, UQUAD len)
+{
+    if (!*parsed) {
+        const char *e = getenv(var);
+        *parsed = 1;
+        if (!e || sscanf(e, "%llu-%llu", lo, hi) != 2) { *lo = 1; *hi = 0; }
+    }
+    if (*lo > *hi || len == 0) return 0;
+    return off / 512 <= *hi && (off + len - 1) / 512 >= *lo;
+}
+static int shim_fail_write(UQUAD off, UQUAD len)
+{
+    static int parsed = 0;
+    static unsigned long long lo = 1, hi = 0;
+    return shim_fail_range("AMIPART_SHIM_FAILWRITE", &parsed, &lo, &hi, off, len);
+}
+static int shim_fail_read(UQUAD off, UQUAD len)
+{
+    static int parsed = 0;
+    static unsigned long long lo = 1, hi = 0;
+    return shim_fail_range("AMIPART_SHIM_FAILREAD", &parsed, &lo, &hi, off, len);
+}
+
 LONG HostFilePRead(BPTR fh, void *buf, ULONG len, UQUAD off)
 {
     FILE *f = (FILE *)(size_t)fh;
     if (!f) return -1;
+    if (shim_fail_read(off, len)) return -1;
     fflush(f);
     return (LONG)pread(fileno(f), buf, (size_t)len, (off_t)off);
 }
@@ -75,6 +106,7 @@ LONG HostFilePWrite(BPTR fh, const void *buf, ULONG len, UQUAD off)
 {
     FILE *f = (FILE *)(size_t)fh;
     if (!f) return -1;
+    if (shim_fail_write(off, len)) return -1;
     fflush(f);
     return (LONG)pwrite(fileno(f), buf, (size_t)len, (off_t)off);
 }
@@ -360,6 +392,7 @@ BYTE DoIO(struct IORequest *io)
               : ((uint64_t)req->io_Actual << 32) | req->io_Offset;
         if (req->io_Command == CMD_READ || req->io_Command == TD_READ64 ||
             req->io_Command == SHIM_NSCMD_TD_READ64) {
+            if (shim_fail_read(off, req->io_Length)) { req->io_Error = 20; return 20; }
             n = pread(hd->fd, req->io_Data, req->io_Length, (off_t)off);
             if (n != (ssize_t)req->io_Length) { req->io_Error = 20; return 20; }
             req->io_Actual = req->io_Length;
@@ -367,6 +400,7 @@ BYTE DoIO(struct IORequest *io)
         }
         if (hd->read_only) { req->io_Error = 28; return 28; } /* write protect */
         (void)td;
+        if (shim_fail_write(off, req->io_Length)) { req->io_Error = 20; return 20; }
         n = pwrite(hd->fd, req->io_Data, req->io_Length, (off_t)off);
         if (n != (ssize_t)req->io_Length) { req->io_Error = 20; return 20; }
         req->io_Actual = req->io_Length;

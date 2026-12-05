@@ -5207,3 +5207,12 @@ MSG_CLR_TAIL_2TB_NOTE
 MSG_CLI_CLEARRDB_TAIL_2TB
 CLEARRDB: disk larger than 2 TB - the backup GPT at its end is out of\nreach and is NOT erased; remove it on a PC afterwards.\n
 ;
+MSG_PV_FS_AHEAD_BODY
+A filesystem was already resized or moved on the disk,\nbut the partition table could not be written.\n\nIf you leave now, the table on disk still shows the old\nsize or place and that partition's data will not be\nreadable (DATA LOSS).\n\nWrite the partition table now?
+;
+MSG_PV_UNDO_FS_AHEAD_BODY
+A filesystem was already resized or moved on the disk,\nbut the partition table could not be written.\n\nUndo reloads the OLD table from the disk: that\npartition's data will not be readable (DATA LOSS).\nUse Write instead if you can.\n\nReally undo?
+;
+MSG_RDB_BADB_NOT_RDSK_FMT
+Block %lu does not hold a valid RDSK: the partition table\non disk is not the one shown. Nothing was changed there.
+;

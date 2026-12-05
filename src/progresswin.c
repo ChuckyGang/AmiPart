@@ -30,8 +30,13 @@ void ProgressWin_Open(struct ProgressWin *p, const char *title)
     UWORD fh, bor_l, bor_t, bor_b, pad, btn_h, btn_w;
     UWORD win_w, win_h, status_y, btn_y;
 
+    /* callers format the title into p->title and pass that: keep it
+       across the memset */
+    static char keep[sizeof(p->title)];
+    strncpy(keep, title ? title : "", sizeof(keep) - 1);
+    keep[sizeof(keep) - 1] = '\0';
     memset(p, 0, sizeof(*p));
-    strncpy(p->title, title, sizeof(p->title) - 1);
+    strcpy(p->title, keep);
     p->last_pct = 0xFFFFFFFFUL;
 
     scr = LockPubScreen(NULL);
@@ -163,7 +168,10 @@ BOOL ProgressWin_Callback(void *ud, ULONG cur, ULONG total)
     char  line[96];
     UWORD len, pad;
 
-    if (!p->win) return FALSE;
+    /* No window (it could not be opened): nothing to show and nothing to
+       cancel with - the operation goes on.  FALSE here stopped a copy
+       after its first chunk was already written. */
+    if (!p->win) return TRUE;
 
     /* Drain pending Intuition messages first so cancel is responsive
      * even when redrawing is throttled by the percentage check. */

@@ -1814,6 +1814,181 @@ def group_lastbatch(d):
               rc == 0 and "V37 VIOLATION" not in out, "rc=%d %s" % (rc, out[-400:]))
     attempt("lastbatch: gadtools V37", k_v37)
 
+    # ---- 2. GUI session state -------------------------------------------
+    def main_title(out):
+        """Title of the main window in the last dump of it."""
+        t = [l for l in out.splitlines() if l.startswith("DUMP window \"AmiPart") and "unit 0" in l]
+        return t[-1] if t else ""
+
+    def s_newpart():
+        # a: Add, then Edit the still-new partition: the format request stays
+        add = ["gadid 3", "expect Add Partition", "set 18 301", "set 19 350", "gadid 8"]
+        wr = ["gadid 7", "expect Write partition table", "gadid 1", "dump"]
+        make_plain_image(d, "n.hdf")
+        rc, out = gui(d, gui_open("n.hdf") + add + [
+            "lvrow 1 2", "gadid 4", "expect Edit Partition", "dump", "gadid 8"] + wr)
+        check("GUI Edit of a just-added partition keeps its pending format",
+              rc == 0 and 'formatted as "DH2 - Empty"' in out
+              and 'id=14 string "Volume name"' in out, out[-600:])
+        make_plain_image(d, "n.hdf")
+        rc, out = gui(d, gui_open("n.hdf") + add + [
+            "lvrow 1 2", "gadid 4", "expect Edit Partition", "set 14 Work", "gadid 8"] + wr)
+        check("GUI Edit of a just-added partition: the volume name can be changed",
+              rc == 0 and 'formatted as "Work"' in out, out[-600:])
+        make_plain_image(d, "n.hdf")
+        rc, out = gui(d, gui_open("n.hdf") + add + [
+            "lvrow 1 2", "gadid 4", "expect Edit Partition", "gadid 15", "gadid 8",
+            "lvrow 1 2", "gadid 4", "expect Edit Partition", "dump", "gadid 8"] + wr)
+        check("GUI Edit of a just-added partition: 'Do not format' is kept and honoured",
+              rc == 0 and "formatted as" not in out
+              and 'id=15 checkbox "Do not format"' in out and "checked=1" in
+              [l for l in out.splitlines() if 'id=15 checkbox' in l][-1], out[-600:])
+        # b: resize of the still-new partition by Edit is simply taken
+        p = make_plain_image(d, "n.hdf")
+        rc, out = gui(d, gui_open("n.hdf") + add + [
+            "lvrow 1 2", "gadid 4", "expect Edit Partition", "set 19 400", "gadid 8",
+            "dump"] + wr)
+        rc2, out2 = cli(d, "n.hdf", "INFO")
+        check("GUI Edit resizes a not-yet-written partition (no 'write first')",
+              rc == 0 and "Press Write (or Undo All) first" not in out
+              and "301- 400" in out2.replace("cyls  ", "cyls ") and
+              'formatted as "DH2 - Empty"' in out, out[-500:] + out2[-300:])
+    if have_gui:
+        attempt("lastbatch: new partition edit", s_newpart)
+
+    def s_move_rdbfail():
+        # c: data moved, table write fails: unsaved, and no Discard on exit
+        p = make_plain_image(d, "m.hdf")
+        rc, out = gui(d, gui_open("m.hdf") + [
+            "lvrow 1 1", "gadid 11", "set 201 105", "gadid 202", "gadid 203",
+            "expect Partition Moved", "dump", "gadid 1", "dump",
+            "gadid 8", "expect could not be written", "dump", "gadid 2",
+            "expect UNSAVED", "menu 0 2", "expect Undo reloads the OLD table", "dump"],
+            env_extra={"AMIPART_SHIM_FAILWRITE": "0-1007"})
+        i = out.find("If you leave now")
+        req = out[i:out.find("DUMP window", i)]
+        check("GUI Move with a failed table write: unsaved, exit offers Write / Cancel only",
+              rc == 0 and "RDB write FAILED" in out and "UNSAVED CHANGES" in out
+              and '"Write"' in req and '"Cancel"' in req and "Discard" not in req,
+              "rc=%d %s" % (rc, out[-700:]))
+        # ... and a move whose table write worked leaves nothing unsaved
+        make_plain_image(d, "m.hdf")
+        rc, out = gui(d, gui_open("m.hdf") + [
+            "lvrow 1 1", "gadid 11", "set 201 105", "gadid 202", "gadid 203",
+            "expect Partition Moved", "gadid 1", "dump"])
+        check("GUI Move with the table written: no unsaved changes, normal title",
+              rc == 0 and "UNSAVED" not in main_title(out)
+              and "m.hdf unit 0" in main_title(out), main_title(out))
+        # grow by Edit: the engine writes the table, nothing stays unsaved
+        g = os.path.join(d, "g.hdf")
+        if os.path.exists(g):
+            os.remove(g)
+        for a in ("CREATE SIZE=200M", "INIT NEW FORCE",
+                  "ADDPART NAME=DH0 LOW=2 HIGH=100 TYPE=DOS3 VOLNAME=Sys FORCE"):
+            cli(d, "g.hdf", a)
+        rc, out = gui(d, gui_open("g.hdf") + [
+            "lvrow 1 0", "gadid 4", "set 19 150", "gadid 8",
+            "expect Grow Filesystem", "gadid 1", "expect Filesystem Grown", "gadid 1",
+            "dump", "gadid 8", "dump"])
+        rc2, out2 = cli(d, "g.hdf", "INFO")
+        check("GUI grow by Edit: table already written, no 'unsaved changes' on exit",
+              rc == 0 and "UNSAVED" not in main_title(out)
+              and "You have unsaved changes" not in out and "2- 150" in out2,
+              main_title(out) + out[-300:])
+    if have_gui:
+        attempt("lastbatch: move / grow and the unsaved state", s_move_rdbfail)
+
+    def s_reload():
+        # d: restore of the RDB block reloads everything
+        p = make_plain_image(d, "r.hdf")
+        script(d, ["OPEN FILE:r.hdf 0", "BACKUP FILE=r.bak"])
+        before = data(p)
+        rc, out = gui(d, gui_open("r.hdf") + [
+            "gadid 9",                                    # Last Disk: pending edit
+            "lvrow 1 1", "gadid 5", "expect Delete", "gadid 1",   # delete DH1: pending
+            "menu 1 1", "expect WARNING", "gadid 1", "expect Select",
+            "set 3 r.bak", "expect to block 0 of", "gadid 1",
+            "expect restored to block 0", "gadid 1", "dump",
+            "gadid 8", "dump"])                           # Back: nothing to save
+        box = [l for l in out.splitlines() if 'id=9 checkbox' in l]
+        check("GUI Restore RDB Block: unsaved flag, list and Last Disk box reloaded",
+              rc == 0 and "UNSAVED" not in main_title(out) and " DH1 " in out[out.rfind("r.hdf unit 0"):]
+              and box and "checked=0" in box[-1]
+              and "You have unsaved changes" not in out and data(p) == before,
+              main_title(out) + out[-500:])
+        # the checkboxes follow the gadget, not a toggle of the flag
+        p = make_plain_image(d, "r.hdf")
+        rc, out = gui(d, gui_open("r.hdf") + [
+            "gadid 9", "gadid 10", "gadid 10",
+            "gadid 7", "expect Write partition table", "gadid 1"])
+        flags = struct.unpack(">I", data(p)[20:24])[0]
+        check("GUI Last Disk / Last LUN checkboxes: the table gets what the boxes show",
+              rc == 0 and flags & 1 == 1 and flags & 2 == 0, "flags %#x" % flags)
+    if have_gui:
+        attempt("lastbatch: reload after restore", s_reload)
+
+    def s_dowrite():
+        # e: Back > Write runs the same checks and says why it is refused
+        p = make_plain_image(d, "w.hdf")
+        cli(d, "w.hdf", "ADDPART NAME=DH3 LOW=350 HIGH=360 FORCE")
+        patch_part(p, "DH3", low=10, high=20)             # overlaps DH0
+        before = data(p)
+        for how, steps in (("Back", ["gadid 8"]),):
+            rc, out = gui(d, gui_open("w.hdf") + ["gadid 9"] + steps + [
+                "expect unsaved changes", "gadid 1", "dump", "gadid 1", "dump", "gadid 1", "dump"])
+            check("GUI %s > Write of an unwritable table: refused with the reason" % how,
+                  "overlap" in out and "Error: 0" not in out and "error 0" not in out
+                  and data(p) == before and "UNSAVED" in main_title(out),
+                  "rc=%d %s" % (rc, out[-900:]))
+    if have_gui:
+        attempt("lastbatch: one write path", s_dowrite)
+
+    def s_badb():
+        # f: bad-block list is not written while edits are pending
+        env = {"AMIPART_SHIM_FAILREAD": "150000-150001"}
+        scan = ["menu 2 1", "expect Bad Block Scan Results", "gadid 2",
+                "expect bad block", "gadid 1", "dump", "gadid 1"]
+        p = make_plain_image(d, "b.hdf")
+        before = data(p)
+        rc, out = gui(d, gui_open("b.hdf") + ["gadid 9"] + scan, env_extra=env)
+        check("GUI bad-block Write with pending edits: refused, nothing written",
+              rc == 0 and "You have unsaved changes" in out and data(p) == before,
+              "rc=%d %s" % (rc, out[-600:]))
+        rc, out = gui(d, gui_open("b.hdf") + scan, env_extra=env)
+        rc2, out2 = cli(d, "b.hdf", "CHECK")
+        bbl = struct.unpack(">I", data(p)[24:28])[0]
+        check("GUI bad-block Write without pending edits still works",
+              rc == 0 and data(p) != before and bbl != 0xFFFFFFFF and rc2 == 0,
+              "rc=%d bbl=%#x %s %s" % (rc, bbl, out[-400:], out2[-300:]))
+    if have_gui:
+        attempt("lastbatch: bad-block write", s_badb)
+
+    def s_addcancel():
+        # g: Add + Cancel on a disk without RDB leaves it without one
+        e = os.path.join(d, "e.hdf")
+        if os.path.exists(e):
+            os.remove(e)
+        cli(d, "e.hdf", "CREATE SIZE=50M")
+        before = data(e)
+        rc, out = gui(d, gui_open("e.hdf") + [
+            "gadid 3", "expect Add Partition", "gadid 10",
+            "gadid 6", "dump", "gadid 1", "gadid 7", "dump"])
+        check("GUI Add + Cancel on a disk without RDB: still no table in memory",
+              rc == 0 and "FileSystem Drivers" not in out and data(e) == before,
+              "rc=%d %s" % (rc, out[-600:]))
+        # lost mouse-up: the window is deactivated in the middle of a drag
+        p = make_plain_image(d, "i.hdf")
+        rc, out = gui(d, gui_open("i.hdf") + [
+            "down 194 232", "move 230 232", "move 260 232", "inactive",
+            "move 300 232", "up 300 232", "dump"])
+        rows = [l for l in out.splitlines() if " DH0 " in l]
+        check("GUI map drag cancelled when the window is deactivated",
+              rc == 0 and rows and " 100 " in rows[-1].replace("100", " 100 ")
+              and "UNSAVED" not in main_title(out) and "Resize" not in out[out.rfind("DUMP"):],
+              "rc=%d %s" % (rc, out[-500:]))
+    if have_gui:
+        attempt("lastbatch: Add + Cancel, lost mouse-up", s_addcancel)
+
 
 def main():
     if not os.path.exists(CLI):

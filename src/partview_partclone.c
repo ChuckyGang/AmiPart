@@ -136,7 +136,9 @@ BOOL pv_restore_partition(struct Window *win, struct BlockDev *bd,
             if (!RDB_Write(bd, rdb)) {
                 ok = FALSE;
                 strncpy(err, "RDB write failed", sizeof(err) - 1);
-            }
+                pv_rdb_result = PV_RDB_FAILED;   /* data restored, table not */
+            } else
+                pv_rdb_result = PV_RDB_WRITTEN;
         }
         ProgressWin_Close(&prog);
         if (ok) {

@@ -1687,8 +1687,11 @@
 #define MSG_NF_PFS_TOO_SMALL_FMT     1681
 #define MSG_CLR_TAIL_2TB_NOTE        1682
 #define MSG_CLI_CLEARRDB_TAIL_2TB    1683
+#define MSG_PV_FS_AHEAD_BODY         1684
+#define MSG_PV_UNDO_FS_AHEAD_BODY    1685
+#define MSG_RDB_BADB_NOT_RDSK_FMT    1686
 
-#define MSG_COUNT 1684
+#define MSG_COUNT 1687
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3384,5 +3387,8 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1681 MSG_NF_PFS_TOO_SMALL_FMT */ "PFS3: partition too small for the internal formatter (%lu reserved blocks needed, %lu there). Use fewer DELDIR blocks or a larger partition.",
     /* 1682 MSG_CLR_TAIL_2TB_NOTE */ "\n\nThe disk is larger than 2 TB: the backup GPT at\nits end is out of reach and is NOT erased.\nRemove it on a PC afterwards.",
     /* 1683 MSG_CLI_CLEARRDB_TAIL_2TB */ "CLEARRDB: disk larger than 2 TB - the backup GPT at its end is out of\nreach and is NOT erased; remove it on a PC afterwards.\n",
+    /* 1684 MSG_PV_FS_AHEAD_BODY */ "A filesystem was already resized or moved on the disk,\nbut the partition table could not be written.\n\nIf you leave now, the table on disk still shows the old\nsize or place and that partition's data will not be\nreadable (DATA LOSS).\n\nWrite the partition table now?",
+    /* 1685 MSG_PV_UNDO_FS_AHEAD_BODY */ "A filesystem was already resized or moved on the disk,\nbut the partition table could not be written.\n\nUndo reloads the OLD table from the disk: that\npartition's data will not be readable (DATA LOSS).\nUse Write instead if you can.\n\nReally undo?",
+    /* 1686 MSG_RDB_BADB_NOT_RDSK_FMT */ "Block %lu does not hold a valid RDSK: the partition table\non disk is not the one shown. Nothing was changed there.",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */
