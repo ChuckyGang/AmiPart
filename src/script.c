@@ -567,7 +567,19 @@ static void open_close_existing(ULONG ln)
 static BOOL sc_read_rdb(struct BlockDev *bd, struct RDBInfo *rdb)
 {
     BOOL ok = RDB_Read(bd, rdb);
+    if (bd->rdb_block_bytes_bad) {
+        /* an RDSK that is not for 512-byte blocks: not read (rdb.c) */
+        DP_SNPRINTF(s_msg, GS(MSG_CLI_BLOCKBYTES_FMT),
+                    (unsigned long)bd->rdb_block_bytes_blk,
+                    (unsigned long)(bd->rdb_block_bytes_bad == 0xFFFFFFFFUL
+                                    ? 0 : bd->rdb_block_bytes_bad));
+        sc_puts(s_msg);
+    }
     if (ok && rdb->valid && rdb->chain_truncated) {
+        if (rdb->chain_trunc_reason == RDB_TRUNC_DRIVEINIT)
+            DP_SNPRINTF(s_msg, GS(MSG_CLI_DRIVEINIT_WARN_FMT),
+                        (unsigned long)rdb->chain_trunc_block);
+        else
         DP_SNPRINTF(s_msg, GS(MSG_CLI_TRUNC_WARN_FMT),
                     (unsigned long)rdb->chain_trunc_block,
                     RDB_TruncReasonStr(rdb->chain_trunc_reason));
@@ -591,7 +603,9 @@ static BOOL sc_resize_precheck(struct PartInfo *pi, ULONG new_hi)
     why[0] = '\0';
     if (!ok) {
         if (s_st->bd->last_write_refused_trunc) {
-            strncpy(why, GS(MSG_CLI_TRUNC_REFUSED), sizeof(why) - 1);
+            strncpy(why, GS(RDB_IS_DRIVEINIT(&s_st->rdb)
+                            ? MSG_CLI_DRIVEINIT_REFUSED : MSG_CLI_TRUNC_REFUSED),
+                    sizeof(why) - 1);
             why[sizeof(why) - 1] = '\0';
         } else
             RDB_WriteFailText(s_st->bd, &s_st->rdb, why, sizeof(why));
@@ -607,9 +621,16 @@ static BOOL sc_resize_precheck(struct PartInfo *pi, ULONG new_hi)
 static BOOL sc_write_rdb(struct BlockDev *bd, struct RDBInfo *rdb)
 {
     BOOL ok = RDB_Write(bd, rdb);
+    if (ok && bd->last_write_badb_lost) {
+        static char lost[256];
+        DP_SNPRINTF(lost, GS(MSG_CLI_BADB_LOST_FMT),
+                    (unsigned long)bd->last_write_badb_lost);
+        sc_puts(lost);
+    }
     if (!ok) {
         if (bd->last_write_refused_trunc)
-            sc_puts(GS(MSG_CLI_TRUNC_REFUSED));
+            sc_puts(GS(RDB_IS_DRIVEINIT(rdb) ? MSG_CLI_DRIVEINIT_REFUSED
+                                             : MSG_CLI_TRUNC_REFUSED));
         else {
             static char why[256];
             RDB_WriteFailText(bd, rdb, why, sizeof(why));

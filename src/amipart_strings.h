@@ -1709,8 +1709,18 @@
 #define MSG_FFS_BM_PTR_OUTSIDE_FMT   1703
 #define MSG_FFS_TWO_ROOTS_FMT        1704
 #define MSG_FFS_RP_SKIPPED_WARN_FMT  1705
+#define MSG_RDB_TRUNC_DRIVEINIT      1706
+#define MSG_CLI_DRIVEINIT_WARN_FMT   1707
+#define MSG_CLI_DRIVEINIT_REFUSED    1708
+#define MSG_PV_DRIVEINIT_TITLE       1709
+#define MSG_PV_DRIVEINIT_BODY_FMT    1710
+#define MSG_PV_DRIVEINIT_REFUSED_BODY 1711
+#define MSG_CLI_BLOCKBYTES_FMT       1712
+#define MSG_PV_BLOCKBYTES_BODY_FMT   1713
+#define MSG_CLI_BADB_LOST_FMT        1714
+#define MSG_PV_BADB_LOST_BODY_FMT    1715
 
-#define MSG_COUNT 1706
+#define MSG_COUNT 1716
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3428,5 +3438,15 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1703 MSG_FFS_BM_PTR_OUTSIDE_FMT */ "Bitmap pointer %lu lies outside the volume (%lu blocks).",
     /* 1704 MSG_FFS_TWO_ROOTS_FMT */ "Two root blocks found (%lu from the partition size, %lu in the boot block)\nand the volume is empty: cannot tell which one is current.",
     /* 1705 MSG_FFS_RP_SKIPPED_WARN_FMT */ "WARNING: %lu root directory entries not updated (block %lu) - check the volume.",
+    /* 1706 MSG_RDB_TRUNC_DRIVEINIT */ "the RDSK has drive-init code, which AmiPart cannot keep",
+    /* 1707 MSG_CLI_DRIVEINIT_WARN_FMT */ "WARNING: this RDB has drive-init code (rdb_DriveInit, block %lu).\nAmiPart cannot keep it: writing the RDB REMOVES it from the table.\nBack up the RDB (BACKUPEXT) first. FORCE writes anyway.\n",
+    /* 1708 MSG_CLI_DRIVEINIT_REFUSED */ "ERROR: RDB write refused - it would remove the drive-init code (see warning above). Add FORCE to write anyway.\n",
+    /* 1709 MSG_PV_DRIVEINIT_TITLE */ "Drive-init code",
+    /* 1710 MSG_PV_DRIVEINIT_BODY_FMT */ "The RDB on %s unit %lu has drive-init\ncode (rdb_DriveInit, block %lu).\n\nAmiPart cannot keep it: writing the RDB\nwill REMOVE it from the table.\n\nBack up the RDB first (Health menu). Continue?",
+    /* 1711 MSG_PV_DRIVEINIT_REFUSED_BODY */ "Write refused: it would remove the drive-init code\nfrom the RDB.  Reopen the disk and choose\n\"Continue (writes allowed)\" to override, after\nbacking up the RDB.",
+    /* 1712 MSG_CLI_BLOCKBYTES_FMT */ "WARNING: the RDSK at block %lu is for %lu-byte blocks. AmiPart only handles\n512-byte blocks and does NOT read this table: the disk is treated as having\nno RDB, and creating a new table would replace it.\n",
+    /* 1713 MSG_PV_BLOCKBYTES_BODY_FMT */ "The RDSK at block %lu of %s unit %lu\nis for %lu-byte blocks.\n\nAmiPart only handles 512-byte blocks and does\nNOT read this table: the disk is shown as having\nno RDB.  Creating a new table would replace it.",
+    /* 1714 MSG_CLI_BADB_LOST_FMT */ "WARNING: the bad-block list (block %lu) was in the way of the larger table and is no longer in the RDB. Run the bad block scan again to record it.\n",
+    /* 1715 MSG_PV_BADB_LOST_BODY_FMT */ "The bad-block list (block %lu) was in the way\nof the larger table and is no longer in the RDB.\n\nRun the bad block scan again to record it.",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

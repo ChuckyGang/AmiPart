@@ -2050,6 +2050,206 @@ def group_lastbatch(d):
                   rc == 0 and warn in out[out.rfind("Filesystem Grown"):], out[-600:])
     attempt("lastbatch: engine warnings with success", e_warnings)
 
+    # ---- 4. RDB round trip ------------------------------------------------
+    def longs(b):
+        return list(struct.unpack(">128I", b))
+
+    def put_block(path, blk, L, summed=64):
+        L = list(L)
+        L[2] = 0
+        L[2] = (-sum(L[:summed])) & 0xFFFFFFFF
+        with open(path, "r+b") as f:
+            f.seek(blk * 512)
+            f.write(struct.pack(">128I", *L))
+
+    def blocks(path, n=2048):
+        with open(path, "rb") as f:
+            raw = f.read(n * 512)
+        return [raw[i * 512:(i + 1) * 512] for i in range(n)]
+
+    def find(bl, ident):
+        return [i for i, b in enumerate(bl) if b[:4] == ident]
+
+    def foreign_image(name):
+        """A table as another tool leaves it: values in the fields AmiPart
+        has no use for, a longer DosEnvec, FSHD task fields, GlobalVec 0."""
+        p = make_plain_image(d, name)
+        with open(os.path.join(d, "rt.bin"), "wb") as f:
+            f.write(struct.pack(">IIIII", 0x3F3, 0, 1, 0, 0) + struct.pack(">I", 2)
+                    + struct.pack(">II", 0x3E9, 2) + b"RTfsRTfs" + struct.pack(">I", 0x3F2))
+        rc, out = cli(d, name, "ADDFS=0x50465303 FILE=rt.bin FORCE")
+        if rc != 0:
+            rc, out = script(d, ["OPEN FILE:%s 0" % name,
+                                 "ADDFS TYPE=0x50465303 FILE=rt.bin", "WRITE"])
+        if rc != 0:
+            raise RuntimeError("ADDFS: " + out[-300:])
+        bl = blocks(p)
+        r = find(bl, b"RDSK")[0]
+        L = longs(bl[r])
+        cyl = L[16]
+        L[3] = 0                       # host id
+        for i in range(10, 16):
+            L[i] = 0                   # Reserved1
+        L[19], L[20], L[24], L[25], L[26], L[37] = 7, cyl - 1, cyl, 5, 6, 9
+        L[5] &= ~4                     # no LASTTID
+        put_block(p, r, L)
+        for n, pb in enumerate(find(bl, b"PART")):
+            L = longs(bl[pb])
+            L[3] = 3
+            L[32 + 2], L[32 + 7] = 0x11, 0x22          # DE_SECORG, DE_PREFAC
+            if n == 0:
+                L[32], L[32 + 20], L[32 + 21] = 21, 0x1234, 0x5678
+            else:
+                L[32] = 16             # short DosEnvec
+            put_block(p, pb, L)
+        fb = find(bl, b"FSHD")[0]
+        L = longs(bl[fb])
+        L[3] = 2
+        # fhb_Type, Task, Lock, Handler, Startup
+        L[11], L[12], L[13], L[14], L[17] = 0x101, 0x102, 0x103, 0x104, 0x105
+        L[19] = 0                      # GlobalVec 0, not -1
+        put_block(p, fb, L)
+        return p
+
+    def diff_bytes(a, b):
+        return [(i, j) for i in range(len(a)) for j in range(512) if a[i][j] != b[i][j]]
+
+    def r_roundtrip():
+        p = foreign_image("rt.hdf")
+        before = blocks(p)
+        rc, out = script(d, ["OPEN FILE:rt.hdf 0", "WRITE"])
+        after = blocks(p)
+        check("no-op WRITE of a foreign table: every block byte-identical",
+              rc == 0 and "OK" in out and before == after,
+              "rc=%d %s %s" % (rc, out[-200:], diff_bytes(before, after)[:20]))
+        # one real change: only that goes to the disk
+        rc, out = script(d, ["OPEN FILE:rt.hdf 0", "DELPART NAME=DH1", "WRITE"])
+        after = blocks(p)
+        pb = find(before, b"PART")[0]
+        fb0, fb1 = find(before, b"FSHD")[0], find(after, b"FSHD")[0]
+        A, B = longs(before[pb]), longs(after[pb])
+        chg = [i for i in range(128) if A[i] != B[i]]
+        F0, F1 = longs(before[fb0]), longs(after[fb1])
+        fchg = [i for i in range(128) if F0[i] != F1[i]]
+        R0, R1 = longs(before[0]), longs(after[0])
+        rchg = [i for i in range(128) if R0[i] != R1[i]]
+        check("after DELPART the kept PART block differs in checksum and pb_Next only",
+              rc == 0 and chg == [2, 4] and B[3] == 3 and B[32] == 21 and B[32 + 20] == 0x1234,
+              "rc=%d %s %s" % (rc, chg, out[-200:]))
+        check("... the FSHD block (moved up one) in checksum and LSEG pointer only",
+              fb1 == fb0 - 1 and fchg == [2, 18] and F1[11:15] == [0x101, 0x102, 0x103, 0x104]
+              and F1[17] == 0x105 and F1[19] == 0, "%d %d %s" % (fb0, fb1, fchg))
+        check("... the RDSK block in checksum, FSHD list and HighRDSKBlock only",
+              rchg == [2, 8, 38] and R1[3] == 0 and R1[19] == 7 and R1[37] == 9,
+              str(rchg))
+        # a table AmiPart makes itself keeps its defaults
+        p2 = make_plain_image(d, "rt2.hdf")
+        L = longs(blocks(p2)[0])
+        check("INIT NEW still writes AmiPart's defaults",
+              L[3] == 7 and L[10:16] == [0xFFFFFFFF] * 6 and L[19] == 1 and L[26] == 3
+              and L[20] == L[16] and L[9] == 0xFFFFFFFF, str(L[:40]))
+
+        # the real foreign-tool table (not in the repository: copyrighted FFS inside)
+        head = os.environ.get("AMIPART_FOREIGN_HEAD",
+                              "/tmp/claude-1000/s/532541680613/scratchpad/head.img")
+        if not os.path.exists(head):
+            print("SKIP  foreign-tool table round trip (no image; set AMIPART_FOREIGN_HEAD)")
+            return
+        p3 = os.path.join(d, "o.img")
+        shutil.copy(head, p3)
+        subprocess.run(["truncate", "-s", "31029460992", p3], check=True)
+        before = blocks(p3, 4096)
+        rc, out = script(d, ["OPEN FILE:o.img 0", "WRITE"])
+        after = blocks(p3, 4096)
+        os.remove(p3)
+        df = diff_bytes(before, after)
+        ok = rc == 0 and "OK" in out
+        for ident in (b"RDSK", b"PART", b"FSHD"):
+            for i in find(before, ident):
+                ok = ok and before[i] == after[i]
+        # allowed: bytes behind the checksummed longs of an LSEG block
+        for i, j in df:
+            ok = ok and before[i][:4] == b"LSEG" and \
+                j >= 4 * struct.unpack_from(">I", before[i], 4)[0]
+        check("no-op WRITE of the foreign-tool table: RDSK / PART / FSHD byte-identical "
+              "(%d slack byte(s) behind the last LSEG block's data differ)" % len(df),
+              ok and len(df) <= 4, "rc=%d %s %s" % (rc, out[-200:], df[:20]))
+    attempt("lastbatch: RDB round trip", r_roundtrip)
+
+    def r_driveinit():
+        p = make_plain_image(d, "di.hdf")
+        L = longs(blocks(p)[0])
+        L[9] = 40                      # rdb_DriveInit: a block list
+        put_block(p, 0, L)
+        before = blocks(p)
+        with open(os.path.join(d, "s.txt"), "w") as f:
+            f.write("OPEN FILE:di.hdf 0\nWRITE\n")
+        q = subprocess.run([CLI, "SCRIPT=s.txt"], cwd=d, input="y\ny\n",
+                           capture_output=True, text=True, errors="replace", timeout=300)
+        rc, out = q.returncode, q.stdout + q.stderr
+        check("drive-init list: WRITE without FORCE is refused, disk untouched",
+              rc != 0 and "drive-init" in out and "refused" in out and blocks(p) == before,
+              "rc=%d %s" % (rc, out[-400:]))
+        rc, out = cli(d, "di.hdf", "INFO")
+        check("drive-init list: the warning is shown when the disk is read",
+              "drive-init code" in out and "block 40" in out, out[-300:])
+        rc, out = script(d, ["OPEN FILE:di.hdf 0", "WRITE"])
+        L = longs(blocks(p)[0])
+        check("drive-init list: FORCE writes, the list pointer is gone",
+              rc == 0 and "drive-init" in out and L[9] == 0xFFFFFFFF,
+              "rc=%d %s" % (rc, out[-300:]))
+        rc, out = cli(d, "di.hdf", "INFO")
+        check("... and no warning afterwards", "drive-init" not in out, out[-300:])
+    attempt("lastbatch: drive-init list", r_driveinit)
+
+    def r_blockbytes():
+        p = make_plain_image(d, "bb.hdf")
+        L = longs(blocks(p)[0])
+        L[4] = 1024
+        put_block(p, 0, L)
+        before = blocks(p)
+        rc, out = cli(d, "bb.hdf", "INFO")
+        check("RDSK for 1024-byte blocks: not read, and said so",
+              "1024-byte blocks" in out and "DH0" not in out, out[-400:])
+        rc, out = script(d, ["OPEN FILE:bb.hdf 0", "WRITE"])
+        check("... a script WRITE has nothing to write and changes nothing",
+              "1024-byte blocks" in out and blocks(p) == before,
+              "rc=%d %s" % (rc, out[-300:]))
+    attempt("lastbatch: rdb_BlockBytes not 512", r_blockbytes)
+
+    def r_badb():
+        p = make_plain_image(d, "bl.hdf")
+        bl = blocks(p)
+        last = max(find(bl, b"PART") + find(bl, b"FSHD") + find(bl, b"LSEG"))
+        bb = last + 1
+        B = [0] * 128
+        B[0], B[1], B[3], B[4] = 0x42414442, 128, 7, 0xFFFFFFFF
+        B[6], B[7] = 12345, 0xFFFFFFFF
+        put_block(p, bb, B, 128)
+        L = longs(bl[0])
+        L[6] = bb
+        put_block(p, 0, L)
+        rc, out = script(d, ["OPEN FILE:bl.hdf 0", "WRITE"])
+        L = longs(blocks(p)[0])
+        check("bad-block list outside the layout: kept, nothing said",
+              rc == 0 and L[6] == bb and "bad-block list" not in out, out[-300:])
+        rc, out = script(d, ["OPEN FILE:bl.hdf 0",
+                             "ADDPART NAME=DH2 LOW=301 HIGH=320", "WRITE"])
+        L = longs(blocks(p)[0])
+        check("bad-block list in the way of a larger table: the user is told",
+              rc == 0 and L[6] == 0xFFFFFFFF and "bad-block list (block %d)" % bb in out,
+              "rc=%d %s" % (rc, out[-400:]))
+        if have_gui:
+            put_plain = make_plain_image(d, "bl.hdf")
+            put_block(put_plain, bb, B, 128)
+            L = longs(blocks(put_plain)[0])
+            L[6] = bb
+            put_block(put_plain, 0, L)
+            rc, out = cli(d, "bl.hdf", "ADDPART NAME=DH2 LOW=301 HIGH=320 FORCE")
+            check("... on the command line too",
+                  rc == 0 and "bad-block list (block %d)" % bb in out, out[-300:])
+    attempt("lastbatch: bad-block list in the way", r_badb)
+
 
 def main():
     if not os.path.exists(CLI):

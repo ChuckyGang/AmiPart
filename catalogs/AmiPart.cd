@@ -5273,3 +5273,33 @@ Two root blocks found (%lu from the partition size, %lu in the boot block)\nand 
 MSG_FFS_RP_SKIPPED_WARN_FMT
 WARNING: %lu root directory entries not updated (block %lu) - check the volume.
 ;
+MSG_RDB_TRUNC_DRIVEINIT
+the RDSK has drive-init code, which AmiPart cannot keep
+;
+MSG_CLI_DRIVEINIT_WARN_FMT
+WARNING: this RDB has drive-init code (rdb_DriveInit, block %lu).\nAmiPart cannot keep it: writing the RDB REMOVES it from the table.\nBack up the RDB (BACKUPEXT) first. FORCE writes anyway.\n
+;
+MSG_CLI_DRIVEINIT_REFUSED
+ERROR: RDB write refused - it would remove the drive-init code (see warning above). Add FORCE to write anyway.\n
+;
+MSG_PV_DRIVEINIT_TITLE
+Drive-init code
+;
+MSG_PV_DRIVEINIT_BODY_FMT
+The RDB on %s unit %lu has drive-init\ncode (rdb_DriveInit, block %lu).\n\nAmiPart cannot keep it: writing the RDB\nwill REMOVE it from the table.\n\nBack up the RDB first (Health menu). Continue?
+;
+MSG_PV_DRIVEINIT_REFUSED_BODY
+Write refused: it would remove the drive-init code\nfrom the RDB.  Reopen the disk and choose\n"Continue (writes allowed)" to override, after\nbacking up the RDB.
+;
+MSG_CLI_BLOCKBYTES_FMT
+WARNING: the RDSK at block %lu is for %lu-byte blocks. AmiPart only handles\n512-byte blocks and does NOT read this table: the disk is treated as having\nno RDB, and creating a new table would replace it.\n
+;
+MSG_PV_BLOCKBYTES_BODY_FMT
+The RDSK at block %lu of %s unit %lu\nis for %lu-byte blocks.\n\nAmiPart only handles 512-byte blocks and does\nNOT read this table: the disk is shown as having\nno RDB.  Creating a new table would replace it.
+;
+MSG_CLI_BADB_LOST_FMT
+WARNING: the bad-block list (block %lu) was in the way of the larger table and is no longer in the RDB. Run the bad block scan again to record it.\n
+;
+MSG_PV_BADB_LOST_BODY_FMT
+The bad-block list (block %lu) was in the way\nof the larger table and is no longer in the RDB.\n\nRun the bad block scan again to record it.
+;

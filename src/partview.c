@@ -2698,6 +2698,24 @@ static BOOL load_window_geom(WORD *x, WORD *y, UWORD *w, UWORD *h)
 /* check_ffs_root - show what FFS would find at the expected root      */
 /* block position for the selected partition.  Useful post-reboot to   */
 /* verify the grown filesystem structure is intact on disk.            */
+/* RDB_Write went through, but had to let go of the bad-block list
+   (rdb.h last_write_badb_lost): say so, once. */
+static void pv_badb_lost_note(struct Window *win, struct BlockDev *bd)
+{
+    struct EasyStruct es;
+    static char body[200];
+    if (!bd || !bd->last_write_badb_lost) return;
+    DP_SNPRINTF(body, GS(MSG_PV_BADB_LOST_BODY_FMT),
+                (unsigned long)bd->last_write_badb_lost);
+    bd->last_write_badb_lost = 0;
+    es.es_StructSize   = sizeof(es);
+    es.es_Flags        = 0;
+    es.es_Title        = (UBYTE *)AMIPART_VERTITLE;
+    es.es_TextFormat   = (UBYTE *)"%s";
+    es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+    EasyRequest(win, &es, NULL, (IPTR)body);
+}
+
 /* The partition table as RDB_Write would put it on disk is the one the user
    sees: write it, say why when it is refused or fails, then run the steps
    that follow a successful write (unmount deleted partitions, format new
@@ -2735,7 +2753,9 @@ static BOOL pv_do_write(struct Window *win, struct BlockDev *bd,
 
     if (!write_ok && bd && bd->last_write_refused_trunc) {
         /* refused: damaged chain not acknowledged */
-        es.es_TextFormat   = (UBYTE *)GS(MSG_PV_TRUNC_REFUSED_BODY);
+        es.es_TextFormat   = (UBYTE *)GS(RDB_IS_DRIVEINIT(rdb)
+                                         ? MSG_PV_DRIVEINIT_REFUSED_BODY
+                                         : MSG_PV_TRUNC_REFUSED_BODY);
         es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
         EasyRequest(win, &es, NULL);
     } else if (!write_ok && bd && bd->last_io_err == 0 &&
@@ -2849,6 +2869,7 @@ static BOOL pv_do_write(struct Window *win, struct BlockDev *bd,
         EasyRequest(win, &es, NULL, (IPTR)wfmt);
     }
 
+    if (write_ok) pv_badb_lost_note(win, bd);
     if (write_ok) {
         *dirty = FALSE;
         s_fs_ahead = FALSE;
@@ -3252,15 +3273,38 @@ BOOL partview_run(const char *devname, ULONG unit)
         /* Damaged chain: entries behind the bad block are missing and a
            Write would drop them.  Say so BEFORE anything can be changed;
            "Continue" acknowledges that writes are allowed (rdb.h). */
+        if (bd->rdb_block_bytes_bad) {
+            /* an RDSK that is not for 512-byte blocks: not read (rdb.c) */
+            struct EasyStruct bes;
+            static char bmsg[400];
+            DP_SNPRINTF(bmsg, GS(MSG_PV_BLOCKBYTES_BODY_FMT),
+                        (unsigned long)bd->rdb_block_bytes_blk,
+                        devname, (unsigned long)unit,
+                        (unsigned long)(bd->rdb_block_bytes_bad == 0xFFFFFFFFUL
+                                        ? 0 : bd->rdb_block_bytes_bad));
+            bes.es_StructSize   = sizeof(bes);
+            bes.es_Flags        = 0;
+            bes.es_Title        = (UBYTE *)AMIPART_VERTITLE;
+            bes.es_TextFormat   = (UBYTE *)"%s";
+            bes.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+            EasyRequest(NULL, &bes, NULL, (IPTR)bmsg);
+        }
         if (rdb->valid && rdb->chain_truncated) {
             struct EasyStruct tes;
             static char tmsg[400];
+            BOOL di = (rdb->chain_trunc_reason == RDB_TRUNC_DRIVEINIT);
+            if (di)
+                DP_SNPRINTF(tmsg, GS(MSG_PV_DRIVEINIT_BODY_FMT), devname,
+                            (unsigned long)unit,
+                            (unsigned long)rdb->chain_trunc_block);
+            else
             DP_SNPRINTF(tmsg, GS(MSG_PV_TRUNC_BODY_FMT), devname, (unsigned long)unit,
                         (unsigned long)rdb->chain_trunc_block,
                         RDB_TruncReasonStr(rdb->chain_trunc_reason));
             tes.es_StructSize   = sizeof(tes);
             tes.es_Flags        = 0;
-            tes.es_Title        = (UBYTE *)GS(MSG_PV_TRUNC_TITLE);
+            tes.es_Title        = (UBYTE *)GS(di ? MSG_PV_DRIVEINIT_TITLE
+                                                 : MSG_PV_TRUNC_TITLE);
             tes.es_TextFormat = (UBYTE *)"%s";
             tes.es_GadgetFormat = (UBYTE *)GS(MSG_PV_TRUNC_GADGETS);
             rdb->allow_truncated_write = (EasyRequest(NULL, &tes, NULL, (IPTR)tmsg) == 1);
@@ -4968,6 +5012,7 @@ BOOL partview_run(const char *devname, ULONG unit)
                    MUST still be written - see pv_exit_ok(). */
                 if (pv_rdb_result == PV_RDB_WRITTEN) {
                     dirty = FALSE; s_fs_ahead = FALSE;
+                    pv_badb_lost_note(win, bd);
                 } else if (pv_rdb_result == PV_RDB_FAILED) {
                     dirty = TRUE;  s_fs_ahead = TRUE;
                 }

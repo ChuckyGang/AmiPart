@@ -613,6 +613,7 @@ BOOL PartClone_CopyFS(const struct RDBInfo *srdb, struct RDBInfo *drdb,
     }
     dfi = &drdb->filesystems[drdb->num_fs];
     *dfi = *sfi;                       /* copy scalar fields + fs_name */
+    dfi->keep_idx = 0;                 /* not a block of the destination table */
     dfi->code = NULL;
     if (sfi->code && sfi->code_size) {
         dfi->code = (UBYTE *)AllocVec(sfi->code_size, MEMF_PUBLIC);

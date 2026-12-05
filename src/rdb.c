@@ -1202,6 +1202,7 @@ const char *RDB_TruncReasonStr(UBYTE reason)
     case RDB_TRUNC_ID:     return GS(MSG_RDB_TRUNC_ID);
     case RDB_TRUNC_CHKSUM: return GS(MSG_RDB_TRUNC_CHKSUM);
     case RDB_TRUNC_LOOP:   return GS(MSG_RDB_TRUNC_LOOP);
+    case RDB_TRUNC_DRIVEINIT: return GS(MSG_RDB_TRUNC_DRIVEINIT);
     default:               return GS(MSG_RDB_TRUNC_SANITY);
     }
 }
@@ -1343,6 +1344,126 @@ BOOL RDB_GrowToDevice(const struct RDBInfo *rdb, const struct BlockDev *bd,
 /* ------------------------------------------------------------------ */
 /* RDB_Read                                                            */
 /* ------------------------------------------------------------------ */
+/* On-disk block -> in-memory fields.  Used by RDB_Read, and by RDB_Write */
+/* to see what a kept block (RDBInfo.keep) says, so that only fields      */
+/* that were really changed are written over it.                          */
+/* ------------------------------------------------------------------ */
+
+static void part_parse(const UBYTE *blk, struct PartInfo *pi)
+{
+    const struct PartitionBlock *pb = (const struct PartitionBlock *)blk;
+    const ULONG *env = pb->pb_Environment;
+    const UBYTE *bstr = pb->pb_DriveName;
+    UBYTE len = bstr[0];
+
+    pi->next_part = BE32R(pb->pb_Next);
+    pi->flags     = BE32R(pb->pb_Flags);
+
+    /* BSTR drive name */
+    if (len >= (UBYTE)sizeof(pi->drive_name))
+        len = (UBYTE)(sizeof(pi->drive_name) - 1);
+    memcpy(pi->drive_name, bstr + 1, len);
+    pi->drive_name[len] = '\0';
+
+    /* DosEnvec array */
+    pi->low_cyl       = BE32R(env[DE_LOWCYL]);
+    pi->high_cyl      = BE32R(env[DE_UPPERCYL]);
+    pi->heads         = BE32R(env[DE_NUMHEADS]);
+    pi->sectors       = BE32R(env[DE_BLKSPERTRACK]);
+    pi->block_size    = BE32R(env[DE_SIZEBLOCK]) * 4;
+    pi->sectors_per_block = (BE32R(env[DE_TABLESIZE]) >= DE_SECSPERBLK
+                             && BE32R(env[DE_SECSPERBLK]) > 0)
+                            ? BE32R(env[DE_SECSPERBLK]) : 1;
+    pi->dos_type      = BE32R(env[DE_DOSTYPE]);
+    pi->boot_pri      = (LONG)BE32R(env[DE_BOOTPRI]);
+    pi->reserved_blks = BE32R(env[DE_RESERVEDBLKS]);
+    pi->interleave    = BE32R(env[DE_INTERLEAVE]);
+    pi->max_transfer  = BE32R(env[DE_MAXTRANSFER]);
+    pi->mask          = BE32R(env[DE_MASK]);
+    pi->num_buffer    = BE32R(env[DE_NUMBUFFERS]);
+    pi->buf_mem_type  = BE32R(env[DE_BUFMEMTYPE]);
+    pi->baud          = (BE32R(env[DE_TABLESIZE]) >= DE_BAUD)
+                        ? BE32R(env[DE_BAUD])    : 0;
+    pi->control       = (BE32R(env[DE_TABLESIZE]) >= DE_CONTROL)
+                        ? BE32R(env[DE_CONTROL]) : 0;
+    /* DE_BOOTBLOCKS = 19; only present when table size covers it */
+    pi->boot_blocks   = (BE32R(env[DE_TABLESIZE]) >= 19)
+                        ? BE32R(env[19]) : 0;
+    pi->dev_flags     = BE32R(pb->pb_DevFlags);
+}
+
+static void fshd_parse(const UBYTE *blk, struct FSInfo *fi)
+{
+    const struct FileSysHeaderBlock *fhb = (const struct FileSysHeaderBlock *)blk;
+    fi->next_fshd    = BE32R(fhb->fhb_Next);
+    fi->flags        = BE32R(fhb->fhb_Flags);
+    fi->dos_type     = BE32R(fhb->fhb_DosType);
+    fi->version      = BE32R(fhb->fhb_Version);
+    fi->patch_flags  = BE32R(fhb->fhb_PatchFlags);
+    fi->stack_size   = BE32R(fhb->fhb_StackSize);
+    fi->priority     = (LONG)BE32R(fhb->fhb_Priority);
+    fi->global_vec   = (LONG)BE32R(fhb->fhb_GlobalVec);
+    fi->seg_list_blk = BE32R(fhb->fhb_SegListBlocks);
+    memcpy(fi->fs_name, fhb->fhb_FileSysName, 84);
+    fi->fs_name[83]  = '\0';
+}
+
+/* rdb_LoCylinder / rdb_HiCylinder as RDB_Read takes them.
+   Sanitize lo_cyl/hi_cyl: some tools write garbage here.
+   Handle two distinct cases:
+   1. hi_cyl >= cylinders: some tools (e.g. lide on large drives) write
+      hi_cyl = cylinders rather than cylinders-1 (off-by-one).  Clamp
+      silently - the rest of the RDB is valid and should not be reset.
+   2. lo_cyl out of range or reversed: clearly garbage; derive both
+      values from rdb_Cylinders. */
+static void rdsk_cyl_range(ULONG cylinders, ULONG *lo_cyl, ULONG *hi_cyl)
+{
+    if (cylinders > 0) {
+        if (*hi_cyl >= cylinders)
+            *hi_cyl = cylinders - 1;
+        if (*lo_cyl >= cylinders || *lo_cyl > *hi_cyl) {
+            *lo_cyl = 1;                /* cyl 0 holds the RDB */
+            *hi_cyl = cylinders - 1;
+        }
+    }
+}
+
+/* Entry idx (1-based) of the kept on-disk blocks, or NULL. */
+static UBYTE *keep_ptr(const struct RDBInfo *rdb, UBYTE idx)
+{
+    if (!rdb->keep || idx == 0 || idx > rdb->keep_n) return NULL;
+    return rdb->keep + (ULONG)(idx - 1) * RDB_KEEP_BYTES;
+}
+
+/* Keep the RDSK, PART and FSHD blocks of the table just read (rdb.h
+   RDBInfo.keep).  No memory or an unreadable block only means that block
+   is later written with AmiPart's defaults, as a new one would be. */
+static void keep_blocks(struct BlockDev *bd, struct RDBInfo *rdb, UBYTE *buf)
+{
+    ULONG n = 1UL + rdb->num_parts + rdb->num_fs;
+    UWORD i, used = 0;
+
+    rdb->keep = (UBYTE *)AllocVec(n * RDB_KEEP_BYTES, MEMF_PUBLIC | MEMF_CLEAR);
+    if (!rdb->keep) return;
+    rdb->keep_n = (UWORD)n;
+
+#define KEEP_ONE(blk_, id_, field_) do { \
+        if (BlockDev_ReadBlock(bd, (blk_), buf) && \
+            BE32R(((const ULONG *)buf)[0]) == (id_)) { \
+            memcpy(rdb->keep + (ULONG)used * RDB_KEEP_BYTES, buf, RDB_KEEP_BYTES); \
+            (field_) = (UBYTE)(++used); \
+        } } while (0)
+
+    KEEP_ONE(rdb->block_num, IDNAME_RIGIDDISK, rdb->rdsk_keep_idx);
+    for (i = 0; i < rdb->num_parts; i++)
+        KEEP_ONE(rdb->parts[i].block_num, IDNAME_PARTITION, rdb->parts[i].keep_idx);
+    for (i = 0; i < rdb->num_fs; i++)
+        KEEP_ONE(rdb->filesystems[i].block_num, IDNAME_FSHEADER,
+                 rdb->filesystems[i].keep_idx);
+#undef KEEP_ONE
+}
+
+/* ------------------------------------------------------------------ */
 
 BOOL RDB_Read(struct BlockDev *bd, struct RDBInfo *rdb)
 {
@@ -1355,6 +1476,9 @@ BOOL RDB_Read(struct BlockDev *bd, struct RDBInfo *rdb)
     rdb->valid = FALSE;
     rdb->bad_block_list = RDB_END_MARK;
     rdb->bad_block_last = RDB_END_MARK;
+    rdb->drive_init     = RDB_END_MARK;
+    bd->rdb_block_bytes_bad = 0;
+    bd->rdb_block_bytes_blk = 0;
 /* Record the FIRST point where a chain could not be followed (see rdb.h). */
 #define RDB_TRUNC(blk_, why_) do { if (!rdb->chain_truncated) { \
         rdb->chain_truncated    = TRUE; \
@@ -1393,6 +1517,17 @@ BOOL RDB_Read(struct BlockDev *bd, struct RDBInfo *rdb)
             /* sl == 0 or sl > 128: checksum unverifiable; trust the ID */
         }
 
+        /* AmiPart works in 512-byte blocks throughout.  A table that says
+           otherwise is not one it can read or write correctly: refuse it
+           rather than treat its cylinders as 512-byte blocks. */
+        if (BE32R(rdsk->rdb_BlockBytes) != 512UL) {
+            bd->rdb_block_bytes_bad = BE32R(rdsk->rdb_BlockBytes);
+            if (bd->rdb_block_bytes_bad == 0) bd->rdb_block_bytes_bad = 0xFFFFFFFFUL;
+            bd->rdb_block_bytes_blk = blk;
+            FreeVec(buf);
+            return FALSE;
+        }
+
         rdb->valid       = TRUE;
         rdb->blk_size    = bd->block_size;
         rdb->block_num   = blk;
@@ -1410,27 +1545,15 @@ BOOL RDB_Read(struct BlockDev *bd, struct RDBInfo *rdb)
         rdb->lo_cyl      = BE32R(rdsk->rdb_LoCylinder);
         rdb->hi_cyl      = BE32R(rdsk->rdb_HiCylinder);
 
-        /* Sanitize lo_cyl/hi_cyl: some tools write garbage here.
-           Handle two distinct cases:
-           1. hi_cyl >= cylinders: some tools (e.g. lide on large drives) write
-              hi_cyl = cylinders rather than cylinders-1 (off-by-one).  Clamp
-              silently - the rest of the RDB is valid and should not be reset.
-           2. lo_cyl out of range or reversed: clearly garbage; derive both
-              values from rdb_Cylinders. */
-        if (rdb->cylinders > 0) {
-            if (rdb->hi_cyl >= rdb->cylinders)
-                rdb->hi_cyl = rdb->cylinders - 1;
-            if (rdb->lo_cyl >= rdb->cylinders || rdb->lo_cyl > rdb->hi_cyl) {
-                rdb->lo_cyl = 1;                /* cyl 0 holds the RDB */
-                rdb->hi_cyl = rdb->cylinders - 1;
-            }
-        }
+        rdsk_cyl_range(rdb->cylinders, &rdb->lo_cyl, &rdb->hi_cyl);
 
         rdb->part_list   = BE32R(rdsk->rdb_PartitionList);
         rdb->fshdr_list  = BE32R(rdsk->rdb_FileSysHeaderList);
         rdb->bad_block_list = BE32R(rdsk->rdb_BadBlockList);
         if (rdb->bad_block_list == 0) rdb->bad_block_list = RDB_END_MARK;
         rdb->bad_block_last = rdb->bad_block_list;
+        rdb->drive_init  = BE32R(rdsk->rdb_DriveInit);
+        if (rdb->drive_init == 0) rdb->drive_init = RDB_END_MARK;
 
         memcpy(rdb->disk_vendor,   rdsk->rdb_DiskVendor,   8);  rdb->disk_vendor[8]   = '\0';
         memcpy(rdb->disk_product,  rdsk->rdb_DiskProduct,  16); rdb->disk_product[16] = '\0';
@@ -1464,9 +1587,6 @@ BOOL RDB_Read(struct BlockDev *bd, struct RDBInfo *rdb)
     memset(part_seen, 0, sizeof(part_seen));
     next = rdb->part_list;
     while (next != RDB_END_MARK && rdb->num_parts < MAX_PARTITIONS) {
-        ULONG *env;
-        UBYTE *bstr;
-        UBYTE  len;
         struct PartInfo *pi;
 
         if (next == 0 || next == rdb->block_num)         /* sanity: MBR/RDSK block */
@@ -1493,43 +1613,7 @@ BOOL RDB_Read(struct BlockDev *bd, struct RDBInfo *rdb)
 
         pi = &rdb->parts[rdb->num_parts];
         pi->block_num = next;
-        pi->next_part = BE32R(pb->pb_Next);
-        pi->flags     = BE32R(pb->pb_Flags);
-
-        /* BSTR drive name */
-        bstr = pb->pb_DriveName;
-        len  = bstr[0];
-        if (len >= (UBYTE)sizeof(pi->drive_name))
-            len = (UBYTE)(sizeof(pi->drive_name) - 1);
-        memcpy(pi->drive_name, bstr + 1, len);
-        pi->drive_name[len] = '\0';
-
-        /* DosEnvec array */
-        env = pb->pb_Environment;
-        pi->low_cyl       = BE32R(env[DE_LOWCYL]);
-        pi->high_cyl      = BE32R(env[DE_UPPERCYL]);
-        pi->heads         = BE32R(env[DE_NUMHEADS]);
-        pi->sectors       = BE32R(env[DE_BLKSPERTRACK]);
-        pi->block_size    = BE32R(env[DE_SIZEBLOCK]) * 4;
-        pi->sectors_per_block = (BE32R(env[DE_TABLESIZE]) >= DE_SECSPERBLK
-                                 && BE32R(env[DE_SECSPERBLK]) > 0)
-                                ? BE32R(env[DE_SECSPERBLK]) : 1;
-        pi->dos_type      = BE32R(env[DE_DOSTYPE]);
-        pi->boot_pri      = (LONG)BE32R(env[DE_BOOTPRI]);
-        pi->reserved_blks = BE32R(env[DE_RESERVEDBLKS]);
-        pi->interleave    = BE32R(env[DE_INTERLEAVE]);
-        pi->max_transfer  = BE32R(env[DE_MAXTRANSFER]);
-        pi->mask          = BE32R(env[DE_MASK]);
-        pi->num_buffer    = BE32R(env[DE_NUMBUFFERS]);
-        pi->buf_mem_type  = BE32R(env[DE_BUFMEMTYPE]);
-        pi->baud          = (BE32R(env[DE_TABLESIZE]) >= DE_BAUD)
-                            ? BE32R(env[DE_BAUD])    : 0;
-        pi->control       = (BE32R(env[DE_TABLESIZE]) >= DE_CONTROL)
-                            ? BE32R(env[DE_CONTROL]) : 0;
-        /* DE_BOOTBLOCKS = 19; only present when table size covers it */
-        pi->boot_blocks   = (BE32R(env[DE_TABLESIZE]) >= 19)
-                            ? BE32R(env[19]) : 0;
-        pi->dev_flags     = BE32R(pb->pb_DevFlags);
+        part_parse(buf, pi);
 
         next = BE32R(pb->pb_Next);
         rdb->num_parts++;
@@ -1588,20 +1672,10 @@ BOOL RDB_Read(struct BlockDev *bd, struct RDBInfo *rdb)
 
         fi = &rdb->filesystems[rdb->num_fs];
         fi->block_num    = next;
-        fi->next_fshd    = BE32R(fhb->fhb_Next);
-        fi->flags        = BE32R(fhb->fhb_Flags);
-        fi->dos_type     = BE32R(fhb->fhb_DosType);
-        fi->version      = BE32R(fhb->fhb_Version);
-        fi->patch_flags  = BE32R(fhb->fhb_PatchFlags);
-        fi->stack_size   = BE32R(fhb->fhb_StackSize);
-        fi->priority     = (LONG)BE32R(fhb->fhb_Priority);
-        fi->global_vec   = (LONG)BE32R(fhb->fhb_GlobalVec);
-        fi->seg_list_blk = BE32R(fhb->fhb_SegListBlocks);
+        fshd_parse(buf, fi);
         fi->seg_last_blk = RDB_END_MARK;
         fi->code         = NULL;
         fi->code_size    = 0;
-        memcpy(fi->fs_name, fhb->fhb_FileSysName, 84);
-        fi->fs_name[83]  = '\0';
 
         next = BE32R(fhb->fhb_Next);
 
@@ -1705,6 +1779,15 @@ BOOL RDB_Read(struct BlockDev *bd, struct RDBInfo *rdb)
         RDB_TRUNC(next, RDB_TRUNC_SANITY);
     } /* end FSHD walk scope */
 
+    /* A drive-init code list cannot be carried through a write (its blocks
+       are not read, and the new layout may use them): the same refusal
+       until the user has been told.  Recorded last, so real chain damage
+       is the reason shown when both apply. */
+    if (rdb->drive_init != RDB_END_MARK)
+        RDB_TRUNC(rdb->drive_init, RDB_TRUNC_DRIVEINIT);
+
+    keep_blocks(bd, rdb, buf);
+
     FreeVec(buf);
     return TRUE;
 }
@@ -1774,6 +1857,13 @@ void RDB_FreeCode(struct RDBInfo *rdb)
             rdb->filesystems[i].code_size = 0;
         }
     }
+    /* the on-disk blocks kept for the round trip (rdb.h RDBInfo.keep) */
+    if (rdb->keep) FreeVec(rdb->keep);
+    rdb->keep          = NULL;
+    rdb->keep_n        = 0;
+    rdb->rdsk_keep_idx = 0;
+    for (i = 0; i < MAX_PARTITIONS; i++)  rdb->parts[i].keep_idx = 0;
+    for (i = 0; i < MAX_FILESYSTEMS; i++) rdb->filesystems[i].keep_idx = 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2161,6 +2251,7 @@ void RDB_InitFresh(struct RDBInfo *rdb,
     rdb->sectors      = sectors;
     rdb->block_num    = 0;
     rdb->rdb_block_lo = 0;
+    rdb->drive_init   = RDB_END_MARK;
     rdb->rdb_block_hi = 15;   /* reserve first 16 blocks (RDB_LOCATION_LIMIT) */
     /* Reserve enough cylinders for ~256 KB of filesystem driver code plus
        overhead (RDB + partition blocks + FSHD headers).
@@ -2216,6 +2307,108 @@ static void fill_lseg_chain(UBYTE *big_buf, ULONG base_blk, ULONG block_size,
         BE32W(blk_buf[2], (ULONG)block_checksum(blk_buf, summed_longs));
     }
 }
+
+/* ------------------------------------------------------------------ */
+/* In-memory fields -> on-disk PART / FSHD block (first 256 bytes), with */
+/* AmiPart's defaults.  Chain pointers and the checksum are the caller's. */
+/* ------------------------------------------------------------------ */
+
+static void part_build(ULONG *buf, const struct PartInfo *pi,
+                       const struct RDBInfo *rdb)
+{
+    struct PartitionBlock *pb = (struct PartitionBlock *)buf;
+    UBYTE *bstr;
+    UBYTE  len;
+
+    memset(buf, 0, RDB_KEEP_BYTES);
+    BE32W(pb->pb_ID,          IDNAME_PARTITION);
+    BE32W(pb->pb_SummedLongs, RDB_STRUCT_LONGS);
+    BE32W(pb->pb_ChkSum,      0);
+    BE32W(pb->pb_HostID,      7);
+    BE32W(pb->pb_Flags,       pi->flags);
+    BE32W(pb->pb_DevFlags,    pi->dev_flags);
+
+    /* BSTR drive name */
+    bstr = pb->pb_DriveName;
+    len  = (UBYTE)strlen(pi->drive_name);
+    if (len > 30) len = 30;
+    bstr[0] = len;
+    memcpy(bstr + 1, pi->drive_name, len);
+
+    /* DosEnvec - index 19 (DE_BOOTBLOCKS) is the highest index we fill */
+    BE32W(pb->pb_Environment[DE_TABLESIZE],    19);
+    BE32W(pb->pb_Environment[DE_SIZEBLOCK],    pi->block_size > 0
+                                               ? pi->block_size / 4 : 128);
+    BE32W(pb->pb_Environment[DE_SECORG],       0);
+    BE32W(pb->pb_Environment[DE_NUMHEADS],
+        pi->heads   > 0 ? pi->heads   :
+        rdb->heads  > 0 ? rdb->heads  : 1);
+    BE32W(pb->pb_Environment[DE_SECSPERBLK],   pi->sectors_per_block > 0
+                                               ? pi->sectors_per_block : 1);
+    BE32W(pb->pb_Environment[DE_BLKSPERTRACK],
+        pi->sectors > 0 ? pi->sectors :
+        rdb->sectors > 0 ? rdb->sectors : 1);
+    BE32W(pb->pb_Environment[DE_RESERVEDBLKS], pi->reserved_blks > 0
+                                               ? pi->reserved_blks : 2);
+    BE32W(pb->pb_Environment[DE_PREFAC],       0);
+    BE32W(pb->pb_Environment[DE_INTERLEAVE],   pi->interleave);
+    BE32W(pb->pb_Environment[DE_LOWCYL],       pi->low_cyl);
+    BE32W(pb->pb_Environment[DE_UPPERCYL],     pi->high_cyl);
+    BE32W(pb->pb_Environment[DE_NUMBUFFERS],
+        pi->num_buffer   > 0 ? pi->num_buffer   : 30);
+    BE32W(pb->pb_Environment[DE_MEMBUFTYPE],   pi->buf_mem_type);
+    BE32W(pb->pb_Environment[DE_MAXTRANSFER],
+        pi->max_transfer > 0 ? pi->max_transfer : 0x7FFFFFFFUL);
+    BE32W(pb->pb_Environment[DE_MASK],
+        pi->mask > 0         ? pi->mask         : 0x7FFFFFFCUL);
+    BE32W(pb->pb_Environment[DE_BOOTPRI],      (ULONG)(LONG)pi->boot_pri);
+    BE32W(pb->pb_Environment[DE_DOSTYPE],      pi->dos_type);
+    BE32W(pb->pb_Environment[DE_BAUD],         pi->baud);
+    BE32W(pb->pb_Environment[DE_CONTROL],      pi->control);
+    BE32W(pb->pb_Environment[DE_BOOTBLOCKS],   pi->boot_blocks);
+}
+
+static void fshd_build(ULONG *buf, const struct FSInfo *fi)
+{
+    struct FileSysHeaderBlock *fhb = (struct FileSysHeaderBlock *)buf;
+
+    memset(buf, 0, RDB_KEEP_BYTES);
+    BE32W(fhb->fhb_ID,          IDNAME_FSHEADER);
+    BE32W(fhb->fhb_SummedLongs, RDB_STRUCT_LONGS);
+    BE32W(fhb->fhb_ChkSum,      0);
+    BE32W(fhb->fhb_HostID,      7);
+    BE32W(fhb->fhb_Flags,       fi->flags);
+    BE32W(fhb->fhb_DosType,     fi->dos_type);
+    BE32W(fhb->fhb_Version,     fi->version);
+    BE32W(fhb->fhb_PatchFlags,  fi->patch_flags);  /* 0x180 set at Add time for new entries */
+    BE32W(fhb->fhb_Type,        0);
+    BE32W(fhb->fhb_Task,        0);
+    BE32W(fhb->fhb_Lock,        0);
+    BE32W(fhb->fhb_Handler,     0);
+    BE32W(fhb->fhb_StackSize,   fi->stack_size);
+    BE32W(fhb->fhb_Priority,    (ULONG)fi->priority);
+    BE32W(fhb->fhb_Startup,     0);
+    BE32W(fhb->fhb_GlobalVec,
+          (ULONG)(fi->global_vec ? fi->global_vec : -1L));
+    memcpy(fhb->fhb_FileSysName, fi->fs_name, 84);
+}
+
+/* Round trip (rdb.h RDBInfo.keep): n is the block built from the fields in
+   memory, w the block the same builder makes from the fields the kept
+   on-disk block k was read into.  A long that is the same in both was not
+   changed by the user, so the bytes from the disk go back - whatever they
+   are, including values AmiPart has no field for or would replace by a
+   default.  A long that differs is a real change and is written. */
+static void merge_kept(ULONG *n, const ULONG *w, const ULONG *k)
+{
+    UWORD j;
+    for (j = 0; j < RDB_KEEP_BYTES / 4; j++)
+        if (n[j] == w[j]) n[j] = k[j];
+}
+
+static struct PartInfo s_was_pi;       /* RDB_Write: fields of a kept block */
+static struct FSInfo   s_was_fi;
+static ULONG           s_was_blk[RDB_KEEP_BYTES / 4];
 
 /* ------------------------------------------------------------------ */
 /* RDB_Write                                                            */
@@ -2310,6 +2503,7 @@ static BOOL write_validate(struct BlockDev *bd, const struct RDBInfo *rdb)
         bd->last_overflow_need    = 0;
         bd->last_overflow_avail   = 0;
         bd->last_overflow_mbr     = 0;
+        bd->last_write_badb_lost  = 0;
         bd->last_io_err           = 0;   /* stale value must not mask a refusal */
         bd->last_verify_fail      = 0;
     }
@@ -2443,6 +2637,8 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
     ULONG  last_used_blk;
     ULONG  hi_blk;              /* rdb_HighRDSKBlock: last block in use */
     ULONG  total_blocks;
+    ULONG  badb_lost = 0;
+    const struct RigidDiskBlock *kr;
 
     if (!write_validate(bd, rdb)) return FALSE;
 
@@ -2490,8 +2686,7 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
         ULONG            blk  = part_blk + i;
         ULONG            next = (i + 1 < rdb->num_parts)
                                 ? (blk + 1) : RDB_END_MARK;
-        UBYTE *bstr;
-        UBYTE  len;
+        const ULONG *kp = (const ULONG *)keep_ptr(rdb, pi->keep_idx);
 
         pi->block_num = blk;
         pi->next_part = next;
@@ -2499,52 +2694,43 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
         buf = BLKPTR(blk);
         pb  = (struct PartitionBlock *)buf;
 
-        BE32W(pb->pb_ID,          IDNAME_PARTITION);
-        BE32W(pb->pb_SummedLongs, RDB_STRUCT_LONGS);
-        BE32W(pb->pb_ChkSum,      0);
-        BE32W(pb->pb_HostID,      7);
-        BE32W(pb->pb_Next,        next);
-        BE32W(pb->pb_Flags,       pi->flags);
-        BE32W(pb->pb_DevFlags,    pi->dev_flags);
+        part_build(buf, pi, rdb);
+        if (kp) {
+            /* The DosEnvec on the disk is kept at its own length.  Shorter
+               than what AmiPart fills (19): it stays short while every
+               entry behind it is 0 in memory; otherwise it becomes 19 and
+               those entries are written.  Longer: the extra entries stay. */
+            ULONG kts  = BE32R(kp[32 + DE_TABLESIZE]);
+            BOOL  grow = FALSE;
+            UWORD j;
 
-        /* BSTR drive name */
-        bstr = pb->pb_DriveName;
-        len  = (UBYTE)strlen(pi->drive_name);
-        if (len > 30) len = 30;
-        bstr[0] = len;
-        memcpy(bstr + 1, pi->drive_name, len);
-
-        /* DosEnvec - index 19 (DE_BOOTBLOCKS) is the highest index we fill */
-        BE32W(pb->pb_Environment[DE_TABLESIZE],    19);
-        BE32W(pb->pb_Environment[DE_SIZEBLOCK],    pi->block_size > 0
-                                                   ? pi->block_size / 4 : 128);
-        BE32W(pb->pb_Environment[DE_SECORG],       0);
-        BE32W(pb->pb_Environment[DE_NUMHEADS],
-            pi->heads   > 0 ? pi->heads   :
-            rdb->heads  > 0 ? rdb->heads  : 1);
-        BE32W(pb->pb_Environment[DE_SECSPERBLK],   pi->sectors_per_block > 0
-                                                   ? pi->sectors_per_block : 1);
-        BE32W(pb->pb_Environment[DE_BLKSPERTRACK],
-            pi->sectors > 0 ? pi->sectors :
-            rdb->sectors > 0 ? rdb->sectors : 1);
-        BE32W(pb->pb_Environment[DE_RESERVEDBLKS], pi->reserved_blks > 0
-                                                   ? pi->reserved_blks : 2);
-        BE32W(pb->pb_Environment[DE_PREFAC],       0);
-        BE32W(pb->pb_Environment[DE_INTERLEAVE],   pi->interleave);
-        BE32W(pb->pb_Environment[DE_LOWCYL],       pi->low_cyl);
-        BE32W(pb->pb_Environment[DE_UPPERCYL],     pi->high_cyl);
-        BE32W(pb->pb_Environment[DE_NUMBUFFERS],
-            pi->num_buffer   > 0 ? pi->num_buffer   : 30);
-        BE32W(pb->pb_Environment[DE_MEMBUFTYPE],   pi->buf_mem_type);
-        BE32W(pb->pb_Environment[DE_MAXTRANSFER],
-            pi->max_transfer > 0 ? pi->max_transfer : 0x7FFFFFFFUL);
-        BE32W(pb->pb_Environment[DE_MASK],
-            pi->mask > 0         ? pi->mask         : 0x7FFFFFFCUL);
-        BE32W(pb->pb_Environment[DE_BOOTPRI],      (ULONG)(LONG)pi->boot_pri);
-        BE32W(pb->pb_Environment[DE_DOSTYPE],      pi->dos_type);
-        BE32W(pb->pb_Environment[DE_BAUD],         pi->baud);
-        BE32W(pb->pb_Environment[DE_CONTROL],      pi->control);
-        BE32W(pb->pb_Environment[DE_BOOTBLOCKS],   pi->boot_blocks);
+            memset(&s_was_pi, 0, sizeof(s_was_pi));
+            part_parse((const UBYTE *)kp, &s_was_pi);
+            part_build(s_was_blk, &s_was_pi, rdb);
+            /* Entries with a default for "0 in memory" are written as
+               before: the formatter and the resize engines assume the same
+               defaults (quickformat.c), and table and filesystem must agree. */
+            {
+                static const UBYTE dflt[] = {
+                    DE_SIZEBLOCK, DE_NUMHEADS, DE_SECSPERBLK, DE_BLKSPERTRACK,
+                    DE_RESERVEDBLKS, DE_NUMBUFFERS, DE_MAXTRANSFER, DE_MASK };
+                for (j = 0; j < sizeof(dflt); j++)
+                    s_was_blk[32 + dflt[j]] = ~buf[32 + dflt[j]];
+            }
+            if (kts < 19)
+                for (j = (UWORD)(kts + 1); j <= 19; j++)
+                    if (buf[32 + j] != 0) grow = TRUE;
+            if (grow) {
+                s_was_blk[32 + DE_TABLESIZE] = ~buf[32 + DE_TABLESIZE];
+                for (j = (UWORD)(kts + 1); j <= 19; j++)
+                    s_was_blk[32 + j] = ~buf[32 + j];
+            }
+            merge_kept(buf, s_was_blk, kp);
+            BE32W(pb->pb_ID,          IDNAME_PARTITION);
+            BE32W(pb->pb_SummedLongs, RDB_STRUCT_LONGS);
+            BE32W(pb->pb_ChkSum,      0);
+        }
+        BE32W(pb->pb_Next, next);
 
         BE32W(pb->pb_ChkSum, (ULONG)block_checksum(buf, RDB_STRUCT_LONGS));
     }
@@ -2560,26 +2746,21 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
         buf = BLKPTR(fshd_blk + i);
         fhb = (struct FileSysHeaderBlock *)buf;
 
-        BE32W(fhb->fhb_ID,          IDNAME_FSHEADER);
-        BE32W(fhb->fhb_SummedLongs, RDB_STRUCT_LONGS);
-        BE32W(fhb->fhb_ChkSum,      0);
-        BE32W(fhb->fhb_HostID,      7);
-        BE32W(fhb->fhb_Next,        next_fshd);
-        BE32W(fhb->fhb_Flags,       fi->flags);
-        BE32W(fhb->fhb_DosType,     fi->dos_type);
-        BE32W(fhb->fhb_Version,     fi->version);
-        BE32W(fhb->fhb_PatchFlags,  fi->patch_flags);  /* 0x180 set at Add time for new entries */
-        BE32W(fhb->fhb_Type,        0);
-        BE32W(fhb->fhb_Task,        0);
-        BE32W(fhb->fhb_Lock,        0);
-        BE32W(fhb->fhb_Handler,     0);
-        BE32W(fhb->fhb_StackSize,   fi->stack_size);
-        BE32W(fhb->fhb_Priority,    (ULONG)fi->priority);
-        BE32W(fhb->fhb_Startup,     0);
+        fshd_build(buf, fi);
+        {
+            const ULONG *kf = (const ULONG *)keep_ptr(rdb, fi->keep_idx);
+            if (kf) {
+                memset(&s_was_fi, 0, sizeof(s_was_fi));
+                fshd_parse((const UBYTE *)kf, &s_was_fi);
+                fshd_build(s_was_blk, &s_was_fi);
+                merge_kept(buf, s_was_blk, kf);
+                BE32W(fhb->fhb_ID,          IDNAME_FSHEADER);
+                BE32W(fhb->fhb_SummedLongs, RDB_STRUCT_LONGS);
+                BE32W(fhb->fhb_ChkSum,      0);
+            }
+        }
+        BE32W(fhb->fhb_Next,          next_fshd);
         BE32W(fhb->fhb_SegListBlocks, lseg_starts[i]);
-        BE32W(fhb->fhb_GlobalVec,
-              (ULONG)(fi->global_vec ? fi->global_vec : -1L));
-        memcpy(fhb->fhb_FileSysName, fi->fs_name, 84);
 
         BE32W(fhb->fhb_ChkSum, (ULONG)block_checksum(buf, RDB_STRUCT_LONGS));
     }
@@ -2608,16 +2789,53 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
     rdsk = (struct RigidDiskBlock *)buf;
     hi_blk = last_used_blk;
 
+    /* A table read from this disk: start from its RDSK block, so the
+       fields AmiPart has no use for (host id, reserved longs, interleave,
+       park / precomp / reduced-write cylinder, step rate, auto park,
+       controller strings) go back as they were.  A new table gets the
+       values HDToolBox writes for a drive without special needs:
+       interleave 1, park / precomp / reduced-write cylinder = cylinder
+       count ("never"), step rate 3. */
+    kr = (const struct RigidDiskBlock *)keep_ptr(rdb, rdb->rdsk_keep_idx);
+    if (kr) {
+        ULONG kcyl = BE32R(kr->rdb_Cylinders);
+        memcpy(buf, kr, RDB_KEEP_BYTES);
+        /* "never" (= cylinder count) follows a changed cylinder count */
+        if (kcyl != rdb->cylinders) {
+            if (BE32R(kr->rdb_Park) == kcyl)
+                BE32W(rdsk->rdb_Park,         rdb->cylinders);
+            if (BE32R(kr->rdb_WritePreComp) == kcyl)
+                BE32W(rdsk->rdb_WritePreComp, rdb->cylinders);
+            if (BE32R(kr->rdb_ReducedWrite) == kcyl)
+                BE32W(rdsk->rdb_ReducedWrite, rdb->cylinders);
+        }
+    } else {
+        UWORD r;
+        BE32W(rdsk->rdb_HostID,       7);
+        /* Reserved1[6] must be 0xFFFFFFFF per spec */
+        for (r = 0; r < 6; r++)
+            BE32W(rdsk->rdb_Reserved1[r], 0xFFFFFFFFUL);
+        BE32W(rdsk->rdb_Interleave,   1);
+        BE32W(rdsk->rdb_Park,         rdb->cylinders);
+        BE32W(rdsk->rdb_WritePreComp, rdb->cylinders);
+        BE32W(rdsk->rdb_ReducedWrite, rdb->cylinders);
+        BE32W(rdsk->rdb_StepRate,     3);
+        BE32W(rdsk->rdb_AutoParkSeconds, 0);
+    }
+
     BE32W(rdsk->rdb_ID,          IDNAME_RIGIDDISK);
     BE32W(rdsk->rdb_SummedLongs, RDB_STRUCT_LONGS);
     BE32W(rdsk->rdb_ChkSum,      0);
-    BE32W(rdsk->rdb_HostID,      7);
     BE32W(rdsk->rdb_BlockBytes,  bd->block_size);
-    BE32W(rdsk->rdb_Flags,       rdb->flags | RDBFF_LASTTID); /* RDBFF_LAST/LASTLUN user-controlled; LASTTID always set */
+    /* RDBFF_LAST/LASTLUN user-controlled; LASTTID always set - except that
+       flags nobody changed go back as read */
+    if (!kr || rdb->flags != BE32R(kr->rdb_Flags))
+        BE32W(rdsk->rdb_Flags,   rdb->flags | RDBFF_LASTTID);
 
     /* Optional block list heads: 0xFFFFFFFF = none.  A BADB chain written by
        the bad-block scan lives OUTSIDE our sequential layout; keep it (and
-       cover it in HighRDSKBlock below) unless this layout now overwrites it. */
+       cover it in HighRDSKBlock below) unless this layout now overwrites it.
+       That loss is reported: bd->last_write_badb_lost. */
     if (rdb->bad_block_list != RDB_END_MARK && rdb->bad_block_list != 0 &&
         (rdb->bad_block_list < rdb->rdb_block_lo ||
          rdb->bad_block_list > last_used_blk)) {
@@ -2625,33 +2843,22 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
         if (rdb->bad_block_last != RDB_END_MARK && rdb->bad_block_last > hi_blk)
             hi_blk = rdb->bad_block_last;
     } else {
+        if (rdb->bad_block_list != RDB_END_MARK && rdb->bad_block_list != 0)
+            badb_lost = rdb->bad_block_list;
         BE32W(rdsk->rdb_BadBlockList, RDB_END_MARK);
         rdb->bad_block_list = RDB_END_MARK;
         rdb->bad_block_last = RDB_END_MARK;
     }
     BE32W(rdsk->rdb_PartitionList,     rdb->part_list);
     BE32W(rdsk->rdb_FileSysHeaderList, rdb->fshdr_list);
+    /* a drive-init list is not carried (RDB_TRUNC_DRIVEINIT: the user has
+       acknowledged that before this point) */
     BE32W(rdsk->rdb_DriveInit,         RDB_END_MARK);
-
-    /* Reserved1[6] must be 0xFFFFFFFF per spec */
-    {
-        UWORD r;
-        for (r = 0; r < 6; r++)
-            BE32W(rdsk->rdb_Reserved1[r], 0xFFFFFFFFUL);
-    }
 
     /* Physical drive characteristics */
     BE32W(rdsk->rdb_Cylinders,    rdb->cylinders);
     BE32W(rdsk->rdb_Sectors,      rdb->sectors);
     BE32W(rdsk->rdb_Heads,        rdb->heads);
-    /* Same values HDToolBox writes for a drive without special needs:
-       interleave 1, park / precomp / reduced-write cylinder = cylinder count
-       ("never"), step rate 3. */
-    BE32W(rdsk->rdb_Interleave,   1);
-    BE32W(rdsk->rdb_Park,         rdb->cylinders);
-    BE32W(rdsk->rdb_WritePreComp, rdb->cylinders);
-    BE32W(rdsk->rdb_ReducedWrite, rdb->cylinders);
-    BE32W(rdsk->rdb_StepRate,     3);
 
     /* Logical drive characteristics */
     /* rdb_RDBBlocksHi is the END OF THE RESERVED AREA (the last block before
@@ -2668,10 +2875,22 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
     }
     BE32W(rdsk->rdb_RDBBlocksLo,    rdb->rdb_block_lo);
     BE32W(rdsk->rdb_RDBBlocksHi,    rdb->rdb_block_hi);
-    BE32W(rdsk->rdb_LoCylinder,     rdb->lo_cyl);
-    BE32W(rdsk->rdb_HiCylinder,     rdb->hi_cyl);
+    /* RDB_Read corrects a LoCylinder / HiCylinder that is out of range;
+       values that still read as what is in memory go back as they are */
+    {
+        ULONG klo = 0, khi = 0;
+        if (kr) {
+            klo = BE32R(kr->rdb_LoCylinder);
+            khi = BE32R(kr->rdb_HiCylinder);
+            rdsk_cyl_range(BE32R(kr->rdb_Cylinders), &klo, &khi);
+        }
+        if (!kr || klo != rdb->lo_cyl || khi != rdb->hi_cyl ||
+            BE32R(kr->rdb_Cylinders) != rdb->cylinders) {
+            BE32W(rdsk->rdb_LoCylinder, rdb->lo_cyl);
+            BE32W(rdsk->rdb_HiCylinder, rdb->hi_cyl);
+        }
+    }
     BE32W(rdsk->rdb_CylBlocks,      rdb->heads * rdb->sectors);
-    BE32W(rdsk->rdb_AutoParkSeconds, 0);
     BE32W(rdsk->rdb_HighRDSKBlock,  hi_blk);
 
     /* Drive identification strings (preserve if read earlier) */
@@ -2792,6 +3011,12 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
     }
 
     wipe_new_boot_blocks(bd, rdb);
+
+    bd->last_write_badb_lost = badb_lost;
+    /* the drive-init list is off the disk now: nothing left to acknowledge */
+    rdb->drive_init = RDB_END_MARK;
+    if (rdb->chain_truncated && rdb->chain_trunc_reason == RDB_TRUNC_DRIVEINIT)
+        rdb->chain_truncated = FALSE;
 
     FreeVec(big_buf);
     return TRUE;

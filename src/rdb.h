@@ -77,6 +77,15 @@ struct BlockDev {
     UBYTE            last_overflow_mbr;   /* overflow into a PC partition: its
                                              MBR slot 1-4 (avail = its first
                                              block), 0 = not the reason      */
+    ULONG            rdb_block_bytes_bad; /* RDB_Read refused an RDSK whose
+                                             rdb_BlockBytes is not 512: the
+                                             value (0 on disk is stored as
+                                             $FFFFFFFF); 0 = no such refusal */
+    ULONG            rdb_block_bytes_blk; /* the block that RDSK is in       */
+    ULONG            last_write_badb_lost;/* RDB_Write OK, but the bad-block
+                                             list at this block lay where the
+                                             new table needed room and is no
+                                             longer referenced; 0 = kept    */
     BOOL             last_write_refused_trunc; /* RDB_Write refused: chain truncated, not acknowledged */
     UBYTE            last_write_fail;     /* RDBW_* reason of the last RDB_Write FALSE */
     UWORD            last_write_fail_part; /* partition index for RDBW_RANGE / RDBW_OVERLAP */
@@ -198,6 +207,9 @@ struct PartInfo {
                               30-107 (names up to fnsize-1 chars); 0 = 107 */
     UBYTE format_safe;     /* SAFE keyword: use the OS formatter (real handler)
                               instead of the internal one (nativefmt.c) */
+    UBYTE keep_idx;        /* 1-based entry of RDBInfo.keep holding this
+                              partition's PART block as it is on disk; 0 =
+                              none (new partition, or one from another table) */
     UBYTE is_new;          /* created this session, never written yet: RDB_Write
                               clears a $FFFFFFFF boot-block ID (see
                               wipe_new_boot_blocks) and then resets this */
@@ -218,6 +230,7 @@ struct FSInfo {
     UBYTE *code;          /* AllocVec'd filesystem binary, NULL if none */
     ULONG  code_size;     /* bytes in code buffer */
     char   fs_name[84];   /* fhb_FileSysName: path to handler file (e.g. "L:pfs3aio") */
+    UBYTE  keep_idx;      /* as PartInfo.keep_idx, for the FSHD block */
 };
 
 struct RDBInfo {
@@ -257,6 +270,19 @@ struct RDBInfo {
        RDB_Write puts the empty MBR on block 0 together with the new table and
        clears this - nothing on the disk changes before the user's Write. */
     BOOL  mbr_init_pending;
+    /* Round-trip fidelity for a table that was READ from a disk.  The first
+       RDB_KEEP_BYTES of the RDSK and of every PART and FSHD block are kept
+       as read; RDB_Write starts each block from that copy and changes only
+       the fields whose value in memory differs from what the copy says -
+       so everything AmiPart has no field for (host id, legacy drive
+       parameters, reserved longs, DE_SECORG / DE_PREFAC, longer DosEnvecs,
+       fhb_Type / Task / Lock / Handler / Startup, a GlobalVec of 0 ...)
+       goes back unchanged.  A table made by RDB_InitFresh has none and gets
+       AmiPart's defaults.  Owned memory: freed by RDB_FreeCode(). */
+    UBYTE *keep;             /* keep_n entries of RDB_KEEP_BYTES, or NULL */
+    UWORD  keep_n;
+    UBYTE  rdsk_keep_idx;    /* 1-based entry of the RDSK block, 0 = none */
+    ULONG  drive_init;       /* rdb_DriveInit as read (RDB_END_MARK = none) */
     struct PartInfo parts[MAX_PARTITIONS];
     struct FSInfo   filesystems[MAX_FILESYSTEMS];
 };
@@ -266,6 +292,13 @@ struct RDBInfo {
 #define RDB_TRUNC_CHKSUM  3   /* checksum mismatch */
 #define RDB_TRUNC_LOOP    4   /* chain loops back on itself */
 #define RDB_TRUNC_SANITY  5   /* pointer to block 0 / the RDSK block */
+#define RDB_TRUNC_DRIVEINIT 6 /* not damage: the RDSK has a drive-init code
+                                 list (rdb_DriveInit).  AmiPart cannot carry
+                                 it; a write removes it, so the same
+                                 acknowledgement is asked for. */
+#define RDB_IS_DRIVEINIT(rdb_) ((rdb_)->chain_truncated && \
+        (rdb_)->chain_trunc_reason == RDB_TRUNC_DRIVEINIT)
+#define RDB_KEEP_BYTES    256 /* sizeof the RDSK / PART / FSHD structures */
 /* Localized one-line description of an RDB_TRUNC_* reason. */
 const char *RDB_TruncReasonStr(UBYTE reason);
 /* Localized explanation of the last RDB_Write FALSE (verify mismatch with the
