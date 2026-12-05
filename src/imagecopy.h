@@ -43,6 +43,15 @@ BOOL ImageCopy_DiskToFile(struct BlockDev *bd, const char *path,
                           ULONG count, ImageCopyCb cb, void *ud,
                           char *errbuf, ULONG ebsz);
 
+/* Can the image file at `path` be written to bd?  FALSE (errbuf set) when
+ * it cannot be opened, is empty, is not a whole number of blocks or is
+ * larger than bd.  The size comes from ExamineFH; when that cannot tell
+ * (file systems that do not report it) the answer is TRUE and the running
+ * check inside ImageCopy_FileToDisk remains.  Writes nothing.
+ * ImageCopy_FileToDisk calls this itself before its first write. */
+BOOL ImageCopy_FileFits(struct BlockDev *bd, const char *path,
+                        char *errbuf, ULONG ebsz);
+
 /* Copy an image file at `path` onto bd starting at block 0.
  * The file is read sequentially until EOF (no Seek), so input size is
  * not limited by Seek's 2 GB ceiling. Each Read result must be a multiple

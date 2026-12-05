@@ -33,6 +33,62 @@ static void set_err(char *errbuf, ULONG ebsz, const char *msg)
     errbuf[len] = '\0';
 }
 
+/* Number of blocks on bd.  FALSE when it does not fit the 32-bit block
+   numbers of the BlockDev calls (above 2 TB); *out is then the largest
+   block count that can still be addressed. */
+static BOOL dev_blocks(const struct BlockDev *bd, ULONG *out)
+{
+    UQUAD n = bd->block_size ? bd->total_bytes / bd->block_size : 0;
+    if (n > 0xFFFFFFFFUL) { *out = 0xFFFFFFFFUL; return FALSE; }
+    *out = (ULONG)n;
+    return TRUE;
+}
+
+BOOL ImageCopy_FileFits(struct BlockDev *bd, const char *path,
+                        char *errbuf, ULONG ebsz)
+{
+    struct FileInfoBlock *fib;
+    BPTR  fh;
+    BOOL  ok = TRUE;
+
+    if (!bd || !path || !*path || bd->block_size == 0) {
+        set_err(errbuf, ebsz, GS(MSG_IC_BAD_PARAMETERS));
+        return FALSE;
+    }
+    fh = Open((CONST_STRPTR)path, MODE_OLDFILE);
+    if (!fh) {
+        set_err(errbuf, ebsz, GS(MSG_IC_CANNOT_OPEN_FILE));
+        return FALSE;
+    }
+    fib = (struct FileInfoBlock *)AllocVec(sizeof(*fib), MEMF_PUBLIC | MEMF_CLEAR);
+    if (fib) {
+        if (ExamineFH(fh, fib)) {
+            /* fib_Size is 32 bit: above 4 GB only the low part is seen, so
+               the real size is AT LEAST this (and has the same remainder
+               by the block size) - enough to refuse, never to wrongly
+               refuse.  A size that is not known lets the copy start; the
+               running check in ImageCopy_FileToDisk still stops it. */
+            ULONG sz = (ULONG)fib->fib_Size;
+            if (fib->fib_Size == 0) {
+                set_err(errbuf, ebsz, GS(MSG_IC_IMAGE_EMPTY));
+                ok = FALSE;
+            } else if (sz % bd->block_size != 0) {
+                set_err(errbuf, ebsz, GS(MSG_IC_NOT_BLOCK_ALIGNED));
+                ok = FALSE;
+            } else if ((UQUAD)sz > bd->total_bytes) {
+                if (errbuf && ebsz)
+                    snprintf(errbuf, ebsz, GS(MSG_IC_IMAGE_TOO_LARGE_FMT),
+                             (unsigned long)(sz >> 20),
+                             (unsigned long)(bd->total_bytes >> 20));
+                ok = FALSE;
+            }
+        }
+        FreeVec(fib);
+    }
+    Close(fh);
+    return ok;
+}
+
 BOOL ImageCopy_DiskToFile(struct BlockDev *bd, const char *path,
                           ULONG count, ImageCopyCb cb, void *ud,
                           char *errbuf, ULONG ebsz)
@@ -48,7 +104,12 @@ BOOL ImageCopy_DiskToFile(struct BlockDev *bd, const char *path,
         return FALSE;
     }
 
-    total_blocks = (ULONG)(bd->total_bytes / bd->block_size);
+    if (!dev_blocks(bd, &total_blocks)) {
+        /* block numbers are 32 bit: a truncated count would dump a part of
+           the disk and call it complete */
+        set_err(errbuf, ebsz, GS(MSG_IC_OVER_2TB));
+        return FALSE;
+    }
     if (total_blocks == 0) {
         set_err(errbuf, ebsz, GS(MSG_IC_ZERO_BLOCKS));
         return FALSE;
@@ -128,6 +189,11 @@ BOOL ImageCopy_FileToDisk(struct BlockDev *bd, const char *path,
         return FALSE;
     }
 
+    /* An image that cannot fit (or is not whole blocks) is refused before
+       the first block is written, whenever its size can be found out. */
+    if (!ImageCopy_FileFits(bd, path, errbuf, ebsz))
+        return FALSE;
+
     fh = Open((CONST_STRPTR)path, MODE_OLDFILE);
     if (!fh) {
         set_err(errbuf, ebsz, GS(MSG_IC_CANNOT_OPEN_FILE));
@@ -151,7 +217,7 @@ BOOL ImageCopy_FileToDisk(struct BlockDev *bd, const char *path,
         }
     }
 
-    total_blocks = (ULONG)(bd->total_bytes / bd->block_size);
+    dev_blocks(bd, &total_blocks);      /* above 2 TB: what can be addressed */
 
     buf = (UBYTE *)AllocVec(IMG_BATCH_BLOCKS * bd->block_size, MEMF_PUBLIC);
     if (!buf) {
@@ -179,7 +245,7 @@ BOOL ImageCopy_FileToDisk(struct BlockDev *bd, const char *path,
             return FALSE;
         }
         got_blocks = (ULONG)got / bd->block_size;
-        if (block + got_blocks > total_blocks) {
+        if ((UQUAD)block + got_blocks > (UQUAD)total_blocks) {
             FreeVec(buf); Close(fh);
             set_err(errbuf, ebsz, GS(MSG_IC_IMAGE_TOO_LARGE));
             return FALSE;
@@ -234,13 +300,16 @@ BOOL ImageCopy_DiskToDisk(struct BlockDev *src, struct BlockDev *dst,
         return FALSE;
     }
 
-    total_blocks = (ULONG)(src->total_bytes / src->block_size);
+    if (!dev_blocks(src, &total_blocks)) {
+        set_err(errbuf, ebsz, GS(MSG_IC_OVER_2TB));
+        return FALSE;
+    }
     if (total_blocks == 0) {
         set_err(errbuf, ebsz, GS(MSG_IC_ZERO_BLOCKS));
         return FALSE;
     }
 
-    dst_blocks = (ULONG)(dst->total_bytes / dst->block_size);
+    dev_blocks(dst, &dst_blocks);       /* above 2 TB: more than any source */
     if (dst_blocks < total_blocks) {
         set_err(errbuf, ebsz, GS(MSG_IC_DEST_TOO_SMALL));
         return FALSE;

@@ -5156,3 +5156,12 @@ LAST CHANCE\n\nWrite backup to block %lu of\n%s unit %lu ?\n\nThis CANNOT be und
 MSG_RDB_BLOCK_RESTORED_FMT
 RDB block restored to block %lu.\nPlease reboot for changes to take effect.
 ;
+MSG_IC_OVER_2TB
+Disk has more than 4294967295 blocks (2 TB): not supported here.
+;
+MSG_IC_IMAGE_TOO_LARGE_FMT
+Image is larger than the destination (%lu MB, destination %lu MB). Nothing was written.
+;
+MSG_PC_FILE_SIZE_FMT
+Dump file is truncated or damaged: its header says %lu blocks,\nthe file size does not match. Nothing was written.\n
+;

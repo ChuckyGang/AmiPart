@@ -113,8 +113,9 @@ IMAGEIN <path>
   Restore an image file at <path> back onto the open target.
   The image is read sequentially until EOF (no Seek), so files larger
   than 2 GB are fine if the SOURCE filesystem supports them.
-  Each Read result must be a multiple of the device block size, and
-  total blocks must fit within the target.
+  The image must be a whole number of device blocks and must fit the
+  target: an image that is larger is refused before anything is written
+  (the file size is checked first; the copy itself checks again).
   DESTRUCTIVE: prompts for Y/N confirmation unless FORCE is given.
   Press Ctrl+C to cancel; the destination is left in a partial state.
 
@@ -465,7 +466,8 @@ PARTOUT=<drive> FILE=<path>
   and reported; the return code is then WARN (5).
 
 PARTIN=<path> NAME=<drive>
-  Restore a PARTOUT dump onto the named EXISTING partition, which must be at
+  Restore a PARTOUT dump (complete: a truncated file is refused
+  before anything is written) onto the named EXISTING partition, which must be at
   least as large; the destination adopts the dump's geometry.  SFS absolute
   offsets are fixed up.  DESTRUCTIVE: asks Y/N unless FORCE.
 
@@ -583,7 +585,8 @@ IMAGEOUT FILE=<path>
 IMAGEIN FILE=<path>
   Restore an image file at <path> back onto the currently-open target.
   Streamed read until EOF — files >2 GB work if the source filesystem
-  supports it.  Each chunk must be block-aligned; total must fit.
+  supports it.  The image must be block-aligned and must fit: a larger
+  image is an error before anything is written (also in DRYRUN).
   DESTRUCTIVE: prompts Y/N (auto-yes if script run with FORCE).
   Re-reads the RDB after the restore so subsequent INFO is accurate.
   Honours DRYRUN.

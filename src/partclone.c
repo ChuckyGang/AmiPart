@@ -20,7 +20,9 @@
 #include "quickformat.h"    /* MountedOnRange, TakeRangeOfflineWhy, MountPartition */
 #include "locale_support.h"
 
-#define PC_CHUNK_BLOCKS 256          /* device blocks per copy batch */
+#define PC_CHUNK_BLOCKS 128          /* device blocks per copy batch: 64 KB,
+                                        below the 0x1FE00 MaxTransfer this
+                                        program writes, like the other bulk paths */
 
 /* SFS root-block field offsets (same as partmove.c). */
 #define SFS_ROOT_ID_V   0x53465300UL
@@ -425,6 +427,30 @@ BOOL PartClone_RestoreToPart(struct BlockDev *bd, struct RDBInfo *rdb,
     BOOL   ok = FALSE;
 
     if (!PartClone_ReadHeader(path, &h, err_buf, ebsz)) return FALSE;
+
+    /* A dump that is shorter (or longer) than its header says is refused
+       here, not after part of it has been written over the destination.
+       fib_Size is 32 bit, so the comparison is modulo 4 GB; a file system
+       that cannot tell the size leaves the check to the copy loop. */
+    {
+        struct FileInfoBlock *fib = (struct FileInfoBlock *)
+            AllocVec(sizeof(*fib), MEMF_PUBLIC | MEMF_CLEAR);
+        BPTR sfh = fib ? Open((CONST_STRPTR)path, MODE_OLDFILE) : 0;
+        BOOL bad = FALSE;
+        if (sfh) {
+            if (ExamineFH(sfh, fib)) {
+                UQUAD want = 512 + (UQUAD)h.block_count * 512;
+                bad = ((ULONG)fib->fib_Size != (ULONG)(want & 0xFFFFFFFFUL));
+            }
+            Close(sfh);
+        }
+        if (fib) FreeVec(fib);
+        if (bad) {
+            snprintf(err_buf, ebsz, GS(MSG_PC_FILE_SIZE_FMT),
+                     (unsigned long)h.block_count);
+            return FALSE;
+        }
+    }
 
     /* Give the destination the dump's geometry AND cylinder span, keeping
        its start - so the restored filesystem's size matches what the dump

@@ -2890,6 +2890,15 @@ static LONG do_imagein(ULONG ln, char **tok, UWORD ntok)
     path = kwarg(tok, ntok, "FILE");
     if (!path) { sc_err(ln, GS(MSG_SCR_IMAGEIN_NEED_FILE)); return RETURN_ERROR; }
 
+    /* an image that cannot fit is an error before the question, and in
+       DRYRUN too */
+    errbuf[0] = '\0';
+    if (!ImageCopy_FileFits(s_st->bd, path, errbuf, sizeof(errbuf))) {
+        DP_SNPRINTF(s_msg, GS(MSG_SCR_RESTORE_FAILED_FMT), errbuf[0] ? errbuf : GS(MSG_SCR_UNKNOWN));
+        sc_err(ln, s_msg);
+        return RETURN_ERROR;
+    }
+
     if (s_st->dryrun) {
         DP_SNPRINTF(s_msg, GS(MSG_SCR_IMAGEIN_DRYRUN_FMT), path);
         sc_puts(s_msg);

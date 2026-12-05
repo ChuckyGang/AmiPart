@@ -1670,8 +1670,11 @@
 #define MSG_RDB_RESTORE_REFUSED_FMT  1664
 #define MSG_RDB_LAST_CHANCE_BLOCKN_FMT 1665
 #define MSG_RDB_BLOCK_RESTORED_FMT   1666
+#define MSG_IC_OVER_2TB              1667
+#define MSG_IC_IMAGE_TOO_LARGE_FMT   1668
+#define MSG_PC_FILE_SIZE_FMT         1669
 
-#define MSG_COUNT 1667
+#define MSG_COUNT 1670
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3350,5 +3353,8 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1664 MSG_RDB_RESTORE_REFUSED_FMT */ "%s\n\nNothing was written.",
     /* 1665 MSG_RDB_LAST_CHANCE_BLOCKN_FMT */ "LAST CHANCE\n\nWrite backup to block %lu of\n%s unit %lu ?\n\nThis CANNOT be undone.",
     /* 1666 MSG_RDB_BLOCK_RESTORED_FMT */ "RDB block restored to block %lu.\nPlease reboot for changes to take effect.",
+    /* 1667 MSG_IC_OVER_2TB */ "Disk has more than 4294967295 blocks (2 TB): not supported here.",
+    /* 1668 MSG_IC_IMAGE_TOO_LARGE_FMT */ "Image is larger than the destination (%lu MB, destination %lu MB). Nothing was written.",
+    /* 1669 MSG_PC_FILE_SIZE_FMT */ "Dump file is truncated or damaged: its header says %lu blocks,\nthe file size does not match. Nothing was written.\n",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

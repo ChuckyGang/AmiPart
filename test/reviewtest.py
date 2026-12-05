@@ -1143,6 +1143,56 @@ def group_badinput(d):
     if os.path.exists(GUI):
         attempt("badinput: GUI restore", a_gui)
 
+    # ---- B: IMAGEIN larger than the disk, truncated partition dump ----
+    def b_imagein():
+        fresh(["PARTOUT DH0 dh0.part"])
+        before = data(t)
+        with open(os.path.join(d, "big.img"), "wb") as f:
+            f.write(b"\xA5" * (30 * 1024 * 1024))
+        with open(os.path.join(d, "odd.img"), "wb") as f:
+            f.write(b"\xA5" * (1024 * 1024 + 100))
+        for f in ("big.img", "odd.img"):
+            rc, out = cli(d, "t.hdf", "IMAGEIN=%s FORCE" % f)
+            check("CLI IMAGEIN %s: refused before the first write" % f,
+                  rc >= 10 and data(t) == before, out[-300:])
+            rc, out = script(d, ["OPEN FILE:t.hdf 0", "IMAGEIN FILE=" + f])
+            check("script IMAGEIN %s: error, nothing written" % f,
+                  rc != 0 and "line 2" in out and data(t) == before, out[-300:])
+            rc, out = script(d, ["OPEN FILE:t.hdf 0", "IMAGEIN FILE=" + f],
+                             extra="DRYRUN")
+            check("script IMAGEIN %s: DRYRUN reports it too" % f,
+                  rc != 0 and data(t) == before, out[-300:])
+        if os.path.exists(GUI):
+            rc, out = gui(d, gui_open("t.hdf") + [
+                "menu 1 12", "expect WARNING", "gadid 1", "expect Select",
+                "set 3 big.img", "expect larger than the destination", "gadid 1"])
+            check("GUI Restore Image: image larger than the disk refused, nothing written",
+                  rc == 0 and data(t) == before, out[-500:])
+        # an image of exactly the disk's size is still written
+        img = bytes([7]) * len(before)
+        with open(os.path.join(d, "fit.img"), "wb") as f:
+            f.write(img)
+        rc, out = cli(d, "t.hdf", "IMAGEIN=fit.img FORCE")
+        check("CLI IMAGEIN of an image that fits still works",
+              rc == 0 and data(t) == img, out[-300:])
+    attempt("badinput: IMAGEIN", b_imagein)
+
+    def b_partin():
+        fresh(["PARTOUT DH0 dh0.part"])
+        before = data(t)
+        whole = data(os.path.join(d, "dh0.part"))
+        with open(os.path.join(d, "trunc.part"), "wb") as f:
+            f.write(whole[:len(whole) // 2])
+        rc, out = cli(d, "t.hdf", "PARTIN=trunc.part NAME=DH0 FORCE")
+        check("CLI PARTIN of a truncated dump: refused before the first write",
+              rc >= 10 and "truncated" in out and data(t) == before, out[-300:])
+        rc, out = script(d, ["OPEN FILE:t.hdf 0", "PARTIN trunc.part DH0"])
+        check("script PARTIN of a truncated dump: error, nothing written",
+              rc != 0 and data(t) == before, out[-300:])
+        rc, out = cli(d, "t.hdf", "PARTIN=dh0.part NAME=DH0 FORCE")
+        check("CLI PARTIN of a complete dump still works", rc == 0, out[-300:])
+    attempt("badinput: PARTIN", b_partin)
+
 
 def main():
     if not os.path.exists(CLI):
