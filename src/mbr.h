@@ -35,6 +35,11 @@ struct MBRPart {
     ULONG lba_size;      /* size in sectors */
     char  name[8];       /* "MBR1".."MBR4" */
     BOOL  past_end;      /* entry runs past the end of the device (read) */
+    BOOL  mirror;        /* in memory only: the entry is the MBR side of an
+                            Amiga partition that is listed in both tables
+                            (PartInfo.mbr_mirror).  It follows that
+                            partition - it is not a PC partition in the way
+                            of anything, and RDB_Write keeps it in step. */
 };
 
 struct MBRInfo {
@@ -113,7 +118,45 @@ BOOL  MBR_PartIsStale(const struct MBRPart *mp, const struct RDBInfo *rdb);
 UBYTE MBR_OverlapMask(const struct MBRInfo *mbr, const struct RDBInfo *rdb);
 BOOL  MBR_RemoveEntries(struct BlockDev *bd, struct MBRInfo *mbr, UBYTE mask);
 
-/* PC partitions and Amiga partitions never share blocks.  All ranges are
+/* One partition in both tables, kept in step.
+ *
+ * MBR_LinkMirrors: after block 0 and the RDB were read - every entry that
+ * MBR_PartMirrorsRDB accepts is tied to its partition (PartInfo.mbr_mirror /
+ * mbr_type, RDBInfo.mbr_mirror_slots) and flagged MBRPart.mirror.  mbr may
+ * be const-less scratch; RDB_Read calls this itself.
+ * MBR_MarkMirrors: flag the entries of a table read separately (the GUI's
+ * and the script engine's copy) from the links the RDB already has.
+ * MBR_UnlinkSlot: the entry in slot (0-3) is being deleted or changed by
+ * hand - its partition is no longer shared.
+ * MBR_DefaultType: MBR type byte for a partition that is to be listed and
+ * has none yet (FAT DosTypes: FAT16 up to 2 GB, FAT32 LBA above; anything
+ * else: Linux).
+ * MBR_MirrorTypeOK: FALSE for a FAT/NTFS type on an Amiga-only filesystem.
+ *
+ * MBR_PlanMirrors: what block 0's table has to look like for the RDB as it
+ * is in memory.  base is the table now (valid); out receives it with every
+ * mirror entry moved / resized / added / removed; assign[MAX_PARTITIONS]
+ * receives each partition's slot (0 = none, 1-4).  Returns MBRM_OK, or the
+ * reason nothing may be written, with *bad_part (and *bad_slot, 0-3, for
+ * MBRM_CONFLICT) set. */
+#define MBRM_OK        0
+#define MBRM_NO_MBR    1   /* no PC partition table to list it in        */
+#define MBRM_NO_SLOT   2   /* all four entries are in use                */
+#define MBRM_TOO_BIG   3   /* reaches past block 2^32 - 1                */
+#define MBRM_CONFLICT  4   /* a PC partition uses some of its blocks     */
+#define MBRM_TYPE      5   /* FAT/NTFS type on an Amiga-only filesystem  */
+void  MBR_LinkMirrors(struct MBRInfo *mbr, struct RDBInfo *rdb);
+void  MBR_MarkMirrors(struct MBRInfo *mbr, const struct RDBInfo *rdb);
+void  MBR_UnlinkSlot(struct MBRInfo *mbr, struct RDBInfo *rdb, UBYTE slot);
+UBYTE MBR_DefaultType(const struct RDBInfo *rdb, const struct PartInfo *pi);
+BOOL  MBR_MirrorTypeOK(UBYTE type, ULONG dos_type);
+BOOL  MBR_HasMirrorWork(const struct RDBInfo *rdb);
+int   MBR_PlanMirrors(const struct MBRInfo *base, const struct RDBInfo *rdb,
+                      struct MBRInfo *out, UBYTE *assign,
+                      UWORD *bad_part, UBYTE *bad_slot);
+
+/* PC partitions and Amiga partitions never share blocks (a mirror entry,
+ * above, is not a PC partition in this sense and is skipped throughout).  All ranges are
  * 512-byte device blocks [start, end); PC partitions are usually NOT on
  * cylinder boundaries (LBA 63, 2048...), so these compare blocks.
  *

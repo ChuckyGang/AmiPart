@@ -1726,8 +1726,39 @@
 #define MSG_PV_WRITE_FS_AHEAD_BODY   1720
 #define MSG_PV_MBR_SHARED_TAG        1721
 #define MSG_CLI_INFO_MBR_SHARED_FMT  1722
+#define MSG_MIRROR_NO_MBR_FMT        1723
+#define MSG_MIRROR_NO_SLOT_FMT       1724
+#define MSG_MIRROR_TOO_BIG_FMT       1725
+#define MSG_MIRROR_CONFLICT_FMT      1726
+#define MSG_MIRROR_TYPE_FMT          1727
+#define MSG_PV_MIRROR_TAG            1728
+#define MSG_PV_MENU_MBRSHARE         1729
+#define MSG_PV_MIRROR_TITLE          1730
+#define MSG_PV_MIRROR_ON_BODY_FMT    1731
+#define MSG_PV_MIRROR_ON_GADGETS     1732
+#define MSG_PV_MIRROR_OFF_BODY_FMT   1733
+#define MSG_PV_MIRROR_OFF_GADGETS    1734
+#define MSG_PV_MIRROR_NO_MBR         1735
+#define MSG_PV_MIRROR_NO_SEL         1736
+#define MSG_PV_MIRROR_REFUSED_FMT    1737
+#define MSG_MBRSHARE_USAGE           1738
+#define MSG_MBRUNSHARE_USAGE         1739
+#define MSG_MBRSHARE_NOT_FOUND_FMT   1740
+#define MSG_MBRSHARE_BAD_TYPE        1741
+#define MSG_MBRSHARE_NO_MBR          1742
+#define MSG_MBRSHARE_TYPE_REFUSED_FMT 1743
+#define MSG_MBRSHARE_ALREADY_FMT     1744
+#define MSG_MBRSHARE_NOT_SHARED_FMT  1745
+#define MSG_MBRSHARE_PENDING_FMT     1746
+#define MSG_MBRUNSHARE_PENDING_FMT   1747
+#define MSG_MBRSHARE_DONE_FMT        1748
+#define MSG_MBRUNSHARE_DONE_FMT      1749
+#define MSG_MBRSHARE_CONFIRM_FMT     1750
+#define MSG_MBRUNSHARE_CONFIRM_FMT   1751
+#define MSG_INFO_MIRROR_NOTE_FMT     1752
+#define MSG_INFO_MIRROR_PENDING      1753
 
-#define MSG_COUNT 1723
+#define MSG_COUNT 1754
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3462,5 +3493,36 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1720 MSG_PV_WRITE_FS_AHEAD_BODY */ "Write partition table to disk?\n\nA filesystem was already resized or moved on the\ndisk; the table has to be written to match it.",
     /* 1721 MSG_PV_MBR_SHARED_TAG */ " SHARED",
     /* 1722 MSG_CLI_INFO_MBR_SHARED_FMT */ "SHARED WITH %s",
+    /* 1723 MSG_MIRROR_NO_MBR_FMT */ "%s is to be listed in the PC partition table (MBR)\nas well, but this disk has none beside the RDB",
+    /* 1724 MSG_MIRROR_NO_SLOT_FMT */ "%s cannot be listed in the PC partition table (MBR):\nall four entries are in use",
+    /* 1725 MSG_MIRROR_TOO_BIG_FMT */ "%s cannot be listed in the PC partition table (MBR):\nit reaches past block 4294967295 (2 TB)",
+    /* 1726 MSG_MIRROR_CONFLICT_FMT */ "%s cannot be listed in the PC partition table (MBR):\nPC partition MBR%lu uses some of its blocks",
+    /* 1727 MSG_MIRROR_TYPE_FMT */ "%s is listed in the PC partition table (MBR) as\n%s, but has an Amiga filesystem: a PC would take\nit for its own",
+    /* 1728 MSG_PV_MIRROR_TAG */ " +MBR",
+    /* 1729 MSG_PV_MENU_MBRSHARE */ "List in PC Table (MBR)...",
+    /* 1730 MSG_PV_MIRROR_TITLE */ "Partition in the PC table (MBR)",
+    /* 1731 MSG_PV_MIRROR_ON_BODY_FMT */ "List %s in the PC partition table (MBR) as well?\n\nThe same blocks are then entered in block 0's table\nas type %s, so a PC finds the partition too. This\nis meant for a filesystem both sides can read (FAT).\nAmiPart keeps the two entries in step when the\npartition is resized, moved or deleted.\n\nNothing is written before the next Write.",
+    /* 1732 MSG_PV_MIRROR_ON_GADGETS */ "List|Cancel",
+    /* 1733 MSG_PV_MIRROR_OFF_BODY_FMT */ "%s is also listed in the PC partition table (MBR).\n\nTake it out of the PC table? The Amiga partition\nand its data are not touched.\n\nNothing is written before the next Write.",
+    /* 1734 MSG_PV_MIRROR_OFF_GADGETS */ "Remove|Cancel",
+    /* 1735 MSG_PV_MIRROR_NO_MBR */ "This disk has no PC partition table (MBR) beside\nthe RDB. Only a disk that was initialised with\nan MBR (Init RDB: \"Yes (MBR+RDB)\") can list a\npartition in both tables.",
+    /* 1736 MSG_PV_MIRROR_NO_SEL */ "Select an Amiga partition in the list first.",
+    /* 1737 MSG_PV_MIRROR_REFUSED_FMT */ "%s.",
+    /* 1738 MSG_MBRSHARE_USAGE */ "MBRSHARE requires NAME=<drive>; the type is optional (FAT16 FAT32\nFAT32LBA LINUX LINUXSWAP).",
+    /* 1739 MSG_MBRUNSHARE_USAGE */ "MBRUNSHARE requires NAME=<drive>.",
+    /* 1740 MSG_MBRSHARE_NOT_FOUND_FMT */ "No partition named \"%s\" on this disk.",
+    /* 1741 MSG_MBRSHARE_BAD_TYPE */ "MBRSHARE: unknown partition type. Valid: FAT32 FAT32LBA FAT16 LINUX\nLINUXSWAP",
+    /* 1742 MSG_MBRSHARE_NO_MBR */ "MBRSHARE: this disk has no PC partition table (MBR) beside the RDB.\nINIT NEW MBR makes a disk with both.",
+    /* 1743 MSG_MBRSHARE_TYPE_REFUSED_FMT */ "MBRSHARE: %s has an Amiga filesystem and cannot be listed as %s -\na PC would take it for its own. LINUX is allowed.",
+    /* 1744 MSG_MBRSHARE_ALREADY_FMT */ "%s is already listed in the PC partition table (MBR).",
+    /* 1745 MSG_MBRSHARE_NOT_SHARED_FMT */ "%s is not listed in the PC partition table (MBR).",
+    /* 1746 MSG_MBRSHARE_PENDING_FMT */ "%s: will also be listed in the PC partition table (MBR) as %s.",
+    /* 1747 MSG_MBRUNSHARE_PENDING_FMT */ "%s: will be taken out of the PC partition table (MBR).",
+    /* 1748 MSG_MBRSHARE_DONE_FMT */ "%s is now also listed in the PC partition table (MBR) as %s.",
+    /* 1749 MSG_MBRUNSHARE_DONE_FMT */ "%s is no longer listed in the PC partition table (MBR).",
+    /* 1750 MSG_MBRSHARE_CONFIRM_FMT */ "List %s in the PC partition table (MBR) as %s?",
+    /* 1751 MSG_MBRUNSHARE_CONFIRM_FMT */ "Take %s out of the PC partition table (MBR)?",
+    /* 1752 MSG_INFO_MIRROR_NOTE_FMT */ "      also listed in the PC partition table (MBR)%s\n",
+    /* 1753 MSG_INFO_MIRROR_PENDING */ " - not written yet",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

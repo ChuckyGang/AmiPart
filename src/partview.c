@@ -416,7 +416,9 @@ static ULONG lv_render(void)
         }
 
         /* Boot priority - prefix "* " when the partition is bootable. */
-        DP_SNPRINTF(tmp, "%s%ld", (pi->flags & 1) ? "* " : "", (long)pi->boot_pri);
+        DP_SNPRINTF(tmp, "%s%ld%s", (pi->flags & 1) ? "* " : "", (long)pi->boot_pri,
+                    /* also listed in the PC partition table */
+                    pi->mbr_mirror ? GS(MSG_PV_MIRROR_TAG) : "");
         LV_TEXT(LVCOL_BOOT, tmp, strlen(tmp));
     }
 
@@ -595,12 +597,14 @@ static void build_part_list(struct RDBInfo *rdb, WORD sel)
             DP_SNPRINTF(boot, "%s%ld", (pi->flags & 1) ? "*" : "", (long)pi->boot_pri);
 
             snprintf(part_strs[n], sizeof(part_strs[n]),
-                    "%c %-7s %9lu %9lu  %-12s  %9s   %4s",
+                    "%c %-7s %9lu %9lu  %-12s  %9s   %4s%s",
                     ((WORD)n == sel && gui_gt_v39()) ? '>' : ' ',
                     nm,
                     (unsigned long)pi->low_cyl,
                     (unsigned long)pi->high_cyl,
-                    dt, sz, boot);
+                    dt, sz, boot,
+                    /* also listed in the PC partition table */
+                    pi->mbr_mirror ? GS(MSG_PV_MIRROR_TAG) : "");
 
             part_is_mbr[n]    = FALSE;
             part_mbr_slot[n]  = 0;
@@ -621,6 +625,9 @@ static void build_part_list(struct RDBInfo *rdb, WORD sel)
             ULONG lo_cyl, hi_cyl;
             UQUAD bytes;
             if (!mp->present) continue;
+            /* the PC side of an Amiga partition listed in both tables:
+               that partition's row stands for both (tagged below) */
+            if (mp->mirror) continue;
 
             lo_cyl = MBR_LBAToCyl(mp->lba_start, heads, sectors);
             hi_cyl = MBR_LBAToCyl(mp->lba_start + mp->lba_size - 1, heads, sectors);
@@ -868,7 +875,8 @@ static BOOL sel_cyl_range(const struct RDBInfo *rdb, WORD sel,
         ULONG msectors = rdb->sectors > 0 ? rdb->sectors : 1;
         UWORD mi;
         for (mi = 0; mi < MBR_MAX_PARTS; mi++) {
-            if (!s_mbr->parts[mi].present) continue;
+            if (!s_mbr->parts[mi].present ||
+                s_mbr->parts[mi].mirror) continue;   /* mirror: shown as its Amiga partition */
             if (list_pos == sel) {
                 *lo = MBR_LBAToCyl(s_mbr->parts[mi].lba_start, mheads, msectors);
                 *hi = MBR_LBAToCyl(s_mbr->parts[mi].lba_start +
@@ -1254,6 +1262,7 @@ static void draw_map(struct Window *win, struct RDBInfo *rdb, WORD sel,
                 WORD max_c, block_top;
 
                 if (!mp->present) continue;
+                if (mp->mirror) continue;   /* drawn as its Amiga partition */
 
                 {
                     ULONG lo_cyl = MBR_LBAToCyl(mp->lba_start, mheads, msectors);
@@ -1799,7 +1808,8 @@ static void find_free_range(const struct RDBInfo *rdb, ULONG *lo, ULONG *hi)
         ULONG sectors = (rdb->sectors > 0) ? rdb->sectors : 1;
         UWORD k;
         for (k = 0; k < MBR_MAX_PARTS; k++) {
-            if (!s_mbr->parts[k].present) continue;
+            if (!s_mbr->parts[k].present ||
+                s_mbr->parts[k].mirror) continue;   /* mirror: shown as its Amiga partition */
             starts[n] = MBR_LBAToCyl(s_mbr->parts[k].lba_start,
                                       heads, sectors);
             ends[n]   = MBR_LBAToCyl(s_mbr->parts[k].lba_start
@@ -1861,7 +1871,8 @@ static WORD hit_test_mbr_partition(const struct RDBInfo *rdb,
         return -1;
     n = rdb->num_parts;
     for (i = 0; i < MBR_MAX_PARTS; i++) {
-        if (!s_mbr->parts[i].present) continue;
+        if (!s_mbr->parts[i].present ||
+                s_mbr->parts[i].mirror) continue;   /* mirror: shown as its Amiga partition */
         {
             ULONG lo = MBR_LBAToCyl(s_mbr->parts[i].lba_start,
                                      rdb->heads, rdb->sectors);
@@ -2343,6 +2354,8 @@ static struct NewMenu partview_menu_def[] = {
     { NM_ITEM,  "Clear RDB and MBR...",  NULL,         0, 0, NULL },  /* ITEM 28 */
     { NM_ITEM,  NM_BARLABEL,             NULL,         0, 0, NULL },  /* ITEM 29 */
     { NM_ITEM,  "Rescue Lost Partitions...", NULL,     0, 0, NULL },  /* ITEM 30 */
+    { NM_ITEM,  NM_BARLABEL,             NULL,         0, 0, NULL },  /* ITEM 31 */
+    { NM_ITEM,  "List in PC Table (MBR)...", NULL,     0, 0, NULL },  /* ITEM 32 */
     /* Menu 2 - Health: disk diagnostics */
     { NM_TITLE, "Health",                NULL,         0, 0, NULL },
     { NM_ITEM,  "SMART Status",          NULL,         0, 0, NULL },  /* ITEM 0 */
@@ -2402,6 +2415,8 @@ static void localize_partview_menu(void)
         MSG_PV_MENU_CLEAR_RDB,
         -1,                          /* NM_BARLABEL */
         MSG_PV_MENU_RESCUE,
+        -1,                          /* NM_BARLABEL */
+        MSG_PV_MENU_MBRSHARE,
         MSG_PV_MENU_HEALTH,
         MSG_PV_MENU_SMART,
         MSG_PV_MENU_BADBLOCK,
@@ -2791,6 +2806,9 @@ static BOOL pv_do_write(struct Window *win, struct BlockDev *bd,
                 rdb->parts[bd->last_write_fail_part].drive_name,
                 rdb->parts[bd->last_write_fail_part2].drive_name);
             break;
+        case RDBW_MIRROR:
+            RDB_MirrorFailText(bd, rdb, why, sizeof(why));
+            break;
         default:           strncpy(why, GS(MSG_RDBW_UNKNOWN), sizeof(why)-1); break;
         }
         why[sizeof(why)-1] = '\0';
@@ -3005,6 +3023,72 @@ static void warn_past_device_end(struct BlockDev *bd, const struct RDBInfo *rdb,
     }
 }
 
+/* This session's copy of block 0's partition table has just been read:
+   flag the entries that are the PC side of an Amiga partition (they follow
+   that partition and are not shown as rows of their own), and hand the copy
+   to RDB_Write, which works from it and leaves the table it wrote in it. */
+static void pv_adopt_mbr(struct BlockDev *bd, const struct RDBInfo *rdb,
+                         struct MBRInfo *store)
+{
+    if (!store) return;
+    MBR_MarkMirrors(store, rdb);
+    if (bd) bd->mbr_stage = store;
+}
+
+/* Advanced > List in PC Table (MBR): the selected Amiga partition is entered
+   in block 0's partition table as well, on the same blocks - or taken out
+   again.  Only the table in memory changes; Write puts both on the disk and
+   keeps them in step from then on.  TRUE = the table changed. */
+static BOOL pv_toggle_mbr_share(struct Window *win, struct BlockDev *bd,
+                                struct RDBInfo *rdb, WORD sel)
+{
+    static char body[700];
+    char   tn[12], why[200];
+    struct EasyStruct es;
+    struct PartInfo *pi;
+
+    es.es_StructSize   = sizeof(es);
+    es.es_Flags        = 0;
+    es.es_Title        = (UBYTE *)GS(MSG_PV_MIRROR_TITLE);
+    es.es_TextFormat   = (UBYTE *)"%s";      /* names may contain '%' */
+    es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+
+    if (!bd || !rdb || !rdb->valid || sel < 0 || sel >= (WORD)rdb->num_parts) {
+        EasyRequest(win, &es, NULL, (IPTR)GS(MSG_PV_MIRROR_NO_SEL));
+        return FALSE;
+    }
+    pi = &rdb->parts[sel];
+
+    if (pi->mbr_mirror) {
+        DP_SNPRINTF(body, GS(MSG_PV_MIRROR_OFF_BODY_FMT), pi->drive_name);
+        es.es_GadgetFormat = (UBYTE *)GS(MSG_PV_MIRROR_OFF_GADGETS);
+        if (EasyRequest(win, &es, NULL, (IPTR)body) != 1) return FALSE;
+        pi->mbr_mirror = 0;                  /* Write empties the entry */
+        pi->mbr_type   = 0;
+        return TRUE;
+    }
+
+    if (!s_mbr || !s_mbr->valid || rdb->rdb_block_lo < 1) {
+        EasyRequest(win, &es, NULL, (IPTR)GS(MSG_PV_MIRROR_NO_MBR));
+        return FALSE;
+    }
+    MBR_TypeName(MBR_DefaultType(rdb, pi), tn);
+    DP_SNPRINTF(body, GS(MSG_PV_MIRROR_ON_BODY_FMT), pi->drive_name, tn);
+    es.es_GadgetFormat = (UBYTE *)GS(MSG_PV_MIRROR_ON_GADGETS);
+    if (EasyRequest(win, &es, NULL, (IPTR)body) != 1) return FALSE;
+
+    pi->mbr_mirror = PART_MBR_NEW;           /* Write picks a free entry */
+    pi->mbr_type   = 0;
+    if (!RDB_MirrorCheck(bd, rdb, why, sizeof(why))) {
+        pi->mbr_mirror = 0;
+        DP_SNPRINTF(body, GS(MSG_PV_MIRROR_REFUSED_FMT), why);
+        es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+        EasyRequest(win, &es, NULL, (IPTR)body);
+        return FALSE;
+    }
+    return TRUE;
+}
+
 /* A PC partition table that still lists a partition on the blocks of an
    Amiga partition (a disk that was FAT, then got an RDB beside the old
    table: block 0 untouched, RDSK at block 1+).  Any PC mounts the old FAT
@@ -3055,6 +3139,7 @@ static BOOL warn_mbr_overlap(struct BlockDev *bd, const struct RDBInfo *rdb,
         es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
         EasyRequest(NULL, &es, NULL);
         MBR_Read(bd, mbr);            /* show what is really there */
+        MBR_MarkMirrors(mbr, rdb);
         return FALSE;
     }
     return TRUE;
@@ -3106,6 +3191,7 @@ static void pv_reload(struct BlockDev *bd, struct RDBInfo *rdb,
             rdb->allow_truncated_write = TRUE;
         fill_geometry_if_no_rdb(bd, rdb);
         if (MBR_Read(bd, mbr_store)) s_mbr = mbr_store;
+        pv_adopt_mbr(bd, rdb, mbr_store);
     }
     s_unmount_count = 0;
     s_fs_ahead      = FALSE;
@@ -3342,6 +3428,7 @@ BOOL partview_run(const char *devname, ULONG unit)
         /* Read MBR (non-fatal - just leaves mbr_store.valid = FALSE). */
         if (MBR_Read(bd, &mbr_store))
             s_mbr = &mbr_store;
+        pv_adopt_mbr(bd, rdb, &mbr_store);
         warn_past_device_end(bd, rdb, s_mbr);
         if (s_mbr) warn_mbr_overlap(bd, rdb, s_mbr);
     }
@@ -3706,6 +3793,15 @@ BOOL partview_run(const char *devname, ULONG unit)
                                 EasyRequest(win, &es, NULL);
                             }
                         }
+                        else if (MENUNUM(mcode) == 1 && ITEMNUM(mcode) == 32) {
+                            if (pv_toggle_mbr_share(win, bd, rdb, sel)) {
+                                dirty = TRUE;
+                                refresh_listview(win, lv_gad, rdb, sel);
+                                draw_static(win, devname, unit, rdb, (bd ? bd->disk_brand : ""),
+                                            ix, iy, iw, bx, by, bw, bh,
+                                            hx, hy, hw, sel, lastdisk_gad, lastlun_gad);
+                            }
+                        }
                         else if (MENUNUM(mcode) == 1 && ITEMNUM(mcode) == 18) {
                             offer_add_mbr_part(win, bd, s_mbr, rdb);
                             refresh_listview(win, lv_gad, rdb, sel);
@@ -4007,7 +4103,8 @@ BOOL partview_run(const char *devname, ULONG unit)
                                 if (s_mbr && s_mbr->valid) {
                                     UWORD kmb;
                                     for (kmb = 0; kmb < MBR_MAX_PARTS; kmb++) {
-                                        if (!s_mbr->parts[kmb].present) continue;
+                                        if (!s_mbr->parts[kmb].present ||
+                s_mbr->parts[kmb].mirror) continue;   /* mirror: shown as its Amiga partition */
                                         {
                                             ULONG mlo = MBR_LBAToCyl(s_mbr->parts[kmb].lba_start,
                                                                        rdb->heads, rdb->sectors);

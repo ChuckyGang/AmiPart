@@ -32,7 +32,7 @@ CLI = os.path.join(ROOT, "host", "amipart")
 
 # Menu layout of the main window: number of entries per menu.  Entries
 # that are separator bars are skipped by the GUI itself.
-MENUS = {0: 3, 1: 31, 2: 7, 3: 11}
+MENUS = {0: 3, 1: 33, 2: 7, 3: 11}
 
 fails = 0
 
@@ -288,6 +288,53 @@ def main():
         check("add filesystem: a file from disk replaces the built-in (older version)",
               rc == 0 and "PFS\\3     v18.5" in info and bytes(old[:400]) in img
               and builtin[:400] not in img, out[-600:] + info[-300:])
+
+        # ---- one partition in both tables (MBR + RDB) ----------------------
+        # Advanced > List in PC Table (MBR): same image as CLI MBRSHARE; the
+        # entry then follows the partition (delete in the GUI removes it).
+        mb = os.path.join(d, "mb.hdf")
+        for a in ("CREATE SIZE=200M", "INIT=NEWMBR FORCE",
+                  "ADDPART NAME=DH0 LOW=2 HIGH=100 TYPE=DOS3 FORCE",
+                  "ADDPART NAME=DH1 LOW=101 HIGH=300 TYPE=FAT1 FORCE"):
+            r = cli(mb, a)
+            if r.returncode != 0:
+                sys.exit("cannot build the MBR test image: " + a + r.stdout)
+        shutil.copy(mb, os.path.join(d, "t.hdf"))
+        shutil.copy(mb, os.path.join(d, "c.hdf"))
+        rc, out = gui(d, open_image("t.hdf") + [
+            "lvrow 1 1", "menu 1 32",                  # select DH1, List in PC Table
+            "expect List DH1", "gadid 1", "dump",
+            "gadid 7", "expect Write partition table", "gadid 1", "dump"])
+        r = cli(os.path.join(d, "c.hdf"), "MBRSHARE NAME=DH1 FORCE")
+        info = cli(os.path.join(d, "t.hdf"), "INFO").stdout
+        check("list in PC table + write: same image as CLI MBRSHARE",
+              rc == 0 and r.returncode == 0 and "SHARED WITH DH1" in info
+              and same(os.path.join(d, "t.hdf"), os.path.join(d, "c.hdf")),
+              out[-900:] + info[-300:])
+        check("shared partition: one row, tagged, no MBR row of its own",
+              "+MBR" in out and "MBR1" not in out.split("Write partition table")[-1],
+              out[-900:])
+        shutil.copy(os.path.join(d, "t.hdf"), os.path.join(d, "s.hdf"))
+        rc, out = gui(d, open_image("t.hdf") + [
+            "dump", "lvrow 1 1", "gadid 5", "expect Delete", "gadid 1",
+            "gadid 7", "expect Write partition table", "gadid 1"])
+        info = cli(os.path.join(d, "t.hdf"), "INFO").stdout
+        check("delete a shared partition: its MBR entry goes with it, no requester on open",
+              rc == 0 and "MBR partitions: 0" in info and "DH1" not in info
+              and "Old PC partition table" not in out, out[-600:] + info[-300:])
+        shutil.copy(os.path.join(d, "s.hdf"), os.path.join(d, "t.hdf"))
+        rc, out = gui(d, open_image("t.hdf") + [
+            "lvrow 1 1", "menu 1 32", "expect Take it out", "gadid 1",
+            "gadid 7", "expect Write partition table", "gadid 1"])
+        info = cli(os.path.join(d, "t.hdf"), "INFO").stdout
+        check("take a shared partition out of the PC table: partition stays",
+              rc == 0 and "MBR partitions: 0" in info and "DH1" in info,
+              out[-600:] + info[-300:])
+        shutil.copy(base, os.path.join(d, "t.hdf"))
+        rc, out = gui(d, open_image("t.hdf") + [
+            "lvrow 1 1", "menu 1 32", "expect no PC partition table", "gadid 1"])
+        check("list in PC table on a disk without MBR: refused, image untouched",
+              rc == 0 and same(os.path.join(d, "t.hdf"), base), out[-600:])
 
         # ---- every menu entry opens --------------------------------------
         bad = []

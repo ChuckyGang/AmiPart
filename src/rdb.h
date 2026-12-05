@@ -57,6 +57,7 @@ typedef unsigned long long UQUAD;
 #define BD_DEVICE   0
 #define BD_FILE     1
 
+struct MBRInfo;
 struct BlockDev {
     struct MsgPort  *port;          /* NULL when backend == BD_FILE */
     struct IOExtTD   iotd;          /* unused when backend == BD_FILE */
@@ -91,6 +92,13 @@ struct BlockDev {
     UBYTE            last_write_fail;     /* RDBW_* reason of the last RDB_Write FALSE */
     UWORD            last_write_fail_part; /* partition index for RDBW_RANGE / RDBW_OVERLAP */
     UWORD            last_write_fail_part2;/* second partition for RDBW_OVERLAP */
+    UBYTE            last_mirror_fail;    /* MBRM_* for RDBW_MIRROR            */
+    /* The owner's in-memory copy of block 0's partition table (GUI, script
+       engine), or NULL.  When it is valid RDB_Write works from it instead of
+       reading block 0 again, and leaves the table it wrote in it - so the
+       owner's copy never goes stale and entries it has queued (INIT NEW MBR
+       + ADDMBR) are part of the same write. */
+    struct MBRInfo  *mbr_stage;
     UBYTE            rd_pref;             /* read path that worked last: 0 none, 1 HD_SCSICMD, 2 TD_READ64, 3 CMD_READ */
     UBYTE            nsd_read64;          /* driver advertises NSCMD_TD_READ64  (0xC000): use it instead of TD_READ64  */
     UBYTE            nsd_write64;         /* driver advertises NSCMD_TD_WRITE64 (0xC001): use it instead of TD_WRITE64 */
@@ -214,7 +222,16 @@ struct PartInfo {
     UBYTE is_new;          /* created this session, never written yet: RDB_Write
                               clears a $FFFFFFFF boot-block ID (see
                               wipe_new_boot_blocks) and then resets this */
+    UBYTE mbr_mirror;      /* the partition is ALSO listed in the PC partition
+                              table (MBR) of block 0, on the same blocks:
+                              0 = no, 1-4 = MBR slot, PART_MBR_NEW = wanted,
+                              RDB_Write picks a free slot.  Set by RDB_Read
+                              from block 0; RDB_Write keeps the entry in step
+                              (see mbr.h MBR_PlanMirrors). */
+    UBYTE mbr_type;        /* MBR type byte of that entry; 0 = derive it
+                              from the DosType and size */
 };
+#define PART_MBR_NEW 0xFF
 
 struct FSInfo {
     ULONG block_num;
@@ -271,6 +288,10 @@ struct RDBInfo {
        RDB_Write puts the empty MBR on block 0 together with the new table and
        clears this - nothing on the disk changes before the user's Write. */
     BOOL  mbr_init_pending;
+    /* MBR slots (bit 0 = MBR1) that were the mirror of a partition when the
+       table was read or last written.  A slot no partition claims any more
+       (partition deleted, sharing switched off) is emptied by RDB_Write. */
+    UBYTE mbr_mirror_slots;
     /* Round-trip fidelity for a table that was READ from a disk.  The first
        RDB_KEEP_BYTES of the RDSK and of every PART and FSHD block are kept
        as read; RDB_Write starts each block from that copy and changes only
@@ -327,6 +348,20 @@ ULONG RDB_LayoutLastBlock(const struct RDBInfo *rdb);
                               (last_overflow_mbr) into a PC partition    */
 #define RDBW_NOMEM     7
 #define RDBW_IO        8   /* a block write or verify failed             */
+#define RDBW_MIRROR    9   /* a partition that is also listed in the MBR
+                              cannot be written there: bd->last_mirror_fail
+                              (MBRM_*), last_write_fail_part, and for a
+                              conflict last_overflow_mbr = the PC partition */
+/* Localized reason for RDBW_MIRROR, one sentence without a newline at the
+   end.  Shared by RDB_WriteFailText and the GUI's Write requester. */
+void RDB_MirrorFailText(const struct BlockDev *bd, const struct RDBInfo *rdb,
+                        char *out, ULONG outsz);
+/* Can the partitions that are to be listed in the MBR as well (PartInfo.
+   mbr_mirror) be written there, as the table is in memory now?  The check
+   RDB_Write makes, for use right after an edit; FALSE with the reason in
+   why (as RDB_MirrorFailText). */
+BOOL RDB_MirrorCheck(struct BlockDev *bd, const struct RDBInfo *rdb,
+                     char *why, ULONG whysz);
 
 /* Cylinder count the RDB would need to cover the whole device while
    keeping its own heads/sectors (the CLI NEWGEO rule).  Returns TRUE when

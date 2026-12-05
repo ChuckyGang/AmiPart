@@ -79,7 +79,8 @@ extern struct DosLibrary *DOSBase;
     "ADDMBR/S,DELMBR/S,MBRTYPE/K,STARTCYL/K,ENDCYL/K,ACTIVE/S,"    \
     "SHRINKINFO/K,SHRINK/K,PARTOUT/K,PARTIN/K,PARTCLONE/K,TO/K,"   \
     "TODEV/K,DELDIR/K,COPYDISK/S,BADBLOCKS/S,SAFE/S,"                \
-    "RESCUE/S,DEEP/S,WRITE/S,FNSIZE/K"
+    "RESCUE/S,DEEP/S,WRITE/S,FNSIZE/K,"                             \
+    "MBRSHARE/S,MBRUNSHARE/S"
 
 enum {
     ARG_LISTDEV = 0,
@@ -146,6 +147,8 @@ enum {
     ARG_DEEP,
     ARG_WRITE,
     ARG_FNSIZE,
+    ARG_MBRSHARE,
+    ARG_MBRUNSHARE,
     ARG_COUNT
 };
 
@@ -1489,6 +1492,9 @@ restoreext_done:
 /* ADDPART - add one partition, then write RDB                        */
 /* ------------------------------------------------------------------ */
 
+/* ADDPART ... MBRSHARE (set by the dispatcher) */
+static BOOL s_addpart_mbrshare = FALSE;
+
 static LONG cmd_addpart(const char *devname, ULONG unit, BOOL force,
                         const char *name_s,    const char *low_s,
                         const char *high_s,    const char *type_s,
@@ -1673,6 +1679,9 @@ static LONG cmd_addpart(const char *devname, ULONG unit, BOOL force,
     pi->block_size    = 512;
     pi->sectors_per_block = blocksize / 512;
     if (pi->sectors_per_block == 0) pi->sectors_per_block = 1;
+    /* MBRSHARE: also listed in the PC partition table; written with the
+       table (refused there, before anything is written, if it cannot be) */
+    if (s_addpart_mbrshare) pi->mbr_mirror = PART_MBR_NEW;
     s_rdb->num_parts++;
 
     {
@@ -2997,6 +3006,108 @@ static LONG cmd_zeropart(const char *devname, ULONG unit, BOOL force,
 /* DELPART - delete a partition by name, then write RDB               */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* MBRSHARE / MBRUNSHARE NAME=<drive> [MBRTYPE=<t>]                    */
+/* List an Amiga partition in the PC partition table as well (same     */
+/* blocks), or take it out again.  RDB_Write keeps the two in step.    */
+/* ------------------------------------------------------------------ */
+
+static LONG cmd_mbrshare(const char *devname, ULONG unit, BOOL force,
+                         const char *name_s, const char *type_s, BOOL on)
+{
+    struct BlockDev *bd;
+    struct PartInfo *pi = NULL;
+    char   name[32], tn[12];
+    UWORD  nlen, i;
+    UBYTE  type = 0;
+    LONG   rc;
+
+    if (!name_s || !name_s[0]) {
+        cli_puts(GS(on ? MSG_MBRSHARE_USAGE : MSG_MBRUNSHARE_USAGE));
+        cli_puts("\n");
+        return RETURN_WARN;
+    }
+    strncpy(name, name_s, 30); name[30] = '\0';
+    nlen = (UWORD)strlen(name);
+    if (nlen > 0 && name[nlen - 1] == ':') name[--nlen] = '\0';
+    if (on && type_s && type_s[0]) {
+        type = MBR_ParseType(type_s);
+        if (type == MBRT_EMPTY) {
+            cli_puts(GS(MSG_MBRSHARE_BAD_TYPE)); cli_puts("\n");
+            return RETURN_WARN;
+        }
+    }
+
+    DP_SNPRINTF(outbuf, GS(MSG_CLI_OPENING), devname, unit);
+    cli_puts(outbuf);
+    bd = cli_open_target(devname, unit);
+    if (!bd) return RETURN_ERROR;
+
+    memset(s_rdb, 0, sizeof(*s_rdb));
+    if (!cli_read_rdb(bd, s_rdb) || !s_rdb->valid) {
+        cli_puts(GS(MSG_CLI_ERR_NO_RDB_FOUND));
+        BlockDev_Close(bd); return RETURN_ERROR;
+    }
+    for (i = 0; i < s_rdb->num_parts; i++)
+        if (str_eq_ci(s_rdb->parts[i].drive_name, name)) {
+            pi = &s_rdb->parts[i];
+            break;
+        }
+    rc = RETURN_ERROR;
+    if (!pi) {
+        DP_SNPRINTF(outbuf, GS(MSG_MBRSHARE_NOT_FOUND_FMT), name);
+        cli_puts(outbuf); cli_puts("\n");
+    } else if (!on && !pi->mbr_mirror) {
+        DP_SNPRINTF(outbuf, GS(MSG_MBRSHARE_NOT_SHARED_FMT), pi->drive_name);
+        cli_puts(outbuf); cli_puts("\n");
+        rc = RETURN_OK;
+    } else if (on && pi->mbr_mirror && (!type || type == pi->mbr_type)) {
+        DP_SNPRINTF(outbuf, GS(MSG_MBRSHARE_ALREADY_FMT), pi->drive_name);
+        cli_puts(outbuf); cli_puts("\n");
+        rc = RETURN_OK;
+    } else if (on && type && !MBR_MirrorTypeOK(type, pi->dos_type)) {
+        MBR_TypeName(type, tn);
+        DP_SNPRINTF(outbuf, GS(MSG_MBRSHARE_TYPE_REFUSED_FMT),
+                    pi->drive_name, tn);
+        cli_puts(outbuf); cli_puts("\n");
+    } else {
+        static char why[200];
+        if (on) {
+            if (!pi->mbr_mirror) pi->mbr_mirror = PART_MBR_NEW;
+            pi->mbr_type = type;         /* 0: derived from DosType and size */
+        } else {
+            pi->mbr_mirror = 0;
+            pi->mbr_type   = 0;
+        }
+        MBR_TypeName(type ? type : MBR_DefaultType(s_rdb, pi), tn);
+        if (on && !RDB_MirrorCheck(bd, s_rdb, why, sizeof(why))) {
+            cli_puts(why); cli_puts("\n");
+        } else {
+            if (on) DP_SNPRINTF(outbuf, GS(MSG_MBRSHARE_CONFIRM_FMT),
+                                pi->drive_name, tn);
+            else    DP_SNPRINTF(outbuf, GS(MSG_MBRUNSHARE_CONFIRM_FMT),
+                                pi->drive_name);
+            if (!ask_yn(outbuf, force)) {
+                cli_puts(GS(MSG_CLI_ABORTED_NO_CHANGES));
+                RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RC_DECLINED;
+            }
+            cli_puts(GS(MSG_CLI_WRITING_RDB));
+            rc = cli_write_rdb(bd, s_rdb) ? RETURN_OK : RETURN_ERROR;
+            cli_puts(rc == RETURN_OK ? GS(MSG_CLI_OK) : GS(MSG_CLI_FAILED));
+            if (rc == RETURN_OK) {
+                if (on) DP_SNPRINTF(outbuf, GS(MSG_MBRSHARE_DONE_FMT),
+                                    pi->drive_name, tn);
+                else    DP_SNPRINTF(outbuf, GS(MSG_MBRUNSHARE_DONE_FMT),
+                                    pi->drive_name);
+                cli_puts(outbuf); cli_puts("\n");
+            }
+        }
+    }
+    RDB_FreeCode(s_rdb);
+    BlockDev_Close(bd);
+    return rc;
+}
+
 static LONG cmd_delpart(const char *devname, ULONG unit, BOOL force,
                         const char *name_s)
 {
@@ -3968,6 +4079,7 @@ LONG cli_run(void)
         !args[ARG_IMAGEOUT] && !args[ARG_IMAGEIN] &&
         (!args[ARG_GROW] || lone_word) &&
         !args[ARG_ZEROPART] && !args[ARG_ADDMBR] && !args[ARG_DELMBR] &&
+        !args[ARG_MBRSHARE] && !args[ARG_MBRUNSHARE] &&
         !args[ARG_CLEARRDB] &&
         !args[ARG_SHRINKINFO] && !args[ARG_SHRINK] &&
         !args[ARG_PARTOUT] && !args[ARG_PARTIN] && !args[ARG_PARTCLONE] &&
@@ -4087,6 +4199,7 @@ LONG cli_run(void)
          args[ARG_DELPART]   || args[ARG_CHECK]   ||
          args[ARG_IMAGEOUT]  || args[ARG_IMAGEIN]  || args[ARG_GROW] ||
          args[ARG_ZEROPART]  || args[ARG_ADDMBR]  || args[ARG_DELMBR] ||
+         args[ARG_MBRSHARE]  || args[ARG_MBRUNSHARE] ||
          args[ARG_SHRINKINFO] || args[ARG_SHRINK] ||
          args[ARG_PARTOUT] || args[ARG_PARTIN] || args[ARG_PARTCLONE] ||
          args[ARG_COPYDISK] || args[ARG_BADBLOCKS] || args[ARG_MOUNTLIST] ||
@@ -4130,6 +4243,7 @@ LONG cli_run(void)
                                (const char *)args[ARG_STACKSIZE]);
 
             if (rc == RETURN_OK && args[ARG_ADDPART])
+                s_addpart_mbrshare = (BOOL)(args[ARG_MBRSHARE] != 0),
                 rc = cmd_addpart(devname, unit, force,
                                  (const char *)args[ARG_NAME],
                                  (const char *)args[ARG_LOW],
@@ -4231,6 +4345,16 @@ LONG cli_run(void)
             if (rc == RETURN_OK && args[ARG_DELMBR])
                 rc = cmd_delmbr(devname, unit, force,
                                 (const char *)args[ARG_NAME]);
+
+            /* MBRSHARE beside ADDPART is that command's switch */
+            if (rc == RETURN_OK && args[ARG_MBRSHARE] && !args[ARG_ADDPART])
+                rc = cmd_mbrshare(devname, unit, force,
+                                  (const char *)args[ARG_NAME],
+                                  (const char *)args[ARG_MBRTYPE], TRUE);
+
+            if (rc == RETURN_OK && args[ARG_MBRUNSHARE])
+                rc = cmd_mbrshare(devname, unit, force,
+                                  (const char *)args[ARG_NAME], NULL, FALSE);
         }
     }
 

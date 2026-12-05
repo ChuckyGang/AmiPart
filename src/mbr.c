@@ -297,6 +297,14 @@ static BOOL mbr_part_range(const struct MBRPart *mp, UQUAD *first, UQUAD *end)
     return TRUE;
 }
 
+/* The same for a PC partition that is in the way of Amiga partitions: a
+   mirror entry follows its own partition and never is. */
+static BOOL mbr_obstacle_range(const struct MBRPart *mp, UQUAD *first, UQUAD *end)
+{
+    if (mp->mirror) return FALSE;
+    return mbr_part_range(mp, first, end);
+}
+
 WORD MBR_FindOverlap(const struct MBRInfo *mbr, UQUAD start, UQUAD end,
                      UQUAD old_start, UQUAD old_end)
 {
@@ -307,7 +315,7 @@ WORD MBR_FindOverlap(const struct MBRInfo *mbr, UQUAD start, UQUAD end,
     if (!mbr || !mbr->valid || end <= start) return -1;
     for (i = 0; i < MBR_MAX_PARTS; i++) {
         UQUAD s, e;
-        if (!mbr_part_range(&mbr->parts[i], &s, &e)) continue;
+        if (!mbr_obstacle_range(&mbr->parts[i], &s, &e)) continue;
         if (!(start < e && s < end)) continue;
         if (old_end > old_start && old_start < e && s < old_end) continue;
         if (best < 0 || s < best_s) { best = (WORD)i; best_s = s; }
@@ -341,7 +349,7 @@ void MBR_PartBounds(const struct MBRInfo *mbr, const struct RDBInfo *rdb,
     for (i = 0; i < MBR_MAX_PARTS; i++) {
         UQUAD s, e;
         ULONG lo, after;
-        if (!mbr_part_range(&mbr->parts[i], &s, &e)) continue;
+        if (!mbr_obstacle_range(&mbr->parts[i], &s, &e)) continue;
         MBR_PartCyls(&mbr->parts[i], cb, &lo, NULL, &after);
         if (e <= ps) {                       /* PC partition below */
             if (left_end && after > *left_end) *left_end = after;
@@ -399,6 +407,7 @@ ULONG MBR_CylAfterAll(const struct MBRInfo *mbr, const struct RDBInfo *rdb,
     for (i = 0; i < MBR_MAX_PARTS; i++) {
         ULONG after;
         if (!mbr->parts[i].present || mbr->parts[i].lba_size == 0) continue;
+        if (mbr->parts[i].mirror) continue;
         MBR_PartCyls(&mbr->parts[i], cb, NULL, NULL, &after);
         if (after > cyl) cyl = after;
     }
@@ -519,9 +528,198 @@ WORD MBR_PartMirrorsRDB(const struct MBRPart *mp, const struct RDBInfo *rdb)
 
 BOOL MBR_PartIsStale(const struct MBRPart *mp, const struct RDBInfo *rdb)
 {
+    if (mp && mp->mirror) return FALSE;      /* follows its partition */
     if (MBR_PartOnRDBBlocks(mp, rdb)) return TRUE;
     return (BOOL)(MBR_PartOverlapsRDB(mp, rdb) >= 0 &&
                   MBR_PartMirrorsRDB(mp, rdb) < 0);
+}
+
+/* ------------------------------------------------------------------ */
+/* One partition in both tables                                        */
+/* ------------------------------------------------------------------ */
+
+BOOL MBR_MirrorTypeOK(UBYTE type, ULONG dos_type)
+{
+    return (BOOL)!(mbr_type_is_pc_fs(type) && dostype_is_amiga_fs(dos_type));
+}
+
+UBYTE MBR_DefaultType(const struct RDBInfo *rdb, const struct PartInfo *pi)
+{
+    ULONG id = pi->dos_type & 0xFFFFFF00UL;
+    if (id == 0x46415400UL ||           /* FAT */
+        id == 0x4D534400UL ||           /* MSD (CrossDOS) */
+        id == 0x4D534800UL) {           /* MSH */
+        UQUAD blocks = RDB_PartEndBlock(rdb, pi) - RDB_PartStartBlock(rdb, pi);
+        return (UBYTE)(blocks > 0x400000ULL ? MBRT_FAT32LBA : MBRT_FAT16);
+    }
+    return MBRT_LINUX;
+}
+
+void MBR_LinkMirrors(struct MBRInfo *mbr, struct RDBInfo *rdb)
+{
+    UWORD i;
+    if (!rdb) return;
+    rdb->mbr_mirror_slots = 0;
+    for (i = 0; i < rdb->num_parts && i < MAX_PARTITIONS; i++) {
+        rdb->parts[i].mbr_mirror = 0;
+        rdb->parts[i].mbr_type   = 0;
+    }
+    if (!mbr) return;
+    for (i = 0; i < MBR_MAX_PARTS; i++) mbr->parts[i].mirror = FALSE;
+    if (!mbr->valid || !rdb->valid) return;
+    for (i = 0; i < MBR_MAX_PARTS; i++) {
+        WORD p = MBR_PartMirrorsRDB(&mbr->parts[i], rdb);
+        if (p < 0 || mbr->parts[i].past_end) continue;
+        if (rdb->parts[p].mbr_mirror) continue;      /* listed twice: first wins */
+        rdb->parts[p].mbr_mirror = (UBYTE)(i + 1);
+        rdb->parts[p].mbr_type   = mbr->parts[i].type;
+        rdb->mbr_mirror_slots   |= (UBYTE)(1 << i);
+        mbr->parts[i].mirror     = TRUE;
+    }
+}
+
+void MBR_MarkMirrors(struct MBRInfo *mbr, const struct RDBInfo *rdb)
+{
+    UWORD i;
+    if (!mbr) return;
+    for (i = 0; i < MBR_MAX_PARTS; i++) mbr->parts[i].mirror = FALSE;
+    if (!mbr->valid || !rdb || !rdb->valid) return;
+    for (i = 0; i < rdb->num_parts && i < MAX_PARTITIONS; i++) {
+        UBYTE m = rdb->parts[i].mbr_mirror;
+        if (m >= 1 && m <= MBR_MAX_PARTS && mbr->parts[m - 1].present)
+            mbr->parts[m - 1].mirror = TRUE;
+    }
+}
+
+void MBR_UnlinkSlot(struct MBRInfo *mbr, struct RDBInfo *rdb, UBYTE slot)
+{
+    UWORD i;
+    if (slot >= MBR_MAX_PARTS) return;
+    if (mbr) mbr->parts[slot].mirror = FALSE;
+    if (!rdb) return;
+    rdb->mbr_mirror_slots &= (UBYTE)~(1 << slot);
+    for (i = 0; i < rdb->num_parts && i < MAX_PARTITIONS; i++)
+        if (rdb->parts[i].mbr_mirror == slot + 1) {
+            rdb->parts[i].mbr_mirror = 0;
+            rdb->parts[i].mbr_type   = 0;
+        }
+}
+
+BOOL MBR_HasMirrorWork(const struct RDBInfo *rdb)
+{
+    UWORD i;
+    if (!rdb || !rdb->valid) return FALSE;
+    if (rdb->mbr_mirror_slots) return TRUE;
+    for (i = 0; i < rdb->num_parts && i < MAX_PARTITIONS; i++)
+        if (rdb->parts[i].mbr_mirror) return TRUE;
+    return FALSE;
+}
+
+int MBR_PlanMirrors(const struct MBRInfo *base, const struct RDBInfo *rdb,
+                    struct MBRInfo *out, UBYTE *assign,
+                    UWORD *bad_part, UBYTE *bad_slot)
+{
+    UBYTE claimed = 0, released;
+    UWORD i, n;
+    UBYTE k;
+
+    if (bad_part) *bad_part = 0;
+    if (bad_slot) *bad_slot = 0;
+    if (!base || !rdb || !out || !assign) return MBRM_NO_MBR;
+    n = rdb->num_parts < MAX_PARTITIONS ? rdb->num_parts : MAX_PARTITIONS;
+    memset(assign, 0, MAX_PARTITIONS);
+    *out = *base;
+    for (k = 0; k < MBR_MAX_PARTS; k++) out->parts[k].mirror = FALSE;
+
+    /* partitions that already have their entry keep its slot */
+    for (i = 0; i < n; i++) {
+        UBYTE m = rdb->parts[i].mbr_mirror;
+        if (m == 0) continue;
+        if (m <= MBR_MAX_PARTS && !(claimed & (1 << (m - 1)))) {
+            claimed  |= (UBYTE)(1 << (m - 1));
+            assign[i] = m;
+        } else {
+            assign[i] = PART_MBR_NEW;     /* new, or a copy of a shared one */
+        }
+    }
+    if (claimed == 0 && rdb->mbr_mirror_slots == 0) {
+        for (i = 0; i < n; i++) if (assign[i]) break;
+        if (i == n) return MBRM_OK;                  /* nothing shared */
+    }
+    if (!base->valid) {
+        for (i = 0; i < n; i++)
+            if (assign[i]) { if (bad_part) *bad_part = i; return MBRM_NO_MBR; }
+        return MBRM_OK;       /* only entries to take out, and no table left */
+    }
+
+    /* entries whose partition is gone, or no longer shared */
+    released = (UBYTE)(rdb->mbr_mirror_slots & ~claimed);
+    for (k = 0; k < MBR_MAX_PARTS; k++) {
+        if (!(released & (1 << k))) continue;
+        memset(&out->parts[k], 0, sizeof(out->parts[k]));
+        snprintf(out->parts[k].name, sizeof(out->parts[k].name), "MBR%u", k + 1);
+    }
+    /* a kept slot is taken even if block 0 no longer has the entry */
+    for (k = 0; k < MBR_MAX_PARTS; k++)
+        if (claimed & (1 << k)) out->parts[k].mirror = TRUE;
+
+    for (i = 0; i < n; i++) {
+        const struct PartInfo *pi = &rdb->parts[i];
+        struct MBRPart *mp;
+        UQUAD s, e;
+        UBYTE type;
+
+        if (!assign[i]) continue;
+        if (assign[i] == PART_MBR_NEW) {
+            for (k = 0; k < MBR_MAX_PARTS; k++)
+                if (!out->parts[k].present && !out->parts[k].mirror) break;
+            if (k == MBR_MAX_PARTS) {
+                if (bad_part) *bad_part = i;
+                return MBRM_NO_SLOT;
+            }
+            assign[i] = (UBYTE)(k + 1);
+            out->parts[k].active = FALSE;
+        }
+        k  = (UBYTE)(assign[i] - 1);
+        mp = &out->parts[k];
+        s  = RDB_PartStartBlock(rdb, pi);
+        e  = RDB_PartEndBlock(rdb, pi);              /* first block after */
+        if (e <= s || s == 0 || e > 0x100000000ULL) {
+            if (bad_part) *bad_part = i;
+            return MBRM_TOO_BIG;
+        }
+        type = pi->mbr_type ? pi->mbr_type : MBR_DefaultType(rdb, pi);
+        if (!MBR_MirrorTypeOK(type, pi->dos_type)) {
+            if (bad_part) *bad_part = i;
+            return MBRM_TYPE;
+        }
+        if (!mp->present) mp->active = FALSE;
+        mp->present   = TRUE;
+        mp->type      = type;
+        mp->lba_start = (ULONG)s;
+        mp->lba_size  = (ULONG)(e - s);
+        mp->past_end  = FALSE;
+        mp->mirror    = TRUE;
+        snprintf(mp->name, sizeof(mp->name), "MBR%u", k + 1);
+    }
+
+    /* no shared partition may lie on a real PC partition */
+    for (i = 0; i < n; i++) {
+        UQUAD s, e;
+        if (!assign[i]) continue;
+        s = RDB_PartStartBlock(rdb, &rdb->parts[i]);
+        e = RDB_PartEndBlock(rdb, &rdb->parts[i]);
+        for (k = 0; k < MBR_MAX_PARTS; k++) {
+            UQUAD ms, me;
+            if (!mbr_obstacle_range(&out->parts[k], &ms, &me)) continue;
+            if (s < me && ms < e) {
+                if (bad_part) *bad_part = i;
+                if (bad_slot) *bad_slot = k;
+                return MBRM_CONFLICT;
+            }
+        }
+    }
+    return MBRM_OK;
 }
 
 UBYTE MBR_OverlapMask(const struct MBRInfo *mbr, const struct RDBInfo *rdb)
@@ -620,6 +818,9 @@ BOOL MBR_RangeConflicts(ULONG lo, ULONG hi, const struct RDBInfo *rdb,
             ULONG olo, ohi;
             if (i == (UWORD)own_slot) continue;
             if (!mbr->parts[i].present) continue;
+            /* a mirror entry: its partition was checked above, where it
+               is NOW in the table */
+            if (mbr->parts[i].mirror) continue;
             olo = MBR_LBAToCyl(mbr->parts[i].lba_start, heads, sectors);
             /* last cylinder in 64 bits: a past-the-end entry must not wrap */
             MBR_PartCyls(&mbr->parts[i], (UQUAD)heads * sectors, NULL, &ohi, NULL);

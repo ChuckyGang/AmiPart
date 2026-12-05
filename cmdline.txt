@@ -336,7 +336,7 @@ RESTOREEXT <file>
 ADDPART NAME=<n> LOW=<cyl|START|NEXT|size> HIGH=<cyl|END|+size>
          [TYPE=<dostype>] [BOOTPRI=<n>] [BOOTABLE] [ENFORCESIZE]
          [BLOCKSIZE=<n>] [VOLNAME=<label>] [DELDIR=<blocks>]
-         [FNSIZE=<n>] [SAFE]
+         [FNSIZE=<n>] [SAFE] [MBRSHARE]
   Add a partition to the existing RDB, then ask Y/N before writing.
   FORCE skips the write question.  See SCRIPT COMMANDS for full
   description of LOW/HIGH/TYPE/BLOCKSIZE syntax.
@@ -520,6 +520,15 @@ CHECK
 VERIFY <file> / VERIFYEXT <file>
   Compare the RDB on disk with a BACKUP / BACKUPEXT file.  Read-only.
 
+MBRSHARE NAME=<drive> [MBRTYPE=<t>]
+MBRUNSHARE NAME=<drive>
+  List an Amiga partition in the PC partition table (MBR) as well, on the
+  same blocks, or take it out again - see MBRSHARE under the script
+  commands.  Both tables are written at once, after a Y/N question (FORCE
+  answers Y).  ADDPART ... MBRSHARE does it for a new partition.  From
+  then on every command that changes the partition (GROW, SHRINK,
+  DELPART...) keeps the MBR entry in step.
+
 ADDMBR MBRTYPE=<t> STARTCYL=<cyl> ENDCYL=<cyl|+size> [ACTIVE]
 DELMBR NAME=<MBR1..MBR4>
   Add or remove a PC partition on a combined MBR+RDB disk (INIT=NEWMBR
@@ -692,6 +701,24 @@ INIT NEWGEO
 DELPART NAME=<drive>
   Remove a partition from the table in memory (committed by WRITE).
 
+MBRSHARE NAME=<drive> [TYPE=<t>]
+MBRUNSHARE NAME=<drive>
+  One partition in both tables.  MBRSHARE lists an Amiga partition in the
+  PC partition table (MBR) as well, on exactly its blocks, so a PC finds
+  it there while the Amiga mounts it through the RDB - meant for a
+  filesystem both can read (FAT).  The entry goes to disk with WRITE and
+  follows the partition from then on: GROW, SHRINK, a later resize or
+  move, and DELPART change both tables together.  MBRUNSHARE takes the
+  entry out again and leaves the Amiga partition alone; so does DELMBR on
+  that entry.  ADDPART ... MBRSHARE does it for a new partition.
+  Without TYPE the MBR type follows the DosType (FAT: FAT16 up to 2 GB,
+  FAT32LBA above; anything else: LINUX).  A FAT type on an Amiga-only
+  filesystem (DOS, PFS, SFS...) is refused.  Also refused, before anything
+  is written: a disk without an MBR beside the RDB (INIT NEW MBR makes
+  one), all four entries in use, a partition past 2 TB.
+  A disk that already has the same blocks in both tables (made by another
+  tool) is recognised when opened and kept in step in the same way.
+
 ADDMBR TYPE=<t> START=<cyl> END=<cyl|+size> [ACTIVE]
 DELMBR NAME=<MBR1..MBR4>
   Add or remove a PC partition on an MBR+RDB disk.  Types: FAT32 FAT32LBA
@@ -719,7 +746,7 @@ PARTIN <file> <drive>
 ADDPART NAME=<n> LOW=<cyl|START|NEXT|size> HIGH=<cyl|END|+size>
          [TYPE=<dostype>] [BOOTPRI=<n>] [BOOTABLE] [ENFORCESIZE]
          [BLOCKSIZE=<n>] [VOLNAME=<label>] [DELDIR=<blocks>]
-         [FNSIZE=<n>] [SAFE]
+         [FNSIZE=<n>] [SAFE] [MBRSHARE]
   Add a partition entry to the in-memory RDB.
   TYPE defaults to DOS3 (0x444F5303) if not specified.
   TYPE is one of:

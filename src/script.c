@@ -17,6 +17,11 @@
  *           ; Written at once on a disk that has its MBR; after
  *           ; INIT NEW MBR they wait for WRITE.
  *   DELMBR NAME=<MBR1..MBR4>
+ *   MBRSHARE NAME=<n> [TYPE=<t>] ; list an Amiga partition in the PC
+ *           ; partition table as well (same blocks); WRITE keeps the two
+ *           ; entries in step from then on.  ADDPART ... MBRSHARE does it
+ *           ; for a new partition.
+ *   MBRUNSHARE NAME=<n>         ; take it out of the PC table again
  *   CHECKRDB
  *   VERIFYRDB FILE=<path>
  *   VERIFYEXT FILE=<path>
@@ -582,6 +587,10 @@ static void open_finish(ULONG ln)
     sc_forget_disk();                 /* nothing carries over from another disk */
     if (!MBR_Read(s_st->bd, &s_st->s_mbr))
         memset(&s_st->s_mbr, 0, sizeof(s_st->s_mbr));
+    /* entries that are the PC side of an Amiga partition follow it; WRITE
+       works from this copy of block 0's table and keeps it current */
+    MBR_MarkMirrors(&s_st->s_mbr, &s_st->rdb);
+    s_st->bd->mbr_stage = &s_st->s_mbr;
 }
 
 /* Close any currently-open device before a fresh OPEN/CREATE. */
@@ -1142,6 +1151,17 @@ static LONG do_addpart(ULONG ln, char **tok, UWORD ntok)
     if (pi->format_safe && !pi->want_format)
         sc_warn(ln, GS(MSG_SCR_SAFE_NEEDS_VOLNAME));
 
+    /* MBRSHARE (optional flag) - list the new partition in the PC partition
+       table as well; the entry is written with the table. */
+    if (has_flag(tok, ntok, "MBRSHARE")) {
+        if (!s_st->s_mbr.valid) {
+            sc_err(ln, GS(MSG_MBRSHARE_NO_MBR));
+            memset(pi, 0, sizeof(*pi));
+            return RETURN_ERROR;
+        }
+        pi->mbr_mirror = PART_MBR_NEW;
+    }
+
     /* DELDIR (optional) - PFS3 only: deldir blocks to enable after the
        quick-format (needs VOLNAME; 0-32, checked above). */
     v = kwarg(tok, ntok, "DELDIR");
@@ -1165,6 +1185,15 @@ static LONG do_addpart(ULONG ln, char **tok, UWORD ntok)
     }
 
     s_st->rdb.num_parts++;
+    if (pi->mbr_mirror) {
+        static char why[200];
+        if (!RDB_MirrorCheck(s_st->bd, &s_st->rdb, why, sizeof(why))) {
+            s_st->rdb.num_parts--;
+            memset(pi, 0, sizeof(*pi));
+            sc_err(ln, why);
+            return RETURN_ERROR;
+        }
+    }
     s_st->dirty = TRUE;
 
     {
@@ -1506,6 +1535,10 @@ static void restore_reload_rdb(void)
     sc_forget_disk();
     if (!MBR_Read(s_st->bd, &s_st->s_mbr))
         memset(&s_st->s_mbr, 0, sizeof(s_st->s_mbr));
+    /* entries that are the PC side of an Amiga partition follow it; WRITE
+       works from this copy of block 0's table and keeps it current */
+    MBR_MarkMirrors(&s_st->s_mbr, &s_st->rdb);
+    s_st->bd->mbr_stage = &s_st->s_mbr;
 }
 
 /* ------------------------------------------------------------------ */
@@ -3341,6 +3374,7 @@ static LONG do_delmbr(ULONG ln, char **tok, UWORD ntok)
         DP_SNPRINTF(s_msg, GS(MSG_SCR_DELMBR_DRYRUN_FMT), v);
         sc_puts(s_msg);
         /* gone from the in-memory MBR, as in the real run (see ADDMBR) */
+        MBR_UnlinkSlot(&s_st->s_mbr, &s_st->rdb, slot);
         memset(&s_st->s_mbr.parts[slot], 0, sizeof(s_st->s_mbr.parts[slot]));
         snprintf(s_st->s_mbr.parts[slot].name, 8, "MBR%u", (unsigned)(slot + 1));
         return RETURN_OK;
@@ -3366,9 +3400,103 @@ static LONG do_delmbr(ULONG ln, char **tok, UWORD ntok)
             }
         }
     }
+    /* It was the PC side of an Amiga partition: that partition is simply
+       no longer shared (WRITE must not put the entry back). */
+    MBR_UnlinkSlot(&s_st->s_mbr, &s_st->rdb, slot);
 
     DP_SNPRINTF(s_msg, GS(MSG_SCR_DELMBR_DELETED_FMT), v);
     sc_puts(s_msg);
+    return RETURN_OK;
+}
+
+/* ------------------------------------------------------------------ */
+/* MBRSHARE NAME=<drive> [TYPE=<t>]  /  MBRUNSHARE NAME=<drive>        */
+/* ------------------------------------------------------------------ */
+
+static LONG do_mbrshare(ULONG ln, char **tok, UWORD ntok, BOOL on)
+{
+    const char *v;
+    char   name[32], tn[12];
+    UWORD  nlen, i;
+    struct PartInfo *pi = NULL;
+    UBYTE  old_m, old_t, type = 0;
+
+    if (!s_st->bd)
+        { sc_err(ln, GS(MSG_SCR_NO_DEV_OPEN)); return RETURN_ERROR; }
+    if (!s_st->rdb_ready || !s_st->rdb.valid)
+        { sc_err(ln, GS(MSG_SCR_NO_RDB_OPEN_INIT)); return RETURN_ERROR; }
+
+    v = kwarg(tok, ntok, "NAME");
+    if (!v || !v[0]) {
+        sc_err(ln, GS(on ? MSG_MBRSHARE_USAGE : MSG_MBRUNSHARE_USAGE));
+        return RETURN_ERROR;
+    }
+    strncpy(name, v, 30); name[30] = '\0';
+    nlen = (UWORD)strlen(name);
+    if (nlen > 0 && name[nlen - 1] == ':') name[--nlen] = '\0';
+    for (i = 0; i < s_st->rdb.num_parts; i++)
+        if (ci_eq(s_st->rdb.parts[i].drive_name, name)) {
+            pi = &s_st->rdb.parts[i];
+            break;
+        }
+    if (!pi) {
+        DP_SNPRINTF(s_msg, GS(MSG_MBRSHARE_NOT_FOUND_FMT), name);
+        sc_err(ln, s_msg);
+        return RETURN_ERROR;
+    }
+
+    if (!on) {
+        if (!pi->mbr_mirror) {
+            DP_SNPRINTF(s_msg, GS(MSG_MBRSHARE_NOT_SHARED_FMT), pi->drive_name);
+            sc_puts(s_msg); sc_puts("\n");
+            return RETURN_OK;
+        }
+        pi->mbr_mirror = 0;          /* WRITE empties the entry */
+        pi->mbr_type   = 0;
+        s_st->dirty = TRUE;
+        DP_SNPRINTF(s_msg, GS(MSG_MBRUNSHARE_PENDING_FMT), pi->drive_name);
+        sc_puts(s_msg); sc_puts("\n");
+        return RETURN_OK;
+    }
+
+    if (!s_st->s_mbr.valid)
+        { sc_err(ln, GS(MSG_MBRSHARE_NO_MBR)); return RETURN_ERROR; }
+    v = kwarg(tok, ntok, "TYPE");
+    if (v && v[0]) {
+        type = MBR_ParseType(v);
+        if (type == MBRT_EMPTY)
+            { sc_err(ln, GS(MSG_MBRSHARE_BAD_TYPE)); return RETURN_ERROR; }
+        if (!MBR_MirrorTypeOK(type, pi->dos_type)) {
+            MBR_TypeName(type, tn);
+            DP_SNPRINTF(s_msg, GS(MSG_MBRSHARE_TYPE_REFUSED_FMT),
+                        pi->drive_name, tn);
+            sc_err(ln, s_msg);
+            return RETURN_ERROR;
+        }
+    }
+    if (pi->mbr_mirror && (!type || type == pi->mbr_type)) {
+        DP_SNPRINTF(s_msg, GS(MSG_MBRSHARE_ALREADY_FMT), pi->drive_name);
+        sc_puts(s_msg); sc_puts("\n");
+        return RETURN_OK;
+    }
+
+    old_m = pi->mbr_mirror;
+    old_t = pi->mbr_type;
+    if (!pi->mbr_mirror) pi->mbr_mirror = PART_MBR_NEW;
+    pi->mbr_type = type;             /* 0: derived from DosType and size */
+    {
+        static char why[200];
+        if (!RDB_MirrorCheck(s_st->bd, &s_st->rdb, why, sizeof(why))) {
+            pi->mbr_mirror = old_m;
+            pi->mbr_type   = old_t;
+            sc_err(ln, why);
+            return RETURN_ERROR;
+        }
+    }
+    s_st->dirty = TRUE;
+    MBR_TypeName(type ? type : MBR_DefaultType(&s_st->rdb, pi), tn);
+    DP_SNPRINTF(s_msg, GS(MSG_MBRSHARE_PENDING_FMT), pi->drive_name, tn);
+    sc_puts(s_msg); sc_puts("\n");
     return RETURN_OK;
 }
 
@@ -3417,6 +3545,17 @@ static LONG do_info(ULONG ln)
                 (ULONG)pi->low_cyl, (ULONG)pi->high_cyl,
                 dtbuf, (long)pi->boot_pri, szbuf);
         sc_puts(s_msg);
+        if (pi->mbr_mirror) {
+            /* in step with block 0 already, or only after the WRITE */
+            BOOL same = FALSE;
+            if (pi->mbr_mirror <= MBR_MAX_PARTS && !s_st->dirty) {
+                const struct MBRPart *mp = &s_st->s_mbr.parts[pi->mbr_mirror - 1];
+                same = (BOOL)(MBR_PartMirrorsRDB(mp, &s_st->rdb) == (WORD)i);
+            }
+            DP_SNPRINTF(s_msg, GS(MSG_INFO_MIRROR_NOTE_FMT),
+                        same ? "" : GS(MSG_INFO_MIRROR_PENDING));
+            sc_puts(s_msg);
+        }
     }
 
     DP_SNPRINTF(s_msg, GS(MSG_SCR_INFO_FS_COUNT_FMT), (unsigned)s_st->rdb.num_fs);
@@ -3582,10 +3721,12 @@ static const struct ScGrammar {
     { "CREATE",     2, "SIZE=" },
     { "INIT",       1, "MBR" },
     { "ADDPART",    0, "NAME= LOW= HIGH= TYPE= BOOTPRI= BLOCKSIZE= VOLNAME= "
-                       "DELDIR= FNSIZE= BOOTABLE ENFORCESIZE SAFE" },
+                       "DELDIR= FNSIZE= BOOTABLE ENFORCESIZE SAFE MBRSHARE" },
     { "DELPART",    0, "NAME=" },
     { "ADDMBR",     0, "TYPE= START= END= ACTIVE" },
     { "DELMBR",     0, "NAME=" },
+    { "MBRSHARE",   0, "NAME= TYPE=" },
+    { "MBRUNSHARE", 0, "NAME=" },
     { "CHECKRDB",   0, "" },
     { "VERIFYRDB",  0, "FILE=" },
     { "VERIFYEXT",  0, "FILE=" },
@@ -3695,6 +3836,8 @@ static LONG run_line(char *line, ULONG ln)
     if (ci_eq(tok[0], "DELPART")) return do_delpart(ln, tok, ntok);
     if (ci_eq(tok[0], "ADDMBR"))  return do_addmbr(ln, tok, ntok);
     if (ci_eq(tok[0], "DELMBR"))  return do_delmbr(ln, tok, ntok);
+    if (ci_eq(tok[0], "MBRSHARE"))   return do_mbrshare(ln, tok, ntok, TRUE);
+    if (ci_eq(tok[0], "MBRUNSHARE")) return do_mbrshare(ln, tok, ntok, FALSE);
     if (ci_eq(tok[0], "CHECKRDB")) return do_checkrdb(ln);
     if (ci_eq(tok[0], "VERIFYRDB")) return do_verifyrdb(ln, tok, ntok);
     if (ci_eq(tok[0], "VERIFYEXT")) return do_verifyext(ln, tok, ntok);

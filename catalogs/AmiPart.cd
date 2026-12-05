@@ -5324,3 +5324,96 @@ MSG_PV_MBR_SHARED_TAG
 MSG_CLI_INFO_MBR_SHARED_FMT
 SHARED WITH %s
 ;
+MSG_MIRROR_NO_MBR_FMT
+%s is to be listed in the PC partition table (MBR)\nas well, but this disk has none beside the RDB
+;
+MSG_MIRROR_NO_SLOT_FMT
+%s cannot be listed in the PC partition table (MBR):\nall four entries are in use
+;
+MSG_MIRROR_TOO_BIG_FMT
+%s cannot be listed in the PC partition table (MBR):\nit reaches past block 4294967295 (2 TB)
+;
+MSG_MIRROR_CONFLICT_FMT
+%s cannot be listed in the PC partition table (MBR):\nPC partition MBR%lu uses some of its blocks
+;
+MSG_MIRROR_TYPE_FMT
+%s is listed in the PC partition table (MBR) as\n%s, but has an Amiga filesystem: a PC would take\nit for its own
+;
+MSG_PV_MIRROR_TAG
+ +MBR
+;
+MSG_PV_MENU_MBRSHARE
+List in PC Table (MBR)...
+;
+MSG_PV_MIRROR_TITLE
+Partition in the PC table (MBR)
+;
+MSG_PV_MIRROR_ON_BODY_FMT
+List %s in the PC partition table (MBR) as well?\n\nThe same blocks are then entered in block 0's table\nas type %s, so a PC finds the partition too. This\nis meant for a filesystem both sides can read (FAT).\nAmiPart keeps the two entries in step when the\npartition is resized, moved or deleted.\n\nNothing is written before the next Write.
+;
+MSG_PV_MIRROR_ON_GADGETS
+List|Cancel
+;
+MSG_PV_MIRROR_OFF_BODY_FMT
+%s is also listed in the PC partition table (MBR).\n\nTake it out of the PC table? The Amiga partition\nand its data are not touched.\n\nNothing is written before the next Write.
+;
+MSG_PV_MIRROR_OFF_GADGETS
+Remove|Cancel
+;
+MSG_PV_MIRROR_NO_MBR
+This disk has no PC partition table (MBR) beside\nthe RDB. Only a disk that was initialised with\nan MBR (Init RDB: "Yes (MBR+RDB)") can list a\npartition in both tables.
+;
+MSG_PV_MIRROR_NO_SEL
+Select an Amiga partition in the list first.
+;
+MSG_PV_MIRROR_REFUSED_FMT
+%s.
+;
+MSG_MBRSHARE_USAGE
+MBRSHARE requires NAME=<drive>; the type is optional (FAT16 FAT32\nFAT32LBA LINUX LINUXSWAP).
+;
+MSG_MBRUNSHARE_USAGE
+MBRUNSHARE requires NAME=<drive>.
+;
+MSG_MBRSHARE_NOT_FOUND_FMT
+No partition named "%s" on this disk.
+;
+MSG_MBRSHARE_BAD_TYPE
+MBRSHARE: unknown partition type. Valid: FAT32 FAT32LBA FAT16 LINUX\nLINUXSWAP
+;
+MSG_MBRSHARE_NO_MBR
+MBRSHARE: this disk has no PC partition table (MBR) beside the RDB.\nINIT NEW MBR makes a disk with both.
+;
+MSG_MBRSHARE_TYPE_REFUSED_FMT
+MBRSHARE: %s has an Amiga filesystem and cannot be listed as %s -\na PC would take it for its own. LINUX is allowed.
+;
+MSG_MBRSHARE_ALREADY_FMT
+%s is already listed in the PC partition table (MBR).
+;
+MSG_MBRSHARE_NOT_SHARED_FMT
+%s is not listed in the PC partition table (MBR).
+;
+MSG_MBRSHARE_PENDING_FMT
+%s: will also be listed in the PC partition table (MBR) as %s.
+;
+MSG_MBRUNSHARE_PENDING_FMT
+%s: will be taken out of the PC partition table (MBR).
+;
+MSG_MBRSHARE_DONE_FMT
+%s is now also listed in the PC partition table (MBR) as %s.
+;
+MSG_MBRUNSHARE_DONE_FMT
+%s is no longer listed in the PC partition table (MBR).
+;
+MSG_MBRSHARE_CONFIRM_FMT
+List %s in the PC partition table (MBR) as %s?
+;
+MSG_MBRUNSHARE_CONFIRM_FMT
+Take %s out of the PC partition table (MBR)?
+;
+MSG_INFO_MIRROR_NOTE_FMT
+      also listed in the PC partition table (MBR)%s\n
+;
+MSG_INFO_MIRROR_PENDING
+ - not written yet
+;

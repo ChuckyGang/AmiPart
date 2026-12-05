@@ -1191,10 +1191,45 @@ void RDB_WriteFailText(const struct BlockDev *bd, const struct RDBInfo *rdb,
         else
             strncpy(why, GS(MSG_RDBW_UNKNOWN), sizeof(why)-1);
         break;
+    case RDBW_MIRROR:
+        RDB_MirrorFailText(bd, rdb, why, sizeof(why));
+        break;
     default:           strncpy(why, GS(MSG_RDBW_UNKNOWN), sizeof(why)-1); break;
     }
     why[sizeof(why)-1] = '\0';
     snprintf(out, outsz, GS(MSG_RDBFAIL_REFUSED_FMT), why);
+}
+
+void RDB_MirrorFailText(const struct BlockDev *bd, const struct RDBInfo *rdb,
+                        char *out, ULONG outsz)
+{
+    const struct PartInfo *pi = NULL;
+    const char *nm = "?";
+    char tn[12];
+
+    if (!out || outsz == 0) return;
+    out[0] = '\0';
+    if (!bd) return;
+    if (rdb && bd->last_write_fail_part < rdb->num_parts &&
+        bd->last_write_fail_part < MAX_PARTITIONS) {
+        pi = &rdb->parts[bd->last_write_fail_part];
+        nm = pi->drive_name;
+    }
+    switch (bd->last_mirror_fail) {
+    case MBRM_NO_SLOT:
+        snprintf(out, outsz, GS(MSG_MIRROR_NO_SLOT_FMT), nm); break;
+    case MBRM_TOO_BIG:
+        snprintf(out, outsz, GS(MSG_MIRROR_TOO_BIG_FMT), nm); break;
+    case MBRM_CONFLICT:
+        snprintf(out, outsz, GS(MSG_MIRROR_CONFLICT_FMT), nm,
+                 (unsigned long)bd->last_overflow_mbr); break;
+    case MBRM_TYPE:
+        MBR_TypeName(pi ? (pi->mbr_type ? pi->mbr_type
+                                        : MBR_DefaultType(rdb, pi)) : 0, tn);
+        snprintf(out, outsz, GS(MSG_MIRROR_TYPE_FMT), nm, tn); break;
+    default:
+        snprintf(out, outsz, GS(MSG_MIRROR_NO_MBR_FMT), nm); break;
+    }
 }
 
 const char *RDB_TruncReasonStr(UBYTE reason)
@@ -1838,6 +1873,18 @@ BOOL RDB_Read(struct BlockDev *bd, struct RDBInfo *rdb)
         RDB_TRUNC(rdb->drive_init, RDB_TRUNC_DRIVEINIT);
 
     keep_blocks(bd, rdb, buf);
+
+    /* Partitions that block 0's PC partition table lists as well, on the
+       same blocks: tie them to their entries, so that a write keeps both
+       tables in step (mbr.h).  Only with the RDSK off block 0. */
+    if (rdb->valid && rdb->rdb_block_lo >= 1) {
+        struct MBRInfo *m = (struct MBRInfo *)
+            AllocVec(sizeof(*m), MEMF_PUBLIC | MEMF_CLEAR);
+        if (m) {
+            if (MBR_Read(bd, m)) MBR_LinkMirrors(m, rdb);
+            FreeVec(m);
+        }
+    }
 
     FreeVec(buf);
     return TRUE;
@@ -2576,6 +2623,7 @@ static BOOL write_validate(struct BlockDev *bd, const struct RDBInfo *rdb)
         bd->last_overflow_need    = 0;
         bd->last_overflow_avail   = 0;
         bd->last_overflow_mbr     = 0;
+        bd->last_mirror_fail      = 0;
         bd->last_write_badb_lost  = 0;
         bd->last_io_err           = 0;   /* stale value must not mask a refusal */
         bd->last_verify_fail      = 0;
@@ -2690,12 +2738,99 @@ ULONG RDB_LayoutLastBlock(const struct RDBInfo *rdb)
     return end - 1;
 }
 
+/* Partitions that are also listed in block 0's PC partition table: work out
+   the table that goes with the RDB in memory (mbr.h MBR_PlanMirrors).
+   TRUE with *plan == NULL: nothing is shared, block 0 is not touched.
+   TRUE with *plan set (AllocVec'd, caller frees): write it after the RDB;
+   assign[MAX_PARTITIONS] has each partition's slot.
+   FALSE: refused, bd->last_write_fail = RDBW_MIRROR and the reason set. */
+static BOOL mirror_plan(struct BlockDev *bd, const struct RDBInfo *rdb,
+                        struct MBRInfo **plan, UBYTE *assign)
+{
+    struct MBRInfo *base, *out;
+    UWORD bad_part = 0;
+    UBYTE bad_slot = 0;
+    int   why;
+
+    *plan = NULL;
+    if (!MBR_HasMirrorWork(rdb)) return TRUE;
+
+    base = (struct MBRInfo *)AllocVec(sizeof(*base) * 2, MEMF_PUBLIC | MEMF_CLEAR);
+    if (!base) { bd->last_write_fail = RDBW_NOMEM; return FALSE; }
+    out = base + 1;
+
+    if (rdb->rdb_block_lo < 1) {
+        /* RDSK on block 0: there is no room for a PC partition table */
+    } else if (bd->mbr_stage && bd->mbr_stage->valid) {
+        *base = *bd->mbr_stage;            /* the owner's copy, queued entries
+                                              included */
+    } else if (rdb->mbr_init_pending) {
+        UBYTE k;
+        base->valid = TRUE;                /* the empty table of this write */
+        for (k = 0; k < MBR_MAX_PARTS; k++)
+            snprintf(base->parts[k].name, sizeof(base->parts[k].name),
+                     "MBR%u", k + 1);
+    } else if (!MBR_Read(bd, base)) {
+        memset(base, 0, sizeof(*base));
+    }
+
+    why = MBR_PlanMirrors(base, rdb, out, assign, &bad_part, &bad_slot);
+    if (why != MBRM_OK) {
+        bd->last_write_fail      = RDBW_MIRROR;
+        bd->last_mirror_fail     = (UBYTE)why;
+        bd->last_write_fail_part = bad_part;
+        bd->last_overflow_mbr    = (UBYTE)(why == MBRM_CONFLICT ? bad_slot + 1 : 0);
+        bd->last_io_err          = 0;
+        FreeVec(base);
+        return FALSE;
+    }
+    if (!base->valid) { FreeVec(base); return TRUE; }   /* nothing to write */
+    /* Every entry already is what it has to be (a table change elsewhere):
+       block 0 is left exactly as it is on the disk. */
+    if (!rdb->mbr_init_pending) {
+        UBYTE k;
+        for (k = 0; k < MBR_MAX_PARTS; k++) {
+            const struct MBRPart *a = &base->parts[k], *b = &out->parts[k];
+            if (a->present != b->present) break;
+            if (!a->present) continue;
+            if (a->type != b->type || a->lba_start != b->lba_start ||
+                a->lba_size != b->lba_size || a->active != b->active) break;
+        }
+        if (k == MBR_MAX_PARTS) { FreeVec(base); return TRUE; }
+    }
+    *base = *out;
+    *plan = base;
+    return TRUE;
+}
+
+BOOL RDB_MirrorCheck(struct BlockDev *bd, const struct RDBInfo *rdb,
+                     char *why, ULONG whysz)
+{
+    struct MBRInfo *plan = NULL;
+    UBYTE assign[MAX_PARTITIONS];
+
+    if (why && whysz) why[0] = '\0';
+    if (!bd || !rdb) return FALSE;
+    if (mirror_plan(bd, rdb, &plan, assign)) {
+        if (plan) FreeVec(plan);
+        return TRUE;
+    }
+    if (why && whysz) RDB_MirrorFailText(bd, rdb, why, whysz);
+    return FALSE;
+}
+
 BOOL RDB_WriteCheck(struct BlockDev *bd, const struct RDBInfo *rdb)
 {
+    struct MBRInfo *plan = NULL;
+    UBYTE assign[MAX_PARTITIONS];
+
     if (!write_validate(bd, rdb)) return FALSE;
     /* same layout arithmetic as RDB_Write: RDSK, PART and FSHD blocks, then
        the LSEG chains */
-    return write_fits(bd, rdb, RDB_LayoutLastBlock(rdb));
+    if (!write_fits(bd, rdb, RDB_LayoutLastBlock(rdb))) return FALSE;
+    if (!mirror_plan(bd, rdb, &plan, assign)) return FALSE;
+    if (plan) FreeVec(plan);
+    return TRUE;
 }
 
 BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
@@ -2712,6 +2847,8 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
     ULONG  total_blocks;
     ULONG  badb_lost = 0;
     const struct RigidDiskBlock *kr;
+    struct MBRInfo *mplan = NULL;       /* block 0's table, if it changes */
+    UBYTE  massign[MAX_PARTITIONS];
 
     if (!write_validate(bd, rdb)) return FALSE;
 
@@ -2740,11 +2877,15 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
         last_used_blk = rdb->rdb_block_lo;
 
     if (!write_fits(bd, rdb, last_used_blk)) return FALSE;
+    if (!mirror_plan(bd, rdb, &mplan, massign)) return FALSE;
 
     /* Single contiguous buffer - all blocks filled in-memory first, then
        written one block at a time. */
     big_buf = (UBYTE *)AllocVec(total_blocks * bd->block_size, MEMF_PUBLIC | MEMF_CLEAR);
-    if (!big_buf) { bd->last_write_fail = RDBW_NOMEM; return FALSE; }
+    if (!big_buf) {
+        if (mplan) FreeVec(mplan);
+        bd->last_write_fail = RDBW_NOMEM; return FALSE;
+    }
     bd->last_write_fail = RDBW_IO;   /* any FALSE from here on is a device error */
 
 /* pointer into big_buf for an absolute block number */
@@ -2999,6 +3140,7 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
                 bd->last_verify_block = blknum;   /* for the failure report */
                 bd->last_verify_off   = 0;
                 FreeVec(big_buf);
+                if (mplan) FreeVec(mplan);
                 return FALSE;
             }
             if (s_write_progress_fn)
@@ -3023,6 +3165,7 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
                     bd->last_verify_block = blknum;
                     bd->last_verify_off   = 0;
                     FreeVec(vbuf); FreeVec(big_buf);
+                    if (mplan) FreeVec(mplan);
                     return FALSE;
                 }
                 if (memcmp(w, vbuf, bd->block_size) != 0) {
@@ -3046,6 +3189,7 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
                         }
                     }
                     FreeVec(vbuf); FreeVec(big_buf);
+                    if (mplan) FreeVec(mplan);
                     return FALSE;
                 }
                 if (s_write_progress_fn)
@@ -3084,9 +3228,35 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
     if (rdb->mbr_init_pending && rdb->rdb_block_lo >= 1) {
         if (!MBR_WriteEmpty(bd)) {
             FreeVec(big_buf);
+            if (mplan) FreeVec(mplan);
             return FALSE;
         }
         rdb->mbr_init_pending = FALSE;
+    }
+
+    /* Partitions listed in both tables: block 0's entries follow the table
+       that has just been written. */
+    if (mplan) {
+        UWORD mi;
+        if (!MBR_Write(bd, mplan)) {
+            FreeVec(big_buf);
+            FreeVec(mplan);
+            return FALSE;
+        }
+        rdb->mbr_mirror_slots = 0;
+        for (mi = 0; mi < rdb->num_parts && mi < MAX_PARTITIONS; mi++) {
+            struct PartInfo *pi = &rdb->parts[mi];
+            pi->mbr_mirror = massign[mi];
+            if (pi->mbr_mirror) {
+                pi->mbr_type = mplan->parts[pi->mbr_mirror - 1].type;
+                rdb->mbr_mirror_slots |= (UBYTE)(1 << (pi->mbr_mirror - 1));
+            } else {
+                pi->mbr_type = 0;
+            }
+        }
+        if (bd->mbr_stage) *bd->mbr_stage = *mplan;
+        FreeVec(mplan);
+        mplan = NULL;
     }
 
     wipe_new_boot_blocks(bd, rdb);

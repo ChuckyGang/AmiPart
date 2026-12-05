@@ -3035,6 +3035,133 @@ def group_endpass_gui(d):
     attempt("endpass gui: catalog line lengths", c4_catalog)
 
 
+# =====================================================================
+# Group: one partition in both tables (MBR + RDB), kept in step
+# =====================================================================
+
+def group_mbrshare(d):
+    t = os.path.join(d, "t.hdf")
+
+    def fresh(extra=()):
+        if os.path.exists(t):
+            os.remove(t)
+        rc, out = script(d, ["CREATE FILE t.hdf SIZE=200M", "INIT NEW MBR",
+                             "ADDPART NAME=DH0 LOW=2 HIGH=60 TYPE=DOS3 VOLNAME=V0",
+                             "ADDPART NAME=DH1 LOW=101 HIGH=200 TYPE=FAT1 MBRSHARE"]
+                         + list(extra) + ["WRITE"])
+        if rc != 0:
+            raise RuntimeError("cannot build the image: " + out)
+
+    def ent(lo, hi, ptype):
+        return (ptype, lo * PCYL, (hi - lo + 1) * PCYL)
+
+    def used():
+        return [e for e in mbr_entries(t)[0] if e[0]]
+
+    # ---- ADDPART ... MBRSHARE, together with a queued PC partition -----
+    fresh(["ADDMBR TYPE=LINUX START=300 END=320"])
+    check("ADDPART MBRSHARE after INIT NEW MBR: entry on the partition's blocks, "
+          "queued ADDMBR kept",
+          sorted(used()) == sorted([ent(300, 320, 0x83), ent(101, 200, 0x06)]),
+          str(used()))
+    rc, out = cli(d, "t.hdf", "INFO")
+    check("INFO: the entry is named as shared, no stale-table warning",
+          "SHARED WITH DH1" in out and "WARNING" not in out, out[-500:])
+
+    # ---- the entry follows the partition --------------------------------
+    rc, out = script(d, ["OPEN FILE:t.hdf 0", "MBRSHARE NAME=DH0", "WRITE"])
+    check("MBRSHARE on an FFS partition: listed as Linux",
+          rc == 0 and ent(2, 60, 0x83) in used(), out[-300:] + str(used()))
+    rc, out = script(d, ["OPEN FILE:t.hdf 0", "GROW DH0 END"])
+    check("GROW of a shared partition: the MBR entry grows with it",
+          rc == 0 and ent(2, 100, 0x83) in used()
+          and ent(2, 60, 0x83) not in used(), out[-300:] + str(used()))
+    # (one resize per freshly formatted image: the validator has to run
+    # on the Amiga before the next one)
+    fresh(["ADDMBR TYPE=LINUX START=300 END=320"])
+    rc, out = script(d, ["OPEN FILE:t.hdf 0", "MBRSHARE NAME=DH0", "WRITE",
+                         "SHRINK DH0 20M"])
+    lo, hi = part_cyls(t, "DH0")
+    check("SHRINK of a shared partition: the MBR entry shrinks with it",
+          rc == 0 and hi < 60 and ent(lo, hi, 0x83) in used()
+          and ent(2, 60, 0x83) not in used(), out[-300:] + str(used()))
+    rc, out = cli(d, "t.hdf", "DELPART NAME=DH1 FORCE")
+    check("CLI DELPART of a shared partition: its MBR entry goes too",
+          rc == 0 and ent(101, 200, 0x06) not in used() and len(used()) == 2,
+          out[-300:] + str(used()))
+    rc, out = cli(d, "t.hdf", "MBRUNSHARE NAME=DH0 FORCE")
+    check("CLI MBRUNSHARE: entry removed, partition and the PC partition stay",
+          rc == 0 and used() == [ent(300, 320, 0x83)]
+          and part_cyls(t, "DH0") == (lo, hi), out[-300:] + str(used()))
+
+    # ---- a mirror made by another tool is picked up ---------------------
+    fresh()
+    rc, out = cli(d, "t.hdf", "MBRUNSHARE NAME=DH1 FORCE")
+    set_mbr_entry(t, 2, 101 * PCYL, 100 * PCYL, 0x0C)
+    rc, out = script(d, ["OPEN FILE:t.hdf 0", "DELPART NAME=DH1", "WRITE"])
+    check("entry with exactly a partition's blocks (foreign tool): kept in step too",
+          rc == 0 and used() == [], out[-300:] + str(used()))
+    # ... but an entry that only overlaps is not ours to move
+    fresh()
+    rc, out = cli(d, "t.hdf", "MBRUNSHARE NAME=DH1 FORCE")
+    set_mbr_entry(t, 2, 101 * PCYL + 63, 100 * PCYL - 63, 0x0C)
+    rc, out = script(d, ["OPEN FILE:t.hdf 0",
+                         "ADDPART NAME=DH2 LOW=210 HIGH=220 TYPE=DOS3", "WRITE"])
+    check("entry that only overlaps a partition: left alone by a write",
+          rc == 0 and used() == [(0x0C, 101 * PCYL + 63, 100 * PCYL - 63)],
+          out[-300:] + str(used()))
+    # ... nor a FAT entry that fits an Amiga filesystem exactly
+    fresh()
+    set_mbr_entry(t, 3, 2 * PCYL, 59 * PCYL, 0x0C)
+    rc, out = cli(d, "t.hdf", "INFO")
+    check("FAT entry exactly on an FFS partition: still reported as a leftover",
+          "SAME BLOCKS AS DH0" in out and "SHARED WITH DH1" in out, out[-500:])
+
+    # ---- DELMBR on a shared entry: just no longer shared -----------------
+    fresh()
+    rc, out = script(d, ["OPEN FILE:t.hdf 0", "DELMBR NAME=MBR1",
+                         "ADDPART NAME=DH2 LOW=210 HIGH=220 TYPE=DOS3", "WRITE"])
+    check("DELMBR on a shared entry: WRITE does not put it back",
+          rc == 0 and used() == [] and part_cyls(t, "DH1") == (101, 200),
+          out[-300:] + str(used()))
+
+    # ---- refusals: nothing written --------------------------------------
+    fresh()
+    before = data(t)
+    rc, out = script(d, ["OPEN FILE:t.hdf 0", "MBRSHARE NAME=DH0 TYPE=FAT32"])
+    check("MBRSHARE TYPE=FAT32 on an FFS partition: refused",
+          rc != 0 and "Amiga filesystem" in out and data(t) == before, out[-300:])
+    rc, out = script(d, ["OPEN FILE:t.hdf 0",
+                         "ADDMBR TYPE=LINUX START=300 END=310",
+                         "ADDMBR TYPE=LINUX START=311 END=320",
+                         "ADDMBR TYPE=LINUX START=321 END=330",
+                         "MBRSHARE NAME=DH0"])
+    check("MBRSHARE with all four entries in use: refused with the reason",
+          rc != 0 and "all four entries are in use" in out, out[-300:])
+    plain = os.path.join(d, "p.hdf")
+    if os.path.exists(plain):
+        os.remove(plain)
+    script(d, ["CREATE FILE p.hdf SIZE=64M", "INIT NEW",
+               "ADDPART NAME=DH0 LOW=2 HIGH=40 TYPE=FAT1", "WRITE"])
+    before = data(plain)
+    rc, out = cli(d, "p.hdf", "MBRSHARE NAME=DH0 FORCE")
+    rc2, out2 = cli(d, "p.hdf", "ADDPART NAME=DH1 LOW=50 HIGH=60 TYPE=FAT1 MBRSHARE FORCE")
+    check("disk without MBR: MBRSHARE and ADDPART MBRSHARE refused, nothing written",
+          rc != 0 and rc2 != 0 and "has none beside the RDB" in out + out2
+          and data(plain) == before, out[-300:] + out2[-300:])
+
+    # ---- a disk without anything shared: block 0 is never touched --------
+    fresh()
+    cli(d, "t.hdf", "MBRUNSHARE NAME=DH1 FORCE")
+    set_mbr_entry(t, 1, 300 * PCYL + 5, 1000, 0x0B)
+    b0 = data(t)[:512]
+    rc, out = script(d, ["OPEN FILE:t.hdf 0",
+                         "ADDPART NAME=DH2 LOW=210 HIGH=220 TYPE=DOS3", "WRITE",
+                         "DELPART NAME=DH2", "WRITE"])
+    check("nothing shared: writes leave block 0 byte for byte",
+          rc == 0 and data(t)[:512] == b0, out[-300:])
+
+
 def main():
     if not os.path.exists(CLI):
         sys.exit("missing %s - run: make linux" % CLI)
@@ -3043,6 +3170,7 @@ def main():
         group_blockranges(d)
         group_livehandler(d)
         group_pcparts(d)
+        group_mbrshare(d)
         group_badinput(d)
         group_lastbatch(d)
         group_endpass_core(d)
