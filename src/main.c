@@ -493,10 +493,9 @@ int main(void)
     /* Not fatal - file requester simply won't be available */
 
     IconBase = OpenLibrary("icon.library", 37);
-    /* Not fatal - only used to read the NOWARNING tooltype from our icon */
+    /* Not fatal - only used to read tooltypes from our icon */
 
-    /* Suppress the startup warning if NOWARNING was passed on the CLI
-     * or set as a tooltype on the program icon (Workbench launch). */
+    /* Tooltypes of the program icon (Workbench launch). */
     {
         BOOL skip_warning = cli_nowarning();
         if (cli_lowchip()) AmiPart_LowChip = TRUE;
@@ -521,20 +520,9 @@ int main(void)
             CurrentDir(prev_dir);
         }
 
-        if (!skip_warning) {
-            struct EasyStruct es;
-            char body[512];
-            DP_SNPRINTF(body, GS(MSG_MAIN_WARN_BODY),
-                AMIPART_VERSION, AmiPart_BuildStamp);
-
-            es.es_StructSize   = sizeof(es);
-            es.es_Flags        = 0;
-            es.es_Title        = (UBYTE *)GS(MSG_MAIN_WARN_TITLE);
-            es.es_TextFormat = (UBYTE *)"%s";
-            es.es_GadgetFormat = (UBYTE *)GS(MSG_MAIN_WARN_GADGETS);
-            if (EasyRequest(NULL, &es, NULL, (IPTR)body) != 1)
-                goto cleanup;
-        }
+        (void)skip_warning;   /* no startup requester since 1.0; NOWARNING
+                                 is still accepted so old icons and
+                                 scripts keep working */
     }
 
     /* Scan for block device driver names - instant, no I/O */

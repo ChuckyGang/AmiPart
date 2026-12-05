@@ -533,8 +533,8 @@ DELMBR NAME=<MBR1..MBR4>
   area, e.g. at block 63 or 2048).
 
 NOWARNING
-  Skip the "I have a backup" warning requester when the GUI is started
-  from the CLI (the WB icon takes a NOWARNING tooltype instead).
+  Accepted and ignored.  It used to skip a warning requester at startup
+  that no longer exists; old scripts and icons keep working.
 
 LOWCHIP
   Open the GUI windows as SIMPLE_REFRESH instead of SMART_REFRESH.  By

@@ -1,0 +1,108 @@
+Short:        RDB hard disk partition editor
+Author:       John Hertell (direction), Claude Code (programming)
+Uploader:     chucky@thegang.nu (John Hertell)
+Type:         disk/misc
+Version:      1.0
+Architecture: m68k-amigaos >= 2.0.4
+Distribution: Aminet
+Kurz:         RDB-Festplatten-Partitionierer
+
+AmiPart is a hard disk partition editor for the Amiga's own partition
+table, the Rigid Disk Block (RDB).  It is one GadTools program with no
+libraries beyond the ROM, runs on Kickstart 2.04 and later and on any
+68k CPU, and can be driven from the mouse, from the Shell or from a
+script file.
+
+(AmiPart was called "DiskPart" during development.)
+
+
+HOW IT WAS MADE
+
+ To be honest about it: I did not write this code.  AmiPart was
+ programmed by an AI, Claude Code from Anthropic.  I directed it: the
+ idea, the decisions, what it should and should not do, and the testing
+ on real Amigas are mine.
+
+ Whether that makes the program more or less trustworthy is a fair
+ question.  Judge it by what it does, read the source if you want, and
+ always keep a backup before you touch a partition table.
+
+                                                         John Hertell
+
+
+WHAT IT DOES
+
+ Partitions
+  - Create, edit, delete and move partitions; drag them in a zoomable
+    map of the disk or type cylinder numbers and sizes.
+  - Format new partitions at once (FFS/OFS, PFS3, SFS) and mount them
+    without a reboot.
+  - Grow and shrink FFS/OFS, PFS3 and SFS partitions with their data
+    in place (marked experimental - have a backup).
+  - Copy a partition to another partition or another disk, even one
+    with a different geometry.  Dump a partition to a file and restore
+    it.
+
+ Filesystems
+  - Store filesystem handlers in the RDB; pfs3aio is built in.
+
+ Whole disks
+  - Disks larger than 4 GB.
+  - Combined PC (MBR) + Amiga (RDB) disks for PiStorm, bridgeboards and
+    shared CF/SD cards.  Finds and removes an old PC partition table
+    left on a disk that was re-partitioned for the Amiga.
+  - Disk to image file and back, disk to disk copy, clear a disk.
+
+ Safety and repair
+  - Backup, restore and verify of the partition table, including the
+    stored filesystem handlers.
+  - Integrity check of the table.
+  - Rescue: finds lost partitions on a disk whose table is damaged or
+    gone and rebuilds the table.
+  - Never writes into a partition while its filesystem is running, and
+    checks a new table before it is written.
+  - SMART status, drive identification and bad-block scan.
+
+ Command line
+  - Every function as a Shell command, and a script language with a
+    dry-run mode for unattended installs.  See cmdline.txt.
+
+ Other
+  - Localised through locale.library (catalog template included).
+  - A native Linux version built from the same source is available at
+    the address below.
+
+
+REQUIREMENTS
+
+ Kickstart 2.04 or later.  asl.library is optional (file requesters).
+
+
+INSTALLATION
+
+ Copy AmiPart with its icon to any folder you want, no installer
+ required.  The rest of the archive is documentation.
+ Start it from the Workbench or the Shell; "AmiPart ?" shows the
+ command template.
+
+ An autoboot floppy image is available from the project page for
+ machines that have no system installed yet.
+
+
+WARNING
+
+ A partition editor can destroy every file on a disk.  Read what the
+ program asks before you answer, and keep backups.  The resize
+ functions are experimental.
+
+
+SOURCE, LINUX VERSION, BUG REPORTS
+
+ https://github.com/ChuckyGang/AmiPart
+
+
+LICENCE
+
+ MIT licence, see the file README.md in the archive.  The built-in
+ pfs3aio filesystem is by Michiel Pelt and Toni Wilen; its licence is
+ in pfs3aio-LICENSE.txt.

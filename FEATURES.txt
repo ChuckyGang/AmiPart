@@ -4,7 +4,9 @@
 
 AmiPart is a GadTools-based RDB (Rigid Disk Block) partition editor for
 AmigaOS 2.x and later (Kickstart 2.04+), with a full command-line and
-scripting interface.
+scripting interface.  One executable, no libraries beyond the ROM, 68000
+and up.  The same source also builds as a native Linux tool that works on
+disk image files and raw disks.
 
 
 --------------------------------------------------------------------------------
@@ -43,7 +45,19 @@ scripting interface.
    the RDB reserved area, or with any RDB partition.
  * Edit or delete an MBR partition via the Edit / Delete buttons.
  * Zero-out an MBR partition the same way as an RDB partition.
- * MBR writes are immediate (no separate "Write" step).
+ * MBR writes are immediate (no separate "Write" step); the CLI and
+   scripts ask Y/N first (FORCE answers yes).
+ * Old PC partition table left behind on a disk that was re-partitioned
+   for the Amiga (so a PC or other tools still show "FAT32"): detected
+   when the disk is opened, the entries that share blocks with an Amiga
+   partition or with the RDB are listed, and can be removed in one step.
+   INFO on the CLI flags them too.
+ * Amiga partitions and the RDB's own blocks are kept off PC partitions
+   everywhere: Add, Edit, Move, map drags, ADDPART and GROW skip or stop
+   at them.
+ * Zero on a PC partition clears exactly its blocks (PC partitions are
+   usually not cylinder aligned) and refuses block 0, the RDB and any
+   Amiga partition.
  * No formatting: use OS tools (Windows, Linux, or other Amiga PFS/FFS helpers)
    to format the new partition.
 
@@ -204,7 +218,11 @@ scripting interface.
  IMAGING
 --------------------------------------------------------------------------------
  * Dump a disk to an image file.
- * Write an image file back to a disk.
+ * Write an image file back to a disk (an image larger than the disk is
+   refused before anything is written).
+ * Copy a whole disk block for block onto another disk (GUI Advanced >
+   Copy Whole Disk, CLI COPYDISK), with an optional grow of the last
+   partition on a larger target.
  * Create a new, empty image of a chosen size (CREATE SIZE=<n>K/M/G), sparse on
    filesystems that support it.
  * Large files (>2 GB) require a host filesystem that can handle them; the
@@ -232,7 +250,9 @@ scripting interface.
    Needs a driver with pass-through (lide.device and others); Commodore's
    scsi.device has none.  When SMART cannot be read the screen shows the
    driver's answer.
- * Bad-block scan with per-sector error reporting.
+ * ATA IDENTIFY: model, firmware, serial number and capacity of the drive.
+ * Bad-block scan with per-sector error reporting (GUI and CLI BADBLOCKS);
+   the findings can be stored in the RDB's bad-block list.
  * Rescue scan (CLI RESCUE [DEEP]): finds surviving RDB blocks and
    FFS/OFS, PFS3 and SFS volumes on a disk whose partition table is lost
    or damaged, and prints a proposed partition table.  Ignores disk
@@ -259,7 +279,13 @@ scripting interface.
    DELPART, ADDMBR, DELMBR, ADDFS, GROW, SHRINK, SHRINKINFO, ZEROPART,
    PARTOUT / PARTIN, PARTCLONE, BACKUP / RESTORE, BACKUPEXT / RESTOREEXT,
    WRITE, INFO, CHECKRDB, VERIFYRDB / VERIFYEXT, IMAGEOUT / IMAGEIN,
-   MOUNTLIST, REBOOT.
+   MOUNTLIST, CLEARRDB, RESCUE, REBOOT.
+ * Scripts are checked strictly: an unknown or misspelled word, a keyword
+   given twice or an over-long line stops the script with the line number
+   instead of being ignored.  Values with spaces go in double quotes
+   (VOLNAME="My Disk").
+ * Return codes for use in AmigaDOS scripts: 0 done, 5 a Y/N question was
+   declined (nothing changed), 10 / 20 error.
  * Safety nets shared by GUI, CLI and scripts: a damaged (truncated) RDB
    chain is reported and writes are refused until acknowledged; RESTOREEXT
    checks that the backup belongs to the disk (geometry + product string);
@@ -282,15 +308,72 @@ scripting interface.
    with the internal formatter (FFS/OFS, PFS3, SFS); SAFE forces the OS
    formatter (Amiga + real device only).
    DELDIR=<1-32> additionally enables a PFS3 deldir of that many blocks.
- * DRYRUN mode previews actions without writing.
+ * DRYRUN mode runs a whole script without writing anything, checking
+   every line against the table as it would be at that point.
  * FORCE option suppresses confirmation prompts for unattended runs.
+
+
+--------------------------------------------------------------------------------
+ SAFETY
+--------------------------------------------------------------------------------
+ * Nothing is written into a partition under a running filesystem: resize,
+   move, clone, restore, zero and format first find every mounted DOS
+   device on the blocks concerned (by device, unit and block range, not by
+   name) and take it offline, or refuse when it is in use.
+ * A new partition table is checked before it is written (overlaps,
+   partitions beyond the end of the disk, RDB blocks reaching into a
+   partition): a table that fails is refused and nothing is written.
+   GROW and SHRINK run that check before touching the filesystem.
+ * The resize engines (FFS/OFS, PFS3, SFS) either complete or leave the
+   volume as it was: changes before the commit point are undone on a write
+   error, and volumes with damaged metadata are refused, not resized.
+ * Restores are validated before the first write: an RDB backup must be a
+   checksum-valid RDB header and goes back to the block the disk's table
+   lives in; a truncated partition dump or an oversized image is refused.
+ * INIT, Clear RDB, Copy Whole Disk and image restore refuse a disk with
+   mounted partitions unless told to continue.
+ * Device access is through the device driver only - AmiPart never touches
+   controller hardware directly.
+
+
+--------------------------------------------------------------------------------
+ COMPATIBILITY
+--------------------------------------------------------------------------------
+ * Runs on Kickstart 2.04 (V37) and later, on any 68k CPU.  asl.library
+   is optional (file requesters).
+ * Tables written by HDToolBox and other partitioning tools are kept as
+   they are: fields AmiPart has no setting for (drive parameters,
+   filesystem header fields, extra DosEnvec entries) are written back
+   unchanged.
+ * Partitions with 1024-byte or larger blocks (as newer OS tools create on
+   large disks) and RDBs that do not start at block 0 are handled
+   throughout: overlap checks, resize, clone and backup work on real
+   device blocks.
+ * Disks larger than 4 GB (TD64 / NSD / SCSI-direct, chosen per driver),
+   with a fallback for drivers that reject 64-bit writes.
+ * Tables that carry drive-init code, or a damaged block chain, are
+   reported at open and are only written after an explicit acknowledge.
+ * Known network and other non-disk device drivers are hidden from the
+   device list.
+
+
+--------------------------------------------------------------------------------
+ LINUX
+--------------------------------------------------------------------------------
+ * Native command-line build (amipart): the complete CLI and script
+   engine on disk image files and raw disks - partition, format (FFS/OFS,
+   PFS3, SFS with the internal formatter), resize, clone, rescue, backup.
+ * Experimental GUI build (amipart-gui): the Amiga GUI itself in an SDL2
+   window.
+ * Backups and images are interchangeable between the Amiga and Linux
+   versions.
 
 
 --------------------------------------------------------------------------------
  LOCALIZATION
 --------------------------------------------------------------------------------
  * Full locale.library catalog support: the entire GUI, CLI and script
-   interface (~1000 strings) can be translated.
+   interface (~1700 strings) can be translated.
  * Translatable strings live in catalogs/AmiPart.cd (CatComp/FlexCat format);
    see catalogs/README.txt for the translator workflow.
  * Catalogs are searched in LOCALE:Catalogs/<lang>/ and PROGDIR:Catalogs/<lang>/.
@@ -304,6 +387,8 @@ scripting interface.
 --------------------------------------------------------------------------------
  * Write-back verification: blocks are read back after writing to detect errors.
  * Workbench launch and tooltype support, in addition to CLI launch.
- * No undo - all changes are applied only on explicit Write.
+ * Table edits are made in memory and reach the disk only on an explicit
+   Write; Undo All Changes drops them.  Operations that must write at
+   once (resize, move, clone, restore, MBR changes) say so and ask first.
 
 ================================================================================

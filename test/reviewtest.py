@@ -137,7 +137,7 @@ def gui(d, lines, timeout=120, env_extra=None):
 
 def gui_open(name):
     """Script lines from program start to the main window on image <name>."""
-    return ["expect WARNING", "gadid 1", "expect Select Device", "gadid 6",
+    return ["expect Select Device", "gadid 6",
             "set 3 " + name, "expect " + name]
 
 
@@ -864,7 +864,7 @@ def group_pcparts(d):
         cli(d, "t.hdf", "ADDPART NAME=DH0 LOW=3 HIGH=50 FORCE")
         set_mbr_entry(t, 0, 2048, 30000)
         before = data(t)
-        rc, out = gui(d, ["expect WARNING", "gadid 1", "expect Select Device", "gadid 6",
+        rc, out = gui(d, ["expect Select Device", "gadid 6",
                           "set 3 t.hdf", "expect Old PC partition table", "gad Keep",
                           "expect t.hdf", "lvrow 1 1", "menu 1 16",
                           "expect Nothing was zeroed", "dump", "gadid 1"])
@@ -876,7 +876,7 @@ def group_pcparts(d):
         cli(d, "t.hdf", "ADDPART NAME=DH0 LOW=3 HIGH=50 FORCE")
         set_mbr_entry(t, 0, 2, 500)
         before = data(t)
-        rc, out = gui(d, ["expect WARNING", "gadid 1", "expect Select Device", "gadid 6",
+        rc, out = gui(d, ["expect Select Device", "gadid 6",
                           "set 3 t.hdf", "expect Old PC partition table", "dump", "gad Keep",
                           "expect t.hdf", "lvrow 1 1", "menu 1 16",
                           "expect Nothing was zeroed", "dump", "gadid 1"])

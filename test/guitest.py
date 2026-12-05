@@ -68,8 +68,7 @@ def gui(workdir, lines, timeout=120, extra_env=None, args=()):
 
 def open_image(name):
     """Script lines from program start to the main window on image <name>."""
-    return ["expect WARNING", "gadid 1",          # startup warning -> Continue
-            "expect Select Device", "gadid 6",    # Use Image
+    return ["expect Select Device", "gadid 6",    # Use Image
             "set 3 " + name,                      # file requester: name + Return
             "expect " + name]
 
@@ -148,7 +147,7 @@ def main():
             dev = "/dev/shm/amipart-guitest-%d.hdf" % os.getpid()
             shutil.copy(base, dev)
             try:
-                rc, out = gui(d, ["expect WARNING", "gadid 1", "expect Select Device",
+                rc, out = gui(d, ["expect Select Device",
                                   "set 5 " + dev, "gadid 2",          # manual device name, Select
                                   "expect " + dev, "dump", "lvrow 1 0", "gadid 2",   # unit 0
                                   "expect unit 0", "lvrow 1 1", "gadid 5",
@@ -161,7 +160,7 @@ def main():
                 # Device named on the command line: no device selector, straight
                 # into the editor for that unit; closing it gives the unit list.
                 shutil.copy(base, dev)
-                rc, out = gui(d, ["expect WARNING", "gadid 1", "expect unit 0", "dump"],
+                rc, out = gui(d, ["expect unit 0", "dump"],
                               extra_env={"AMIPART_SHIM_DRIVER": "warpata"}, args=[dev])
                 check("device on the command line: editor opens on it",
                       rc == 0 and "DH1" in out and same(dev, base), out[-600:])
@@ -185,13 +184,13 @@ def main():
         check("stale MBR entry: INFO names the Amiga partition it lies on",
               "SAME BLOCKS AS DH0" in r.stdout and "DELMBR" in r.stdout, r.stdout[-500:])
         shutil.copy(st, os.path.join(d, "t.hdf"))
-        rc, out = gui(d, ["expect WARNING", "gadid 1", "expect Select Device", "gadid 6",
+        rc, out = gui(d, ["expect Select Device", "gadid 6",
                           "set 3 t.hdf", "expect Old PC partition table", "dump",
                           "gad Keep", "expect t.hdf", "dump"])
         check("stale MBR entry: asked when the disk is opened, Keep changes nothing",
               rc == 0 and "same blocks as DH0" in out and "OVERLAP" in out
               and same(st, os.path.join(d, "t.hdf")), out[-900:])
-        rc, out = gui(d, ["expect WARNING", "gadid 1", "expect Select Device", "gadid 6",
+        rc, out = gui(d, ["expect Select Device", "gadid 6",
                           "set 3 t.hdf", "expect Old PC partition table",
                           "gad Remove", "expect t.hdf", "dump"])
         with open(st, "rb") as f:
