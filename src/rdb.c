@@ -1157,8 +1157,10 @@ void RDB_WriteFailText(const struct BlockDev *bd, const struct RDBInfo *rdb,
     case RDBW_OVERFLOW:
         if (bd->last_overflow_mbr) {
             /* the RDB's blocks would run into a PC partition */
+            /* last_overflow_need is a count: the last block is need - 1 */
             snprintf(out, outsz, GS(MSG_RDBFAIL_OVERFLOW_MBR_FMT),
-                     (unsigned long)bd->last_overflow_need,
+                     (unsigned long)(bd->last_overflow_need
+                                     ? bd->last_overflow_need - 1 : 0),
                      (unsigned long)bd->last_overflow_mbr,
                      (unsigned long)bd->last_overflow_avail,
                      (unsigned long)bd->last_overflow_mbr);
@@ -1238,7 +1240,29 @@ WORD RDB_FindFS(const struct RDBInfo *rdb, ULONG dos_type)
 
 static UQUAD mul_sat(UQUAD a, UQUAD b);
 
-BOOL RDB_RestoreCheck(const struct BlockDev *bd, const UBYTE *first,
+/* The block (0..RDB_SCAN_LIMIT-1) that holds this disk's RDSK, by the rule
+   RDB_Read uses: ID, and a zero sum when SummedLongs can be checked.
+   buf: 512 bytes of scratch. */
+static BOOL find_rdsk_block(struct BlockDev *bd, UBYTE *buf, ULONG *out)
+{
+    ULONG blk;
+    for (blk = 0; blk < RDB_SCAN_LIMIT; blk++) {
+        const ULONG *lp = (const ULONG *)buf;
+        ULONG sl, sum = 0, ci;
+        if (!BlockDev_ReadBlock(bd, blk, buf)) continue;
+        if (BE32R(lp[0]) != IDNAME_RIGIDDISK) continue;
+        sl = BE32R(lp[1]);
+        if (sl >= 2 && sl <= 128) {
+            for (ci = 0; ci < sl; ci++) sum += BE32R(lp[ci]);
+            if (sum != 0) continue;
+        }
+        *out = blk;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+BOOL RDB_RestoreCheck(struct BlockDev *bd, const UBYTE *first,
                       BOOL ext, ULONG block_lo, ULONG num_blocks,
                       ULONG *home, char *why, ULONG whysz)
 {
@@ -1264,19 +1288,47 @@ BOOL RDB_RestoreCheck(const struct BlockDev *bd, const UBYTE *first,
         return FALSE;
     }
 
-    /* It goes back to the block its own rdb_RDBBlocksLo names, and that must
-       be one the ROM scans. */
     lo = BE32R(r->rdb_RDBBlocksLo);
-    if (lo >= RDB_SCAN_LIMIT) {
-        snprintf(why, whysz, GS(MSG_RSTCHK_HOME_FMT), (unsigned long)lo,
-                 (unsigned long)(RDB_SCAN_LIMIT - 1));
-        return FALSE;
-    }
-    if (!ext) { block_lo = lo; num_blocks = 1; }
-    if (block_lo != lo) {
-        snprintf(why, whysz, GS(MSG_RSTCHK_LO_FMT), (unsigned long)block_lo,
-                 (unsigned long)lo);
-        return FALSE;
+    if (ext) {
+        /* Extended backup: the header's block_lo is the block the RDSK was
+           FOUND at when the backup was made (RDB_Read does not trust
+           rdb_RDBBlocksLo either).  It must be one the ROM scans. */
+        if (block_lo >= RDB_SCAN_LIMIT) {
+            snprintf(why, whysz, GS(MSG_RSTCHK_HOME_FMT), (unsigned long)block_lo,
+                     (unsigned long)(RDB_SCAN_LIMIT - 1));
+            return FALSE;
+        }
+    } else {
+        /* Single block: it replaces the RDSK this disk has now, where that
+           is.  A disk without one gets it at the block the saved header
+           names, when the ROM scans that block - but never on top of an
+           MBR at block 0. */
+        ULONG cur = 0;
+        UBYTE *b0 = (UBYTE *)AllocVec(512, MEMF_PUBLIC | MEMF_CLEAR);
+        BOOL have, mbr0 = FALSE;
+        if (!b0) {
+            snprintf(why, whysz, "%s", GS(MSG_IC_OUT_OF_MEMORY));
+            return FALSE;
+        }
+        have = find_rdsk_block(bd, b0, &cur);
+        if (!have && BlockDev_ReadBlock(bd, 0, b0))
+            mbr0 = (BOOL)(b0[510] == 0x55 && b0[511] == 0xAA);
+        FreeVec(b0);
+        if (have)
+            block_lo = cur;
+        else {
+            if (lo >= RDB_SCAN_LIMIT) {
+                snprintf(why, whysz, GS(MSG_RSTCHK_HOME_FMT), (unsigned long)lo,
+                         (unsigned long)(RDB_SCAN_LIMIT - 1));
+                return FALSE;
+            }
+            if (lo == 0 && mbr0) {
+                snprintf(why, whysz, "%s", GS(MSG_RSTCHK_MBR0));
+                return FALSE;
+            }
+            block_lo = lo;
+        }
+        num_blocks = 1;
     }
     if (num_blocks == 0) num_blocks = 1;
     end = (UQUAD)block_lo + num_blocks;          /* first block after */
@@ -1307,7 +1359,7 @@ BOOL RDB_RestoreCheck(const struct BlockDev *bd, const UBYTE *first,
                  (unsigned long)dev_blocks);
         return FALSE;
     }
-    if (home) *home = lo;
+    if (home) *home = block_lo;
     return TRUE;
 }
 
@@ -1518,14 +1570,13 @@ BOOL RDB_Read(struct BlockDev *bd, struct RDBInfo *rdb)
         }
 
         /* AmiPart works in 512-byte blocks throughout.  A table that says
-           otherwise is not one it can read or write correctly: refuse it
-           rather than treat its cylinders as 512-byte blocks. */
+           otherwise (old formatters wrote odd values here) is read as
+           512-byte blocks all the same, and RDB_Write puts 512 into the
+           field.  The value is noted so the caller can say so once. */
         if (BE32R(rdsk->rdb_BlockBytes) != 512UL) {
             bd->rdb_block_bytes_bad = BE32R(rdsk->rdb_BlockBytes);
             if (bd->rdb_block_bytes_bad == 0) bd->rdb_block_bytes_bad = 0xFFFFFFFFUL;
             bd->rdb_block_bytes_blk = blk;
-            FreeVec(buf);
-            return FALSE;
         }
 
         rdb->valid       = TRUE;
@@ -2754,6 +2805,12 @@ BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)
                 fshd_parse((const UBYTE *)kf, &s_was_fi);
                 fshd_build(s_was_blk, &s_was_fi);
                 merge_kept(buf, s_was_blk, kf);
+                /* fshd_build writes a GlobalVec of 0 as -1, so a change
+                   from the on-disk 0 to -1 looks like "unchanged" above:
+                   a value that differs from what was read is written. */
+                if (fi->global_vec != s_was_fi.global_vec)
+                    BE32W(fhb->fhb_GlobalVec,
+                          (ULONG)(fi->global_vec ? fi->global_vec : -1L));
                 BE32W(fhb->fhb_ID,          IDNAME_FSHEADER);
                 BE32W(fhb->fhb_SummedLongs, RDB_STRUCT_LONGS);
                 BE32W(fhb->fhb_ChkSum,      0);

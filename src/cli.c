@@ -488,7 +488,7 @@ static BOOL cli_read_rdb(struct BlockDev *bd, struct RDBInfo *rdb)
 {
     BOOL ok = RDB_Read(bd, rdb);
     if (bd->rdb_block_bytes_bad) {
-        /* an RDSK that is not for 512-byte blocks: not read (rdb.c) */
+        /* an RDSK that does not say 512-byte blocks: read as 512 (rdb.c) */
         DP_SNPRINTF(outbuf, GS(MSG_CLI_BLOCKBYTES_FMT),
                     (unsigned long)bd->rdb_block_bytes_blk,
                     (unsigned long)(bd->rdb_block_bytes_bad == 0xFFFFFFFFUL
@@ -1217,7 +1217,8 @@ static LONG cmd_restore(const char *devname, ULONG unit,
     }
     Close(fh); fh = 0;
 
-    /* Only an RDSK block goes back, and only to the block it names. */
+    /* Only an RDSK block goes back, and only to the block RDB_RestoreCheck
+       names (where the disk's RDSK is now). */
     {
         static char why[200];
         if (!RDB_RestoreCheck(bd, buf, FALSE, 0, 1, &home, why, sizeof(why))) {
@@ -2630,6 +2631,9 @@ static LONG cmd_addfs(const char *devname, ULONG unit, BOOL force,
         }
         if (stacksize_s) fi->stack_size = stack_size;
         fi->patch_flags |= 0x180UL;
+        /* 0x100 patches GlobalVec: the entry must then say -1 (a C
+           handler), not a 0 another tool left there (0 = BCPL startup) */
+        fi->global_vec   = -1L;
     } else {
         fi = &s_rdb->filesystems[s_rdb->num_fs];
         memset(fi, 0, sizeof(*fi));
@@ -3237,6 +3241,9 @@ static LONG cmd_init_newmbr(struct BlockDev *bd, BOOL force)
     RDB_InitFresh(s_rdb, cyls, heads, sects);
     s_rdb->rdb_block_lo = 1;
     s_rdb->block_num    = 1;
+    /* the MBR at block 0 is replaced by an empty one right after this
+       write: its old entries must not limit the new table (rdb.h) */
+    s_rdb->mbr_init_pending = TRUE;
 
     cli_puts(GS(MSG_CLI_WRITING_RDB));
     if (!cli_write_rdb(bd, s_rdb)) {

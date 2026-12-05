@@ -46,6 +46,11 @@ Groups:
                 MBR partition while Init with MBR is pending); warnings
                 the resize engines return with success; an foreign-tool-made RDB
                 survives a no-op WRITE byte for byte; small leftovers.
+  endpass_core  end-of-pass review, table core: INIT NEWMBR over a former
+                GPT disk; an RDSK whose rdb_BlockBytes is not 512; the block
+                RESTORE / RESTOREEXT write to; fhb_GlobalVec 0 and ADDFS;
+                IMAGEIN above 4 GB; a failed sync at close; RESCUE WRITE
+                and drive-init code.
 
 Build first:  make linux linux-gui
 Run:          python3 test/reviewtest.py        (from the repo root)
@@ -1080,7 +1085,9 @@ def group_badinput(d):
     def a_cli():
         restore_files()
         before = data(t)
-        for f in ("junk.bak", "sum.bak", "far.bak"):
+        # (far.bak, whose rdb_RDBBlocksLo is 5000: see group_endpass_core -
+        # the block is the one the disk's RDSK is in, not that field)
+        for f in ("junk.bak", "sum.bak"):
             rc, out = cli(d, "t.hdf", "RESTORE=%s FORCE" % f)
             check("CLI RESTORE %s: refused with FORCE, nothing written" % f,
                   rc >= 10 and "REFUSED" in out and data(t) == before, out[-300:])
@@ -1120,7 +1127,7 @@ def group_badinput(d):
     def a_script():
         restore_files()
         before = data(t)
-        for cmd in ("RESTORE FILE=junk.bak", "RESTORE FILE=far.bak",
+        for cmd in ("RESTORE FILE=junk.bak",
                     "RESTOREEXT FILE=lo.erdb", "RESTOREEXT FILE=long.erdb",
                     "RESTOREEXT FILE=nordsk.erdb"):
             rc, out = script(d, ["OPEN FILE:t.hdf 0", cmd])
@@ -1138,7 +1145,7 @@ def group_badinput(d):
     def a_gui():
         restore_files()
         before = data(t)
-        for item, f in ((1, "junk.bak"), (1, "far.bak"),
+        for item, f in ((1, "junk.bak"),
                         (4, "lo.erdb"), (4, "long.erdb"), (4, "nordsk.erdb")):
             rc, out = gui(d, gui_open("t.hdf") + [
                 "menu 1 %d" % item, "expect WARNING", "gadid 1",
@@ -2208,12 +2215,25 @@ def group_lastbatch(d):
         put_block(p, 0, L)
         before = blocks(p)
         rc, out = cli(d, "bb.hdf", "INFO")
-        check("RDSK for 1024-byte blocks: not read, and said so",
-              "1024-byte blocks" in out and "DH0" not in out, out[-400:])
-        rc, out = script(d, ["OPEN FILE:bb.hdf 0", "WRITE"])
-        check("... a script WRITE has nothing to write and changes nothing",
-              "1024-byte blocks" in out and blocks(p) == before,
+        check("RDSK saying 1024 bytes per block: read as 512, and said so",
+              rc == 0 and "says 1024 bytes per block" in out and "DH0" in out
+              and blocks(p) == before, out[-400:])
+        rc, out = cli(d, "bb.hdf", "BACKUP=bb.bak")
+        check("... BACKUP saves it as it is",
+              rc == 0 and data(os.path.join(d, "bb.bak")) == before[0],
               "rc=%d %s" % (rc, out[-300:]))
+        rc, out = script(d, ["OPEN FILE:bb.hdf 0", "WRITE"])
+        after = blocks(p)
+        check("... a WRITE puts 512 into the field and changes nothing else",
+              rc == 0 and "says 1024 bytes per block" in out
+              and longs(after[0])[4] == 512
+              and [x for x in diff_bytes(before, after) if x[0] != 0] == []
+              and [j for (i, j) in diff_bytes(before, after)
+                   if not (8 <= j < 12 or 16 <= j < 20)] == [],
+              "rc=%d %s" % (rc, out[-300:]))
+        rc, out = cli(d, "bb.hdf", "INFO")
+        check("... and no warning afterwards",
+              rc == 0 and "bytes per block" not in out and "DH0" in out, out[-300:])
     attempt("lastbatch: rdb_BlockBytes not 512", r_blockbytes)
 
     def r_badb():
@@ -2339,6 +2359,287 @@ def group_lastbatch(d):
     attempt("lastbatch: host layer", h_host)
 
 
+# =====================================================================
+# Group: end-of-pass review - table core
+# =====================================================================
+
+def group_endpass_core(d):
+    """INIT NEWMBR over a former GPT disk; an RDSK that does not say
+    512-byte blocks is still a table (INIT asks before destroying it);
+    RESTORE / RESTOREEXT write the RDSK where the disk's RDSK is, not where
+    rdb_RDBBlocksLo says; ADDFS replace over a GlobalVec of 0; IMAGEIN of a
+    file above 4 GB; a failed sync at close is a failed command; the
+    overflow message names the last block; RESCUE WRITE does not drop
+    drive-init code on its own."""
+    print("--- end-of-pass review: table core ---")
+
+    def get_block(path, blk):
+        with open(path, "rb") as f:
+            f.seek(blk * 512)
+            return bytearray(f.read(512))
+
+    def a1_newmbr():
+        p = os.path.join(d, "g.hdf")
+        if os.path.exists(p):
+            os.remove(p)
+        subprocess.run(["truncate", "-s", "20M", p], check=True)
+        set_mbr_entry(p, 0, 1, 40959, 0xEE)      # protective MBR of a GPT disk
+        rc, out = cli(d, "g.hdf", "INIT=NEWMBR FORCE")
+        check("CLI INIT NEWMBR on a former GPT disk (0xEE entry from block 1)",
+              rc == 0 and "overflow" not in out and get_block(p, 1)[:4] == b"RDSK"
+              and all(e[0] == 0 for e in mbr_entries(p)[0]), "rc=%d %s" % (rc, out[-300:]))
+    attempt("endpass core: INIT NEWMBR", a1_newmbr)
+
+    def a2_blockbytes():
+        p = make_plain_image(d, "b.hdf")
+        b = get_block(p, 0)
+        struct.pack_into(">I", b, 16, 1024)
+        _put(p, 0, b)
+        rc, out = cli_in(d, "b.hdf", "INIT=NEW", "n\n")
+        check("INIT on an RDSK saying 1024 bytes per block asks before destroying it",
+              "existing RDB found" in out and "Destroy existing RDB" in out
+              and get_block(p, 0) == b, "rc=%d %s" % (rc, out[-300:]))
+        if os.path.exists(GUI):
+            rc, out = gui(d, gui_open("b.hdf")[:-1] + [
+                "expect says 1024 bytes per block", "dump", "gadid 1",
+                "expect b.hdf", "dump"])
+            check("GUI: one warning names the value, then the table is shown",
+                  rc == 0 and "will write 512" in out and "DH1" in out,
+                  "rc=%d %s" % (rc, out[-500:]))
+    attempt("endpass core: rdb_BlockBytes", a2_blockbytes)
+
+    def a3_restore():
+        p = os.path.join(d, "r.hdf")
+        if os.path.exists(p):
+            os.remove(p)
+        rc, out = script(d, ["CREATE FILE r.hdf SIZE=20M", "INIT NEW MBR",
+                             "ADDPART NAME=DH0 LOW=START HIGH=END TYPE=DOS3", "WRITE"])
+        b = get_block(p, 1)
+        struct.pack_into(">I", b, 128, 0)        # rdb_RDBBlocksLo says 0
+        _put(p, 1, b)
+        rc, out = script(d, ["OPEN FILE:r.hdf 0", "BACKUP FILE=r.bak",
+                             "BACKUPEXT FILE=r.erdb"])
+        good = data(p)
+        rc, out = cli(d, "r.hdf", "RESTORE=r.bak FORCE")
+        check("CLI RESTORE: RDSK at block 1, RDBBlocksLo 0: written to block 1",
+              rc == 0 and "to block 1 of" in out and "Writing block 1" in out
+              and data(p) == good, "rc=%d %s" % (rc, out[-300:]))
+        rc, out = script(d, ["OPEN FILE:r.hdf 0", "RESTORE FILE=r.bak"])
+        check("script RESTORE: the same, block 1",
+              rc == 0 and "Block 1 written" in out and data(p) == good,
+              "rc=%d %s" % (rc, out[-300:]))
+        # damage a PART block so the extended restore has something to do
+        with open(p, "r+b") as f:
+            f.seek(2 * 512)
+            f.write(b"\0" * 512)
+        rc, out = cli(d, "r.hdf", "RESTOREEXT=r.erdb FORCE")
+        check("CLI RESTOREEXT: header block 1 is accepted though RDBBlocksLo says 0",
+              rc == 0 and "(1-2)" in out and data(p) == good, "rc=%d %s" % (rc, out[-300:]))
+        with open(p, "r+b") as f:
+            f.seek(2 * 512)
+            f.write(b"\0" * 512)
+        rc, out = script(d, ["OPEN FILE:r.hdf 0", "RESTOREEXT FILE=r.erdb"])
+        check("script RESTOREEXT: the same",
+              rc == 0 and data(p) == good, "rc=%d %s" % (rc, out[-300:]))
+        if os.path.exists(GUI):
+            rc, out = gui(d, gui_open("r.hdf") + [
+                "menu 1 1", "expect WARNING", "gadid 1", "expect Select",
+                "set 3 r.bak", "expect to block 1 of", "gadid 1",
+                "expect restored to block 1", "gadid 1"])
+            check("GUI Restore RDB Block: asks for and writes block 1",
+                  rc == 0 and data(p) == good, "rc=%d %s" % (rc, out[-400:]))
+        # the disk's RDSK is gone, block 0 is an MBR, the header names block 0
+        with open(p, "r+b") as f:
+            f.seek(512)
+            f.write(b"\0" * 512)
+        nordsk = data(p)
+        for how in ("cli", "script"):
+            if how == "cli":
+                rc, out = cli(d, "r.hdf", "RESTORE=r.bak FORCE")
+            else:
+                rc, out = script(d, ["OPEN FILE:r.hdf 0", "RESTORE FILE=r.bak"])
+            check("%s RESTORE never puts an RDSK on the MBR at block 0" % how,
+                  rc != 0 and "MBR" in out and data(p) == nordsk,
+                  "rc=%d %s" % (rc, out[-300:]))
+        # an extended backup whose header names a block the ROM does not scan
+        e = bytearray(data(os.path.join(d, "r.erdb")))
+        struct.pack_into(">I", e, 8, 16)
+        with open(os.path.join(d, "r16.erdb"), "wb") as f:
+            f.write(e)
+        rc, out = cli(d, "r.hdf", "RESTOREEXT=r16.erdb FORCE")
+        check("RESTOREEXT refuses a header block outside 0-15",
+              rc != 0 and "outside blocks 0-15" in out and data(p) == nordsk,
+              "rc=%d %s" % (rc, out[-300:]))
+        # a disk without RDSK and without MBR: the saved RDBBlocksLo is used
+        p2 = make_plain_image(d, "r2.hdf")
+        rc, out = cli(d, "r2.hdf", "BACKUP=r2.bak")
+        good = data(p2)
+        # (a saved header whose RDBBlocksLo is nonsense goes to the block the
+        # disk's RDSK is in; without an RDSK on the disk it is refused)
+        b = bytearray(data(os.path.join(d, "r2.bak")))
+        struct.pack_into(">I", b, 128, 5000)
+        _fix_sum(b)
+        with open(os.path.join(d, "far.bak"), "wb") as f:
+            f.write(b)
+        rc, out = cli(d, "r2.hdf", "RESTORE=far.bak FORCE")
+        check("RESTORE of a header with RDBBlocksLo 5000: to the disk's RDSK block (0)",
+              rc == 0 and "Writing block 0" in out and data(p2)[512:] == good[512:]
+              and data(p2)[:512] == bytes(b), "rc=%d %s" % (rc, out[-300:]))
+        with open(p2, "r+b") as f:
+            f.write(b"\0" * 512)
+        gone = data(p2)
+        rc, out = cli(d, "r2.hdf", "RESTORE=far.bak FORCE")
+        check("... refused on a disk that has no RDSK to say where it goes",
+              rc != 0 and "REFUSED" in out and data(p2) == gone, "rc=%d %s" % (rc, out[-300:]))
+        with open(p2, "r+b") as f:
+            f.write(b"\0" * 512)
+        rc, out = cli(d, "r2.hdf", "RESTORE=r2.bak FORCE")
+        check("RESTORE onto a disk without RDSK uses the saved RDBBlocksLo",
+              rc == 0 and "to block 0 of" in out and data(p2) == good,
+              "rc=%d %s" % (rc, out[-300:]))
+
+        head = os.environ.get("AMIPART_FOREIGN_HEAD", "")
+        if not head or not os.path.exists(head):
+            print("SKIP  RESTORE on the foreign-tool table (no image; set AMIPART_FOREIGN_HEAD)")
+            return
+        p3 = os.path.join(d, "o.img")
+        shutil.copy(head, p3)
+        subprocess.run(["truncate", "-s", "31029460992", p3], check=True)
+
+        def head_blocks():
+            with open(p3, "rb") as f:
+                return f.read(4096 * 512)
+        try:
+            good = head_blocks()
+            rc, out = cli(d, "o.img", "BACKUP=o.bak")
+            rc2, out2 = cli(d, "o.img", "BACKUPEXT=o.erdb")
+            check("foreign-tool table (MBR at 0, RDSK at 2): BACKUP / BACKUPEXT from block 2",
+                  rc == 0 and rc2 == 0 and "block 2" in out and "(2-" in out2,
+                  out[-200:] + out2[-200:])
+            with open(p3, "r+b") as f:           # spoil a text field of the RDSK
+                b = get_block(p3, 2)
+                b[160:168] = b"XXXXXXXX"
+                _fix_sum(b)
+                f.seek(2 * 512)
+                f.write(b)
+            rc, out = cli(d, "o.img", "RESTORE=o.bak FORCE")
+            check("foreign-tool table: RESTORE writes block 2, the MBR stays",
+                  rc == 0 and "Writing block 2" in out and head_blocks() == good,
+                  "rc=%d %s" % (rc, out[-300:]))
+            with open(p3, "r+b") as f:
+                f.seek(3 * 512)
+                f.write(b"\0" * 1024)
+            rc, out = cli(d, "o.img", "RESTOREEXT=o.erdb FORCE")
+            check("foreign-tool table: RESTOREEXT puts every block back",
+                  rc == 0 and head_blocks() == good, "rc=%d %s" % (rc, out[-300:]))
+        finally:
+            os.remove(p3)
+    attempt("endpass core: restore home block", a3_restore)
+
+    def a4_globalvec():
+        hunk = (struct.pack(">IIIII", 0x3F3, 0, 1, 0, 0) + struct.pack(">I", 2)
+                + struct.pack(">II", 0x3E9, 2) + b"GVfsGVfs" + struct.pack(">I", 0x3F2))
+        with open(os.path.join(d, "gv.bin"), "wb") as f:
+            f.write(hunk)
+        for how in ("cli", "script"):
+            p = make_plain_image(d, "gv.hdf")
+            rc, out = cli(d, "gv.hdf", "ADDFS TYPE=0x47560001 FILE=gv.bin FORCE")
+            blk, b = find_block(p, b"FSHD")
+            struct.pack_into(">I", b, 40, 0x10)      # PatchFlags: stack size only
+            struct.pack_into(">I", b, 76, 0)         # GlobalVec 0
+            _put(p, blk, b)
+            if how == "cli":
+                rc, out = cli(d, "gv.hdf", "ADDFS TYPE=0x47560001 FILE=gv.bin FORCE")
+            else:
+                rc, out = script(d, ["OPEN FILE:gv.hdf 0",
+                                     "ADDFS TYPE=0x47560001 FILE=gv.bin", "WRITE"])
+            blk, b = find_block(p, b"FSHD")
+            pf, gv = struct.unpack_from(">I", b, 40)[0], struct.unpack_from(">I", b, 76)[0]
+            check("%s ADDFS replace over PatchFlags $10 / GlobalVec 0: GlobalVec -1 written" % how,
+                  rc == 0 and pf == 0x190 and gv == 0xFFFFFFFF,
+                  "rc=%d pf=%x gv=%x %s" % (rc, pf, gv, out[-200:]))
+        # ... and a GlobalVec of 0 nobody touched still goes back as 0
+        p = make_plain_image(d, "gv.hdf")
+        rc, out = cli(d, "gv.hdf", "ADDFS TYPE=0x47560001 FILE=gv.bin FORCE")
+        blk, b = find_block(p, b"FSHD")
+        struct.pack_into(">I", b, 76, 0)
+        _put(p, blk, b)
+        rc, out = script(d, ["OPEN FILE:gv.hdf 0", "DELPART NAME=DH1", "WRITE"])
+        blk, b = find_block(p, b"FSHD")
+        check("a GlobalVec of 0 that was not changed is written back as 0",
+              rc == 0 and struct.unpack_from(">I", b, 76)[0] == 0, out[-200:])
+    attempt("endpass core: fhb_GlobalVec", a4_globalvec)
+
+    def a5_imagein():
+        p = os.path.join(d, "s.hdf")
+        for gib in (5, 8):
+            subprocess.run(["truncate", "-s", "64M", p], check=True)
+            with open(p, "r+b") as f:
+                f.write(b"keep me")
+            before = data(p)
+            big = os.path.join(d, "big.img")
+            subprocess.run(["truncate", "-s", "%dG" % gib, big], check=True)
+            rc, out = cli(d, "s.hdf", "IMAGEIN=big.img FORCE")
+            os.remove(big)
+            check("IMAGEIN of a %d GiB file onto 64 MB: refused before the first block" % gib,
+                  rc != 0 and "Nothing was written" in out and "%d MB" % (gib * 1024) in out
+                  and data(p) == before, "rc=%d %s" % (rc, out[-300:]))
+    attempt("endpass core: IMAGEIN above 4 GB", a5_imagein)
+
+    def a6_sync():
+        p = make_plain_image(d, "y.hdf")
+        q = subprocess.run([CLI, "IMAGE=y.hdf", "ZEROPART", "NAME=DH0", "FORCE"], cwd=d,
+                           env=dict(os.environ, AMIPART_SHIM_FAILSYNC="1"),
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           errors="replace", timeout=300)
+        out = q.stdout + q.stderr
+        check("ZEROPART with a failed sync at close: return code says failed",
+              q.returncode >= 10 and "FAILED at the final sync" in out,
+              "rc=%d %s" % (q.returncode, out[-300:]))
+        rc, out = cli(d, "y.hdf", "ZEROPART NAME=DH0 FORCE")
+        check("... and 0 when the sync works", rc == 0 and "sync" not in out, out[-200:])
+    attempt("endpass core: sync at close", a6_sync)
+
+    def a7_small():
+        p = os.path.join(d, "v.hdf")
+        if os.path.exists(p):
+            os.remove(p)
+        rc, out = script(d, ["CREATE FILE v.hdf SIZE=20M", "INIT NEW MBR", "WRITE"])
+        set_mbr_entry(p, 0, 2, 100, 0x0B)        # a PC partition from block 2
+        rc, out = script(d, ["OPEN FILE:v.hdf 0",
+                             "ADDPART NAME=DH0 LOW=10 HIGH=20 TYPE=DOS3", "WRITE"])
+        check("RDB overflow into a PC partition names the last block it needs",
+              rc != 0 and "blocks up to 2" in out.replace("\n", " ")
+              and "starts at block 2" in out.replace("\n", " "), out[-400:])
+
+        # RESCUE WRITE on a table with drive-init code: not dropped unasked
+        p = os.path.join(d, "w.hdf")
+        if os.path.exists(p):
+            os.remove(p)
+        rc, out = script(d, ["CREATE FILE w.hdf SIZE=100M", "INIT NEW",
+                             "ADDPART NAME=DH0 LOW=2 HIGH=50 TYPE=DOS3 VOLNAME=Sys",
+                             "ADDPART NAME=DH1 LOW=51 HIGH=150 TYPE=DOS3 VOLNAME=Lost",
+                             "WRITE", "DELPART NAME=DH1", "WRITE"])
+        if rc != 0:
+            raise RuntimeError("setup: " + out[-200:])
+        b = get_block(p, 0)
+        struct.pack_into(">I", b, 36, 40)        # rdb_DriveInit
+        _put(p, 0, b)
+        before = data(p)
+        rc, out = cli_in(d, "w.hdf", "RESCUE WRITE", "y\ny\n")
+        if "DH1" not in out and "Lost" not in out:
+            raise RuntimeError("RESCUE found nothing to add: " + out[-300:])
+        check("RESCUE WRITE without FORCE keeps a table with drive-init code as it is",
+              rc != 0 and data(p) == before and get_block(p, 0)[36:40] == b"\0\0\0\x28",
+              "rc=%d %s" % (rc, out[-400:]))
+        rc, out = cli(d, "w.hdf", "RESCUE WRITE FORCE")
+        check("... and FORCE (the acknowledgement) writes it",
+              rc == 0 and has_block(p, b"PART", "DH1") is not None
+              and get_block(p, 0)[36:40] == b"\xff\xff\xff\xff",
+              "rc=%d %s" % (rc, out[-400:]))
+    attempt("endpass core: small ones", a7_small)
+
+
 def main():
     if not os.path.exists(CLI):
         sys.exit("missing %s - run: make linux" % CLI)
@@ -2349,6 +2650,7 @@ def main():
         group_pcparts(d)
         group_badinput(d)
         group_lastbatch(d)
+        group_endpass_core(d)
     finally:
         shutil.rmtree(d, ignore_errors=True)
     print("ALL PASS" if fails == 0 else "%d FAILED" % fails)

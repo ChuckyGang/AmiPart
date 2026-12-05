@@ -568,7 +568,7 @@ static BOOL sc_read_rdb(struct BlockDev *bd, struct RDBInfo *rdb)
 {
     BOOL ok = RDB_Read(bd, rdb);
     if (bd->rdb_block_bytes_bad) {
-        /* an RDSK that is not for 512-byte blocks: not read (rdb.c) */
+        /* an RDSK that does not say 512-byte blocks: read as 512 (rdb.c) */
         DP_SNPRINTF(s_msg, GS(MSG_CLI_BLOCKBYTES_FMT),
                     (unsigned long)bd->rdb_block_bytes_blk,
                     (unsigned long)(bd->rdb_block_bytes_bad == 0xFFFFFFFFUL
@@ -1504,8 +1504,8 @@ static LONG do_restore(ULONG ln, char **tok, UWORD ntok)
     }
     Close(fh);
 
-    /* Only an RDSK block goes back, and only to the block it names
-       (checked in DRYRUN too; FORCE does not override it). */
+    /* Only an RDSK block goes back, and only to the block RDB_RestoreCheck
+       names (checked in DRYRUN too; FORCE does not override it). */
     {
         static char why[200];
         if (!RDB_RestoreCheck(s_st->bd, buf, FALSE, 0, 1, &home,
@@ -1527,8 +1527,8 @@ static LONG do_restore(ULONG ln, char **tok, UWORD ntok)
         sc_warn(ln, GS(MSG_SCR_PREV_UNSAVED));
 
     {
-        /* The RDSK goes back where its own RDBBlocksLo says it lives (1 on
-           an MBR+RDB disk), see RDB_RestoreCheck above. */
+        /* The RDSK goes back where the disk's RDSK is now (1 on an MBR+RDB
+           disk), see RDB_RestoreCheck above. */
         if (!BlockDev_WriteBlock(s_st->bd, home, buf)) {
             sc_err(ln, GS(MSG_SCR_RESTORE_WRITE_ERR));
         } else {
@@ -2028,6 +2028,9 @@ static LONG do_addfs(ULONG ln, char **tok, UWORD ntok)
         }
         if (kwarg(tok, ntok, "STACKSIZE")) fi->stack_size = stack_size;
         fi->patch_flags |= 0x180UL;   /* enable stack/priority fields */
+        /* 0x100 patches GlobalVec: the entry must then say -1 (a C
+           handler), not a 0 another tool left there (0 = BCPL startup) */
+        fi->global_vec   = -1L;
     } else {
         fi = &s_st->rdb.filesystems[s_st->rdb.num_fs];
         memset(fi, 0, sizeof(*fi));

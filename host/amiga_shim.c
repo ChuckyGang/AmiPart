@@ -165,6 +165,9 @@ static int shim_sync_range(int fd, UQUAD off, UQUAD len)
         }
     return 0;
 }
+/* Set when a sync at close failed: the command has already printed its
+   result by then, so the host main() turns this into a failure code. */
+int host_sync_failed = 0;
 static int shim_sync_close(int fd)
 {
     int i;
@@ -172,8 +175,10 @@ static int shim_sync_close(int fd)
         if (shim_dirty[i].used && shim_dirty[i].fd == fd) {
             shim_dirty[i].used = 0;
             if (shim_dirty[i].failed || shim_do_sync(fd) != 0) {
+                fflush(stdout);
                 fprintf(stderr, "\nERROR: the last writes could not be synced to "
                         "the disk - they may be LOST.\n");
+                host_sync_failed = 1;
                 return -1;
             }
         }

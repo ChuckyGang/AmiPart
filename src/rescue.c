@@ -1448,7 +1448,9 @@ UWORD Rescue_Apply(struct BlockDev *bd, const struct RescueResult *r,
     if (fs_only) emit(ud, GS(MSG_RS_WR_DEFAULTS));
 
     /* The scan has collected every block that can still be read; what the
-       broken chain no longer reaches is gone either way. */
-    if (rdb->chain_truncated) rdb->allow_truncated_write = TRUE;
+       broken chain no longer reaches is gone either way.  Drive-init code
+       is not "unreachable": dropping it stays the user's own decision. */
+    if (rdb->chain_truncated && rdb->chain_trunc_reason != RDB_TRUNC_DRIVEINIT)
+        rdb->allow_truncated_write = TRUE;
     return added;
 }

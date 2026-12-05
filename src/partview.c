@@ -3274,12 +3274,14 @@ BOOL partview_run(const char *devname, ULONG unit)
            Write would drop them.  Say so BEFORE anything can be changed;
            "Continue" acknowledges that writes are allowed (rdb.h). */
         if (bd->rdb_block_bytes_bad) {
-            /* an RDSK that is not for 512-byte blocks: not read (rdb.c) */
+            /* an RDSK that does not say 512-byte blocks: read as 512 (rdb.c) */
             struct EasyStruct bes;
             static char bmsg[400];
+            char bdn[PV_TITLE_DEV_MAX + 1];
             DP_SNPRINTF(bmsg, GS(MSG_PV_BLOCKBYTES_BODY_FMT),
                         (unsigned long)bd->rdb_block_bytes_blk,
-                        devname, (unsigned long)unit,
+                        pv_title_devname(devname, bdn, sizeof(bdn)),
+                        (unsigned long)unit,
                         (unsigned long)(bd->rdb_block_bytes_bad == 0xFFFFFFFFUL
                                         ? 0 : bd->rdb_block_bytes_bad));
             bes.es_StructSize   = sizeof(bes);

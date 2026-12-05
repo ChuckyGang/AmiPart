@@ -302,9 +302,12 @@ BACKUP <file>
 RESTORE <file>
   Restore a single-block backup (a BACKUP file).  The file must be an
   RDB header: an RDSK block with a valid checksum.  It is written to the
-  block the header itself names (rdb_RDBBlocksLo: block 0, or block 1 on
+  block where the disk's RDB header is now (block 0, or block 1 or 2 on
   a disk with a PC partition table) - the questions and the progress
-  line show that block.  Any other file is refused, also with FORCE.
+  line show that block.  On a disk without an RDB header it goes to the
+  block the saved header names (rdb_RDBBlocksLo, 0-15), but never onto a
+  PC partition table (MBR) at block 0.  Any other file is refused, also
+  with FORCE.
   Two Y/N questions are asked before writing (FORCE auto-answers both).
 
   Example:  AmiPart DEV uaehf.device:3 RESTORE ram:rdb.bak
@@ -320,9 +323,10 @@ BACKUPEXT <file>
 RESTOREEXT <file>
   Restore an extended backup (ERDB format).  Validates magic,
   version and block-size before writing.  The first saved block must be
-  an RDB header (RDSK, valid checksum) that names the block the file
-  says it starts at (0-15), and all saved blocks must lie inside the
-  area that RDB reserves for itself (before its first partition
+  an RDB header (RDSK, valid checksum), the block the file says it
+  starts at must be one of blocks 0-15 (it is the block the header was
+  found at when the backup was made), and all saved blocks must lie
+  inside the area that RDB reserves for itself (before its first partition
   cylinder) and on the disk; a file that fails this is refused, also
   with FORCE.  Two Y/N questions (FORCE auto-answers both).
 
@@ -559,8 +563,9 @@ TABLES FROM OTHER TOOLS
   DosEnvec tables, and the task fields and GlobalVec of a filesystem
   entry.  Only a table created by INIT gets AmiPart's own defaults.
 
-  An RDSK whose block size (rdb_BlockBytes) is not 512 is NOT read: a
-  WARNING is printed and the disk is treated as having no RDB.
+  An RDSK whose block size field (rdb_BlockBytes) is not 512 is read as
+  a table of 512-byte blocks all the same.  A WARNING names the value
+  found, and the next write of the table puts 512 into that field.
 
   If a bad-block list in the RDB lies where a table with more entries
   needs room, the write goes ahead and a WARNING says that the list is no
@@ -854,7 +859,8 @@ RESTORE FILE=<path>
   Write a single-block BACKUP file back to the open device.  The file
   size must equal the device block size and the file must be an RDB
   header (RDSK block with a valid checksum); it is written to the block
-  the header names (block 0, or 1 on a disk with a PC partition table).
+  where the disk's RDB header is now (see RESTORE in the command-line
+  part for a disk without one).
   Anything else is an error, also with FORCE.  The in-memory RDB is
   re-read from disk afterwards; a reboot is required before the OS sees
   the restored layout.  In DRYRUN mode, validates the file and writes
@@ -863,9 +869,9 @@ RESTORE FILE=<path>
 RESTOREEXT FILE=<path>
   Restore a full ERDB backup (all RDB blocks) to the open device.  The
   backup's block size must match the device and the file must pass the
-  built-in corruption checks: its first block must be an RDB header that
-  names the block the file starts at, and every block must lie inside
-  that RDB's reserved area (FORCE does not override this).  The
+  built-in corruption checks: its first block must be an RDB header,
+  the file must start at one of blocks 0-15, and every block must lie
+  inside that RDB's reserved area (FORCE does not override this).  The
   in-memory RDB is re-read afterwards;
   reboot required.  In DRYRUN mode, validates the file and writes nothing.
 

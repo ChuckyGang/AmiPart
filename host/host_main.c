@@ -10,6 +10,7 @@
 #include "locale_support.h"
 
 /* argv handed to the shim's ReadArgs */
+extern int   host_sync_failed;   /* amiga_shim.c */
 int          host_argc;
 char       **host_argv;
 
@@ -30,6 +31,14 @@ int main(int argc, char **argv)
                "       amipart IMAGE=<file> <command...>\n"
                "See cmdline.txt for all commands.\n");
         return 5;
+    }
+    if (host_sync_failed) {
+        /* a sync at close failed (amiga_shim.c): whatever the command
+           printed, its writes did not reach the disk */
+        fflush(stdout);
+        fprintf(stderr, "ERROR: writing to the disk FAILED at the final sync. "
+                "Do not trust the result above.\n");
+        if (rc < 20) rc = 20;                    /* RETURN_FAIL */
     }
     return (int)rc;
 }

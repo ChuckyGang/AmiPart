@@ -306,8 +306,8 @@ BOOL rdb_restore_block(struct Window *win, struct BlockDev *bd)
     }
     Close(fh);
 
-    /* Only an RDSK block goes back, and only to the block it names (its own
-       RDBBlocksLo: 1 on an MBR+RDB disk). */
+    /* Only an RDSK block goes back, and only to the block RDB_RestoreCheck
+       names (where the disk's RDSK is now: 1 on an MBR+RDB disk). */
     { static char why[200]; static char rmsg[260];
       if (!RDB_RestoreCheck(bd, buf, FALSE, 0, 1, &home, why, sizeof(why))) {
           DP_SNPRINTF(rmsg, GS(MSG_RDB_RESTORE_REFUSED_FMT), why);

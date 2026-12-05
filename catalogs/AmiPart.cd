@@ -5292,10 +5292,10 @@ MSG_PV_DRIVEINIT_REFUSED_BODY
 Write refused: it would remove the drive-init code\nfrom the RDB.  Reopen the disk and choose\n"Continue (writes allowed)" to override, after\nbacking up the RDB.
 ;
 MSG_CLI_BLOCKBYTES_FMT
-WARNING: the RDSK at block %lu is for %lu-byte blocks. AmiPart only handles\n512-byte blocks and does NOT read this table: the disk is treated as having\nno RDB, and creating a new table would replace it.\n
+WARNING: the RDSK at block %lu says %lu bytes per block. AmiPart treats\nthe table as 512-byte blocks and will write 512 into that field.\n
 ;
 MSG_PV_BLOCKBYTES_BODY_FMT
-The RDSK at block %lu of %s unit %lu\nis for %lu-byte blocks.\n\nAmiPart only handles 512-byte blocks and does\nNOT read this table: the disk is shown as having\nno RDB.  Creating a new table would replace it.
+The RDSK at block %lu of\n%s unit %lu\nsays %lu bytes per block.\n\nAmiPart treats the table as 512-byte blocks\nand will write 512 into that field.
 ;
 MSG_CLI_BADB_LOST_FMT
 WARNING: the bad-block list (block %lu) was in the way of the larger table and is no longer in the RDB. Run the bad block scan again to record it.\n
@@ -5308,4 +5308,7 @@ This is not an AmigaDOS load file (no hunk\nheader $000003F3): not a filesystem 
 ;
 MSG_ATA_CAPACITY_S_FMT
   %s LBA sectors = %s  (%s)
+;
+MSG_RSTCHK_MBR0
+This disk has no RDB, block 0 holds a PC partition table (MBR),\nand the saved RDB header belongs at block 0: it would replace the MBR.
 ;

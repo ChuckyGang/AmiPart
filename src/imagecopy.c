@@ -44,10 +44,16 @@ static BOOL dev_blocks(const struct BlockDev *bd, ULONG *out)
     return TRUE;
 }
 
+#ifdef AMIPART_HOST
+UQUAD HostFileSize(BPTR fh);    /* host/amiga_shim.c: 64-bit file size */
+#endif
+
 BOOL ImageCopy_FileFits(struct BlockDev *bd, const char *path,
                         char *errbuf, ULONG ebsz)
 {
+#ifndef AMIPART_HOST
     struct FileInfoBlock *fib;
+#endif
     BPTR  fh;
     BOOL  ok = TRUE;
 
@@ -60,6 +66,25 @@ BOOL ImageCopy_FileFits(struct BlockDev *bd, const char *path,
         set_err(errbuf, ebsz, GS(MSG_IC_CANNOT_OPEN_FILE));
         return FALSE;
     }
+#ifdef AMIPART_HOST
+    {
+        /* the host knows the size of any file: 64 bit, no wrap */
+        UQUAD sz = HostFileSize(fh);
+        if (sz == 0) {
+            set_err(errbuf, ebsz, GS(MSG_IC_IMAGE_EMPTY));
+            ok = FALSE;
+        } else if (sz % bd->block_size != 0) {
+            set_err(errbuf, ebsz, GS(MSG_IC_NOT_BLOCK_ALIGNED));
+            ok = FALSE;
+        } else if (sz > bd->total_bytes) {
+            if (errbuf && ebsz)
+                snprintf(errbuf, ebsz, GS(MSG_IC_IMAGE_TOO_LARGE_FMT),
+                         (unsigned long)(sz >> 20),
+                         (unsigned long)(bd->total_bytes >> 20));
+            ok = FALSE;
+        }
+    }
+#else
     fib = (struct FileInfoBlock *)AllocVec(sizeof(*fib), MEMF_PUBLIC | MEMF_CLEAR);
     if (fib) {
         if (ExamineFH(fh, fib)) {
@@ -70,8 +95,13 @@ BOOL ImageCopy_FileFits(struct BlockDev *bd, const char *path,
                running check in ImageCopy_FileToDisk still stops it. */
             ULONG sz = (ULONG)fib->fib_Size;
             if (fib->fib_Size == 0) {
-                set_err(errbuf, ebsz, GS(MSG_IC_IMAGE_EMPTY));
-                ok = FALSE;
+                /* empty - or an exact multiple of 4 GB seen as 0: only a
+                   file with nothing to read is empty */
+                UBYTE one;
+                if (Read(fh, &one, 1) <= 0) {
+                    set_err(errbuf, ebsz, GS(MSG_IC_IMAGE_EMPTY));
+                    ok = FALSE;
+                }
             } else if (sz % bd->block_size != 0) {
                 set_err(errbuf, ebsz, GS(MSG_IC_NOT_BLOCK_ALIGNED));
                 ok = FALSE;
@@ -85,6 +115,7 @@ BOOL ImageCopy_FileFits(struct BlockDev *bd, const char *path,
         }
         FreeVec(fib);
     }
+#endif
     Close(fh);
     return ok;
 }

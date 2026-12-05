@@ -77,10 +77,11 @@ struct BlockDev {
     UBYTE            last_overflow_mbr;   /* overflow into a PC partition: its
                                              MBR slot 1-4 (avail = its first
                                              block), 0 = not the reason      */
-    ULONG            rdb_block_bytes_bad; /* RDB_Read refused an RDSK whose
-                                             rdb_BlockBytes is not 512: the
+    ULONG            rdb_block_bytes_bad; /* RDB_Read found an RDSK whose
+                                             rdb_BlockBytes is not 512 (it is
+                                             read as 512 all the same): the
                                              value (0 on disk is stored as
-                                             $FFFFFFFF); 0 = no such refusal */
+                                             $FFFFFFFF); 0 = the field is 512 */
     ULONG            rdb_block_bytes_blk; /* the block that RDSK is in       */
     ULONG            last_write_badb_lost;/* RDB_Write OK, but the bad-block
                                              list at this block lay where the
@@ -348,16 +349,20 @@ WORD RDB_FindFS(const struct RDBInfo *rdb, ULONG dos_type);
 
 /* May a saved RDB be written to this disk?  `first` is the saved RDSK block
    (the whole file of a single-block backup, the first block of an extended
-   one).  It must be an RDSK with a valid checksum whose rdb_RDBBlocksLo lies
-   in the blocks the ROM scans (0..RDB_SCAN_LIMIT-1); that block is returned
-   in *home and is where the RDSK is written.  With ext: block_lo / num_blocks
-   are from the backup file's header - block_lo must be that same block and
-   the whole range must stay inside the saved RDB's reserved area (below its
-   first partitionable cylinder) and on the device.  On FALSE `why` holds one
+   one).  It must be an RDSK with a valid checksum.  The block it is written
+   to is returned in *home.  Single block: the block where the disk's RDSK
+   is now (as RDB_Read finds it); on a disk without one the saved
+   rdb_RDBBlocksLo when the ROM scans that block (0..RDB_SCAN_LIMIT-1), but
+   not block 0 when an MBR is there.  With ext: block_lo / num_blocks are
+   from the backup file's header - block_lo must be a block the ROM scans
+   (it need not equal the saved rdb_RDBBlocksLo: the RDSK is saved from
+   where it was found) and the whole range must stay inside the saved RDB's
+   reserved area (below its first partitionable cylinder) and on the
+   device.  On FALSE `why` holds one
    localized line without a newline.  Not something FORCE may override: a
    file that fails this would put an RDSK or other blocks into partition
    data. */
-BOOL RDB_RestoreCheck(const struct BlockDev *bd, const UBYTE *first,
+BOOL RDB_RestoreCheck(struct BlockDev *bd, const UBYTE *first,
                       BOOL ext, ULONG block_lo, ULONG num_blocks,
                       ULONG *home, char *why, ULONG whysz);
 
