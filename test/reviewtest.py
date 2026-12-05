@@ -1326,6 +1326,36 @@ def group_badinput(d):
               p.returncode >= 10 and data(t) == before, p.stdout[-300:])
     attempt("badinput: declined questions", d_declined)
 
+    # ---- E: DRYRUN ----------------------------------------------------
+    def e_dryrun():
+        fresh()
+        before = data(t)
+        for c in ("INIT NEW FORCE DRYRUN", "CLEARRDB DRYRUN FORCE",
+                  "ZEROPART NAME=DH0 FORCE DRYRUN", "DELPART NAME=DH0 DRYRUN FORCE",
+                  "INFO DRYRUN"):
+            rc, out = cli(d, "t.hdf", c)
+            check("CLI '%s': DRYRUN without SCRIPT is refused, nothing done" % c,
+                  rc >= 10 and "DRYRUN" in out and data(t) == before, out[-300:])
+        p = subprocess.run([CLI, "DRYRUN"], cwd=d, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=60)
+        check("CLI DRYRUN alone is refused", p.returncode >= 10, p.stdout[-200:])
+        # script DRYRUN: INIT NEW over an existing RDB asks nothing
+        with open(os.path.join(d, "s.txt"), "w") as f:
+            f.write("OPEN FILE:t.hdf 0\nINIT NEW\nADDPART NAME=DH3 LOW=START HIGH=END\nWRITE\n")
+        p = subprocess.run([CLI, "SCRIPT=s.txt", "DRYRUN"], cwd=d,
+                           stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=300)
+        check("script DRYRUN: INIT NEW on a partitioned disk asks no question",
+              p.returncode == 0 and "(Y/N)" not in p.stdout and data(t) == before,
+              p.stdout[-400:])
+        p = subprocess.run([CLI, "SCRIPT=s.txt"], cwd=d,
+                           stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=300)
+        check("script without DRYRUN: INIT NEW still asks (end of input = no)",
+              p.returncode != 0 and "(Y/N)" in p.stdout and data(t) == before,
+              p.stdout[-400:])
+    attempt("badinput: DRYRUN", e_dryrun)
+
 
 def main():
     if not os.path.exists(CLI):

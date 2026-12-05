@@ -557,7 +557,10 @@ SCRIPT <file> [DRYRUN] [FORCE]
   stops at that line (the line number is printed) before the command
   runs, exactly as the command line rejects an unknown argument.
 
-  DRYRUN: parse and validate, print what would happen, no writes.
+  DRYRUN: parse and validate, print what would happen, no writes and
+          no Y/N questions.  DRYRUN belongs to SCRIPT only: on a command
+          line without SCRIPT it is an error and nothing is run (it
+          would otherwise be ignored and the command run for real).
   FORCE:  suppress all warnings (same as global FORCE flag).
 
   Example script (ram:setup.txt):

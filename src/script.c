@@ -708,7 +708,9 @@ static LONG do_init(ULONG ln, char **tok, UWORD ntok)
                     ln, (ULONG)s_st->rdb.cylinders,
                     (unsigned)s_st->rdb.num_parts);
             sc_puts(s_msg);
-            if (!sc_ask_yn(GS(MSG_SCR_INIT_DESTROY_ASK))) {
+            /* DRYRUN writes nothing: no question (it would stop an
+               unattended check of the script) */
+            if (!s_st->dryrun && !sc_ask_yn(GS(MSG_SCR_INIT_DESTROY_ASK))) {
                 sc_puts(GS(MSG_SCR_ABORTED));
                 return RETURN_ERROR;
             }

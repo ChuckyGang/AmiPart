@@ -5177,3 +5177,6 @@ Unknown word "%s" for %s.
 MSG_SCR_WORD_TWICE_FMT
 "%s" is given twice.
 ;
+MSG_CLI_DRYRUN_NEEDS_SCRIPT
+DRYRUN only works together with SCRIPT=<file>. Nothing was done.\n
+;

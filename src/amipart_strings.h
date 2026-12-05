@@ -1677,8 +1677,9 @@
 #define MSG_SCR_TOO_MANY_WORDS_FMT   1671
 #define MSG_SCR_UNKNOWN_WORD_FMT     1672
 #define MSG_SCR_WORD_TWICE_FMT       1673
+#define MSG_CLI_DRYRUN_NEEDS_SCRIPT  1674
 
-#define MSG_COUNT 1674
+#define MSG_COUNT 1675
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3364,5 +3365,6 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1671 MSG_SCR_TOO_MANY_WORDS_FMT */ "More than %lu words on the line.",
     /* 1672 MSG_SCR_UNKNOWN_WORD_FMT */ "Unknown word \"%s\" for %s.",
     /* 1673 MSG_SCR_WORD_TWICE_FMT */ "\"%s\" is given twice.",
+    /* 1674 MSG_CLI_DRYRUN_NEEDS_SCRIPT */ "DRYRUN only works together with SCRIPT=<file>. Nothing was done.\n",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

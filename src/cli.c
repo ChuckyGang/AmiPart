@@ -3877,6 +3877,14 @@ LONG cli_run(void)
     s_nowarning = (BOOL)args[ARG_NOWARNING];
     s_lowchip   = (BOOL)args[ARG_LOWCHIP];
 
+    /* DRYRUN is a switch of the script engine.  Anywhere else it would be
+       ignored and the command would run for real - refuse the whole line. */
+    if (args[ARG_DRYRUN] && !args[ARG_SCRIPT]) {
+        cli_puts(GS(MSG_CLI_DRYRUN_NEEDS_SCRIPT));
+        FreeArgs(rdargs);
+        return RETURN_ERROR;
+    }
+
     /* A single stray word (it lands in GROW/M, the only multi-word slot)
      * with no DEV= is a device name for the GUI, not a GROW command. */
     {
