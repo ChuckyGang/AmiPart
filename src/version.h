@@ -6,9 +6,9 @@
    people see (window titles, About, release names - CI reads it from here).
    For the final release: VERNUM "1.0", VERLABEL "1.0", VERSUFFIX "". */
 #define AMIPART_VERNUM   "0.99"
-#define AMIPART_VERLABEL "1.0 RC2"
-#define AMIPART_VERSUFFIX " RC2"           /* after the date in $VER */
-#define AMIPART_VERDATE  "30.11.2026"      /* dd.mm.yyyy, update with VERNUM */
+#define AMIPART_VERLABEL "1.0 RC3"
+#define AMIPART_VERSUFFIX " RC3"           /* after the date in $VER */
+#define AMIPART_VERDATE  "05.12.2026"      /* dd.mm.yyyy, update with VERNUM */
 #define AMIPART_VERSION  "V" AMIPART_VERLABEL
 #define AMIPART_VERTITLE "AmiPart " AMIPART_VERSION
 /* AmigaOS "Version" command string; defined in main.c (kept alive there). */

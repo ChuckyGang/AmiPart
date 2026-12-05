@@ -257,7 +257,7 @@ jobs:
         id: date
         run: |
           echo "DATE=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
-          # Release name comes from src/version.h: "1.0 RC2" -> 1.0-RC2 / rc2
+          # Release name comes from src/version.h: "1.0 RC3" -> 1.0-RC3 / rc3
           LABEL=$(sed -n 's/^#define AMIPART_VERLABEL *"\(.*\)".*/\1/p' src/version.h)
           test -n "$LABEL"
           echo "LABEL=$LABEL" >> "$GITHUB_OUTPUT"
