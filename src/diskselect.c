@@ -366,7 +366,7 @@ WORD DiskSelect_PickDeviceName(struct DevNameList *dn, char *manual_devname_out,
             struct TagItem bt[]      = { { TAG_DONE, 0 } };
             struct TagItem lv_tags[] = {
                 { GTLV_Labels,   (IPTR)&name_list      },
-                { GTLV_CallBack, (IPTR)&namelist_lv_hook },
+                { GUI_LV_SELTAG(&namelist_lv_hook) },
                 { TAG_DONE,    0                 }
             };
             struct Gadget *prev;
@@ -885,7 +885,7 @@ WORD DiskSelect_PickUnit(const char *devname, struct UnitList *ul)
             {
                 struct TagItem lv_tags[] = {
                     { GTLV_Labels,   (IPTR)&ulist            },
-                    { GTLV_CallBack, (IPTR)&namelist_lv_hook },
+                    { GUI_LV_SELTAG(&namelist_lv_hook) },
                     { TAG_DONE,    0              }
                 };
                 struct Gadget *lv_gad;

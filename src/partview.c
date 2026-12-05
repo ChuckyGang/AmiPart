@@ -595,7 +595,7 @@ static void build_part_list(struct RDBInfo *rdb, WORD sel)
 
             snprintf(part_strs[n], sizeof(part_strs[n]),
                     "%c %-7s %9lu %9lu  %-12s  %9s   %4s",
-                    ((WORD)n == sel) ? '>' : ' ',
+                    ((WORD)n == sel && gui_gt_v39()) ? '>' : ' ',
                     nm,
                     (unsigned long)pi->low_cyl,
                     (unsigned long)pi->high_cyl,
@@ -631,7 +631,7 @@ static void build_part_list(struct RDBInfo *rdb, WORD sel)
             /* kept although it lies on an Amiga partition: keep saying so */
             snprintf(part_strs[n], sizeof(part_strs[n]),
                     "%c %-7s %9lu %9lu  %-12s  %9s   %s%s",
-                    ((WORD)n == sel) ? '>' : ' ',
+                    ((WORD)n == sel && gui_gt_v39()) ? '>' : ' ',
                     mp->name,
                     (unsigned long)lo_cyl,
                     (unsigned long)hi_cyl,
@@ -1643,6 +1643,24 @@ static void refresh_listview(struct Window *win, struct Gadget *lv_gad,
     struct TagItem restore[]  = { { GTLV_Top,    0                 }, { TAG_DONE, 0 } };
 
     g_part_sel = sel;
+    if (!lv_gad) {
+        /* no gadgets (rebuild failed after a resize, low memory): keep the
+           row data current for the next successful rebuild */
+        build_part_list(rdb, sel);
+        return;
+    }
+    if (!gui_gt_v39()) {
+        /* gadtools V37: GT_GetGadgetAttrsA() does not exist and the scroll
+           position cannot be read; the list restarts at the top and the
+           gadget shows the selection itself. */
+        struct TagItem selt[] = { { GTLV_Selected, 0 }, { TAG_DONE, 0 } };
+        selt[0].ti_Data = (sel >= 0) ? (ULONG)sel : ~0UL;
+        GT_SetGadgetAttrsA(lv_gad, win, NULL, detach);
+        build_part_list(rdb, sel);
+        GT_SetGadgetAttrsA(lv_gad, win, NULL, reattach);
+        GT_SetGadgetAttrsA(lv_gad, win, NULL, selt);
+        return;
+    }
     /* Detaching/reattaching GTLV_Labels (needed to force a redraw of a
        GTLV_CallBack listview - see gui_force_lv_redraw()) resets the
        scroll position, so save/restore it around the rebuild. Can't use
@@ -2129,7 +2147,7 @@ static BOOL build_gadgets(APTR vi,
     {
         struct TagItem lt[] = {
             { GTLV_Labels,   (IPTR)&part_list  },
-            { GTLV_CallBack, (IPTR)&lv_hook    },
+            { GUI_LV_SELTAG(&lv_hook) },
             { TAG_DONE, 0 }
         };
         ng.ng_LeftEdge   = bor_l + pad;
@@ -4854,10 +4872,13 @@ BOOL partview_run(const char *devname, ULONG unit)
                            GTLV_Selected attribute is never read by the
                            render hook, so setting it here would be dead. */
                         if (sel >= 0) {
+                            /* V37 has no GTLV_MakeVisible: select the row
+                               in the gadget's own display instead */
                             struct TagItem mv[] = {
                                 { GTLV_MakeVisible, (ULONG)sel },
                                 { TAG_DONE, 0 }
                             };
+                            if (!gui_gt_v39()) mv[0].ti_Tag = GTLV_Selected;
                             GT_SetGadgetAttrsA(lv_gad, win, NULL, mv);
                         }
 

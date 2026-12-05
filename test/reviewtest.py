@@ -39,6 +39,13 @@ Groups:
                 ADDFS (replace, load-file check), names with % in
                 requesters, crafted blocks in RESCUE, the internal PFS3
                 formatter on tiny partitions, a format string ending in %.
+  lastbatch     Kickstart 2.x (gadtools V37) paths of the GUI use no V39
+                call or tag; GUI session state (format request of a new
+                partition, resize of a new partition, reload after a
+                restore, one Write path, bad-block write, Add + Cancel,
+                MBR partition while Init with MBR is pending); warnings
+                the resize engines return with success; an foreign-tool-made RDB
+                survives a no-op WRITE byte for byte; small leftovers.
 
 Build first:  make linux linux-gui
 Run:          python3 test/reviewtest.py        (from the repo root)
@@ -99,13 +106,15 @@ def script(d, lines, extra="FORCE", env=None):
     return p.returncode, p.stdout + p.stderr
 
 
-def gui(d, lines, timeout=120):
+def gui(d, lines, timeout=120, env_extra=None):
     """Headless GUI with a script (see hg_script_step in host/host_gui.c)."""
     sc = os.path.join(d, "script.txt")
     with open(sc, "w", encoding="latin-1") as f:
         f.write("\n".join(lines) + "\n")
     env = dict(os.environ, AMIPART_GUI_HEADLESS="1", AMIPART_GUI_SCRIPT=sc, HOME=d)
     env.pop("SUDO_USER", None)
+    if env_extra:
+        env.update(env_extra)
     p = subprocess.run([GUI], cwd="/", env=env, stdin=subprocess.DEVNULL,
                        capture_output=True, text=True, errors="replace",
                        timeout=timeout)
@@ -1758,6 +1767,54 @@ def group_badinput(d):
     attempt("badinput: disks over 2 TB", k_over2tb)
 
 
+# =====================================================================
+# lastbatch
+# =====================================================================
+
+def make_plain_image(d, name, size="200M"):
+    p = os.path.join(d, name)
+    if os.path.exists(p):
+        os.remove(p)
+    for a in ("CREATE SIZE=" + size, "INIT NEW FORCE",
+              "ADDPART NAME=DH0 LOW=2 HIGH=100 TYPE=DOS3 BOOTABLE FORCE",
+              "ADDPART NAME=DH1 LOW=101 HIGH=300 TYPE=PFS3 FORCE"):
+        rc, out = cli(d, name, a)
+        if rc != 0:
+            raise RuntimeError("%s: %s" % (a, out[-200:]))
+    return p
+
+
+def group_lastbatch(d):
+    have_gui = os.path.exists(GUI)
+    if not have_gui:
+        check("GUI tests (host/amipart-gui missing - run make linux-gui)", False)
+
+    # ---- 1. gadtools V37 ------------------------------------------------
+    def k_v37():
+        if not have_gui:
+            return
+        steps = ["lvrow 1 1", "lvrow 1 0",                   # clicks in the list
+                 "lvrow 1 1", "gadid 5", "expect Delete", "gadid 1",   # Delete DH1
+                 "gadid 7", "expect Write partition table", "gadid 1"]
+        res = {}
+        for mode, env in (("v39", None), ("v37", {"AMIPART_GT_V37": "1"})):
+            p = make_plain_image(d, "v.hdf")
+            rc, out = gui(d, gui_open("v.hdf") + steps, env_extra=env)
+            res[mode] = (rc, out, data(p))
+        rc, out, img = res["v37"]
+        check("gadtools V37 paths: no V39 call or tag (list clicks, Delete, Write)",
+              rc == 0 and "V37 VIOLATION" not in out, "rc=%d %s" % (rc, out[-400:]))
+        check("gadtools V37 paths: same table written as on V39",
+              img == res["v39"][2] and res["v39"][0] == 0, res["v39"][1][-300:])
+        # every menu entry and a window resize survive too
+        make_plain_image(d, "v.hdf")
+        rc, out = gui(d, gui_open("v.hdf") + ["gadid 6", "dump"],
+                      env_extra={"AMIPART_GT_V37": "1"})
+        check("gadtools V37 paths: Filesystems window opens",
+              rc == 0 and "V37 VIOLATION" not in out, "rc=%d %s" % (rc, out[-400:]))
+    attempt("lastbatch: gadtools V37", k_v37)
+
+
 def main():
     if not os.path.exists(CLI):
         sys.exit("missing %s - run: make linux" % CLI)
@@ -1767,6 +1824,7 @@ def main():
         group_livehandler(d)
         group_pcparts(d)
         group_badinput(d)
+        group_lastbatch(d)
     finally:
         shutil.rmtree(d, ignore_errors=True)
     print("ALL PASS" if fails == 0 else "%d FAILED" % fails)

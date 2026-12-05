@@ -245,7 +245,7 @@ static WORD pcp_pick_partition_body(struct Window *parent, struct RDBInfo *drdb,
         struct Gadget *lv_gad, *sel_gad, *cancel_gad;
         struct TagItem lv_tags[] = {
             { GTLV_Labels,   (IPTR)&list },
-            { GTLV_CallBack, (IPTR)&pcp_lv_hook },
+            { GUI_LV_SELTAG(&pcp_lv_hook) },
             { TAG_DONE, 0 }
         };
         struct TagItem bt[] = { { TAG_DONE, 0 } };

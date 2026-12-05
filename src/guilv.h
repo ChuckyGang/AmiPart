@@ -28,6 +28,21 @@ BOOL quick_double_click(ULONG s_sec, ULONG s_mic, ULONG c_sec, ULONG c_mic);
  * GTLV_Labels, which resets the scroll position (GTLV_Top) as a side
  * effect; this saves and restores it around the detach/reattach.
  */
+/* TRUE on gadtools V39+ (Kickstart 3.0 and later).  GT_GetGadgetAttrsA(),
+ * GTLV_CallBack and GTLV_MakeVisible do not exist before that: on V37
+ * (Kickstart 2.04/2.1) the call is a jump into another library function
+ * and the tags are ignored. */
+BOOL gui_gt_v39(void);
+
+/* First tag of a listview that marks its chosen row with a render hook:
+ * the hook on V39+, and on V37 gadtools' own display of the selected entry
+ * below the list (GTLV_ShowSelected, NULL) - rows are then drawn by
+ * gadtools from ln_Name.  Use as { GUI_LV_SELTAG(&hook) }. */
+#define GUI_LV_SELTAG(hook) \
+    (gui_gt_v39() ? GTLV_CallBack : GTLV_ShowSelected), \
+    (gui_gt_v39() ? (IPTR)(hook) : (IPTR)0)
+
 void gui_force_lv_redraw(struct Gadget *gad, struct Window *win, struct List *list);
+/* (No-op for a NULL gadget and on gadtools V37.) */
 
 #endif /* GUILV_H */

@@ -78,6 +78,14 @@ static void str_set(struct HGad *g, const char *s)
     g->si.DispPos = 0;
 }
 
+/* AMIPART_GT_V37=1: the program must stay on what gadtools V37 has.  A
+   V39-only call or tag ends the run, so test/reviewtest.py sees it. */
+static void hg_v37_violation(const char *what)
+{
+    fprintf(stderr, "V37 VIOLATION: %s used with AMIPART_GT_V37 set\n", what);
+    exit(97);
+}
+
 static void apply_tags(struct HGad *g, struct TagItem *tags)
 {
     struct TagItem *t;
@@ -108,6 +116,7 @@ static void apply_tags(struct HGad *g, struct TagItem *tags)
             break;
         case GTLV_Top:     g->top = (int)t->ti_Data; lv_clamp(g); break;
         case GTLV_MakeVisible: {
+            if (getenv("AMIPART_GT_V37")) hg_v37_violation("GTLV_MakeVisible");
             int v = (int)t->ti_Data, rows = lv_rows(g);
             if (v < g->top) g->top = v;
             else if (v >= g->top + rows) g->top = v - rows + 1;
@@ -119,7 +128,9 @@ static void apply_tags(struct HGad *g, struct TagItem *tags)
             break; }
         case GTLV_ShowSelected: g->showsel = 1; break;
         case GTLV_ReadOnly:     g->readonly = t->ti_Data != 0; break;
-        case GTLV_CallBack:     g->hook = (struct Hook *)t->ti_Data; break;
+        case GTLV_CallBack:
+            if (getenv("AMIPART_GT_V37")) hg_v37_violation("GTLV_CallBack");
+            g->hook = (struct Hook *)t->ti_Data; break;
         case GTSC_Top:     g->sc_top = (int)t->ti_Data; sc_clamp(g); break;
         case GTSC_Total:   g->sc_total = (int)t->ti_Data; sc_clamp(g); break;
         case GTSC_Visible: g->sc_vis = (int)t->ti_Data; sc_clamp(g); break;
@@ -507,7 +518,7 @@ void GT_SetGadgetAttrsA(struct Gadget *gad, struct Window *win, APTR req, struct
 {
     struct HGad *g = (struct HGad *)gad;
     (void)req;
-    if (!g) return;
+    if (!g) { if (getenv("AMIPART_GT_V37")) hg_v37_violation("GT_SetGadgetAttrsA(NULL gadget)"); return; }
     apply_tags(g, tags);
     if (win && g->win == (struct HWin *)win) hgad_draw(g);
 }
@@ -518,6 +529,7 @@ LONG GT_GetGadgetAttrsA(struct Gadget *gad, struct Window *win, APTR req, struct
     struct TagItem *t;
     LONG n = 0;
     (void)win; (void)req;
+    if (getenv("AMIPART_GT_V37")) hg_v37_violation("GT_GetGadgetAttrsA");
     if (!g) return 0;
     for (t = tags; t && t->ti_Tag != TAG_DONE; t++) {
         ULONG *out = (ULONG *)t->ti_Data;
