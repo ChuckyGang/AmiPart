@@ -431,7 +431,8 @@ static BOOL parse_dec_strict(const char *s, ULONG *out)
     return TRUE;
 }
 
-static BOOL cli_parse_low(const char *s, struct RDBInfo *rdb, ULONG *out)
+static BOOL cli_parse_low(const char *s, struct RDBInfo *rdb,
+                          const struct MBRInfo *mbr, ULONG *out)
 {
     const char *p;
     UQUAD val;
@@ -449,6 +450,12 @@ static BOOL cli_parse_low(const char *s, struct RDBInfo *rdb, ULONG *out)
                     break;
                 }
             }
+            if (!hit) {
+                /* ...and PC (MBR) partitions, which rarely end on a
+                   cylinder boundary */
+                ULONG c2 = MBR_FreeCylFrom(mbr, rdb, cyl);
+                if (c2 != cyl) { cyl = c2; hit = TRUE; }
+            }
         } while (hit);
         *out = cyl;
         return TRUE;
@@ -459,6 +466,7 @@ static BOOL cli_parse_low(const char *s, struct RDBInfo *rdb, ULONG *out)
         for (i = 0; i < rdb->num_parts; i++)
             if (rdb->parts[i].high_cyl + 1 > next)
                 next = rdb->parts[i].high_cyl + 1;
+        next = MBR_CylAfterAll(mbr, rdb, next);   /* PC partitions count too */
         *out = next;
         return TRUE;
     }
@@ -566,6 +574,17 @@ static BOOL cli_read_rdb(struct BlockDev *bd, struct RDBInfo *rdb)
    verify mismatch / device error / overflow / refusal text that the GUI
    shows in its requester (every caller prints its own generic FAILED line
    as well). */
+/* The PC partition table beside the RDB (block 0, RDSK at block 1+), for the
+   commands that place or grow Amiga partitions: none may be put on the
+   blocks of a PC partition.  mbr->valid stays FALSE when there is none. */
+static void cli_read_mbr(struct BlockDev *bd, const struct RDBInfo *rdb,
+                         struct MBRInfo *mbr)
+{
+    memset(mbr, 0, sizeof(*mbr));
+    if (!rdb || !rdb->valid || rdb->block_num == 0) return;
+    if (!MBR_Read(bd, mbr)) memset(mbr, 0, sizeof(*mbr));
+}
+
 static BOOL cli_write_rdb(struct BlockDev *bd, struct RDBInfo *rdb)
 {
     BOOL ok = RDB_Write(bd, rdb);
@@ -1045,6 +1064,7 @@ static LONG cmd_info(const char *devname, ULONG unit)
         if (MBR_Read(bd, &mbr) && mbr.valid) {
             UBYTE mi;
             char  typebuf[12];
+            BOOL  on_rdb = FALSE;
             DP_SNPRINTF(outbuf, GS(MSG_CLI_INFO_MBR_HDR_FMT),
                     (unsigned)MBR_Count(&mbr));
             cli_puts(outbuf);
@@ -1068,14 +1088,26 @@ static LONG cmd_info(const char *devname, ULONG unit)
                                     s_rdb->parts[ov].drive_name);
                         DP_SNPRINTF(fl, "%s%s%s", base, base[0] ? ", " : "", tag);
                         base = fl;
+                    } else if (MBR_PartOnRDBBlocks(mp, s_rdb)) {
+                        /* on the RDB's own blocks: worse still */
+                        DP_SNPRINTF(fl, "%s%s%s", base, base[0] ? ", " : "",
+                                    GS(MSG_CLI_INFO_MBR_ON_RDB));
+                        base = fl;
+                        on_rdb = TRUE;
                     }
                     DP_SNPRINTF(outbuf, GS(MSG_CLI_INFO_MBR_ROW_FMT),
                             mp->name, mlo, mhi, typebuf, base);
                 }
                 cli_puts(outbuf);
             }
-            if (MBR_OverlapMask(&mbr, s_rdb))
-                cli_puts(GS(MSG_CLI_INFO_MBR_OVERLAP_WARN));
+            if (on_rdb)
+                cli_puts(GS(MSG_CLI_INFO_MBR_ON_RDB_WARN));
+            {
+                UBYTE k, stale = 0;
+                for (k = 0; k < MBR_MAX_PARTS; k++)
+                    if (MBR_PartOverlapsRDB(&mbr.parts[k], s_rdb) >= 0) stale = 1;
+                if (stale) cli_puts(GS(MSG_CLI_INFO_MBR_OVERLAP_WARN));
+            }
         }
     }
 
@@ -1464,6 +1496,7 @@ static LONG cmd_addpart(const char *devname, ULONG unit, BOOL force,
 {
     struct BlockDev *bd;
     struct PartInfo *pi;
+    struct MBRInfo   mbr;
     ULONG  low, high;
     ULONG  dostype  = 0x444F5303UL;   /* DOS3 default */
     ULONG  blocksize = 512;           /* default if BLOCKSIZE omitted */
@@ -1515,7 +1548,8 @@ static LONG cmd_addpart(const char *devname, ULONG unit, BOOL force,
         RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_ERROR;
     }
 
-    if (!cli_parse_low(low_s, s_rdb, &low)) {
+    cli_read_mbr(bd, s_rdb, &mbr);
+    if (!cli_parse_low(low_s, s_rdb, &mbr, &low)) {
         cli_puts(GS(MSG_CLI_LOW_INVALID));
         RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_ERROR;
     }
@@ -1569,6 +1603,24 @@ static LONG cmd_addpart(const char *devname, ULONG unit, BOOL force,
             high = clamp_to - 1;
             DP_SNPRINTF(outbuf, GS(MSG_CLI_HIGH_CLAMPED),
                     high, clamp_ex->drive_name, (ULONG)clamp_to);
+            cli_puts(outbuf);
+        }
+    }
+    {
+        /* The same two rules for PC (MBR) partitions, by device block: a
+         * start on one is an error, one that begins further up clamps HIGH
+         * (or is an error with ENFORCESIZE). */
+        ULONG mlo = 0, mhi = 0;
+        WORD  ms = MBR_CylRangeHit(&mbr, s_rdb, low, high, &mlo, &mhi);
+        if (ms >= 0) {
+            if (mlo <= low || enforcesize) {
+                DP_SNPRINTF(outbuf, GS(MSG_CLI_CYLS_OVERLAP),
+                        low, high, mbr.parts[ms].name, mlo, mhi);
+                cli_puts(outbuf); RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_ERROR;
+            }
+            high = mlo - 1;
+            DP_SNPRINTF(outbuf, GS(MSG_CLI_HIGH_CLAMPED),
+                    high, mbr.parts[ms].name, mlo);
             cli_puts(outbuf);
         }
     }
@@ -1739,7 +1791,12 @@ static LONG cmd_grow(const char *devname, ULONG unit, BOOL force,
 
     /* Max cylinder we may grow into: disk end, capped by the next partition
        (found by device block - the neighbours may count other cylinders). */
-    gap_max = RDB_PartMaxHighCyl(s_rdb, pi, pi->low_cyl);
+    {
+        /* ...and by the next PC (MBR) partition */
+        struct MBRInfo mbr;
+        cli_read_mbr(bd, s_rdb, &mbr);
+        gap_max = MBR_PartMaxHighCyl(&mbr, s_rdb, pi, pi->low_cyl);
+    }
     if (gap_max <= pi->high_cyl) {
         DP_SNPRINTF(outbuf, GS(MSG_SCR_GROW_NO_SPACE_FMT), pi->drive_name);
         cli_puts(outbuf);
@@ -3561,7 +3618,7 @@ static LONG cmd_rescue(const char *devname, ULONG unit, BOOL deep,
 /* ADDMBR MBRTYPE=<t> STARTCYL=<cyl> ENDCYL=<cyl|+size> [ACTIVE]     */
 /* ------------------------------------------------------------------ */
 
-static LONG cmd_addmbr(const char *devname, ULONG unit,
+static LONG cmd_addmbr(const char *devname, ULONG unit, BOOL force,
                        const char *mbrtype, const char *startcyl_s,
                        const char *endcyl_s, BOOL active)
 {
@@ -3659,8 +3716,29 @@ static LONG cmd_addmbr(const char *devname, ULONG unit,
     }
 
     cyl_secs  = s_rdb->heads * s_rdb->sectors;
+    /* An MBR entry holds 32-bit sector numbers: a start or end past 2^32
+       sectors must not wrap round to the front of the disk. */
+    if ((UQUAD)lo_cyl * s_rdb->heads * s_rdb->sectors > 0xFFFFFFFFULL ||
+        ((UQUAD)hi_cyl + 1) * s_rdb->heads * s_rdb->sectors > 0x100000000ULL) {
+        DP_SNPRINTF(outbuf, GS(MSG_CLI_ADDMBR_PAST_END_FMT),
+                    (unsigned long)MBR_LastCyl(s_rdb->heads, s_rdb->sectors,
+                                               0xFFFFFFFFULL));
+        cli_puts(outbuf);
+        RDB_FreeCode(s_rdb);
+        BlockDev_Close(bd);
+        return RETURN_ERROR;
+    }
     lba_start = lo_cyl * cyl_secs;
     lba_size  = (hi_cyl - lo_cyl + 1) * cyl_secs;
+
+    /* Block 0 is written at once: ask first, like every other command that
+       writes without a separate WRITE step (FORCE answers Y). */
+    MBR_TypeName(mtype, typebuf);
+    DP_SNPRINTF(outbuf, GS(MSG_CLI_ADDMBR_ASK_FMT), typebuf, lo_cyl, hi_cyl);
+    if (!ask_yn(outbuf, force)) {
+        cli_puts(GS(MSG_CLI_ABORTED_NO_CHANGES));
+        RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_OK;
+    }
 
     mbr.parts[slot].present   = TRUE;
     mbr.parts[slot].type      = mtype;
@@ -3691,7 +3769,8 @@ static LONG cmd_addmbr(const char *devname, ULONG unit,
 /* DELMBR NAME=<MBR1..MBR4>                                           */
 /* ------------------------------------------------------------------ */
 
-static LONG cmd_delmbr(const char *devname, ULONG unit, const char *name)
+static LONG cmd_delmbr(const char *devname, ULONG unit, BOOL force,
+                       const char *name)
 {
     struct BlockDev *bd;
     struct MBRInfo   mbr;
@@ -3720,6 +3799,16 @@ static LONG cmd_delmbr(const char *devname, ULONG unit, const char *name)
         cli_puts(outbuf);
         BlockDev_Close(bd);
         return RETURN_ERROR;
+    }
+
+    /* Block 0 is written at once: ask first (FORCE answers Y). */
+    DP_SNPRINTF(outbuf, GS(MSG_CLI_DELMBR_ASK_FMT), mbr.parts[slot].name,
+                (unsigned long)mbr.parts[slot].lba_start,
+                (unsigned long)(mbr.parts[slot].lba_start +
+                                mbr.parts[slot].lba_size - 1));
+    if (!ask_yn(outbuf, force)) {
+        cli_puts(GS(MSG_CLI_ABORTED_NO_CHANGES));
+        BlockDev_Close(bd); return RETURN_OK;
     }
 
     memset(&mbr.parts[slot], 0, sizeof(mbr.parts[slot]));
@@ -4034,14 +4123,14 @@ LONG cli_run(void)
                                    (const char *)args[ARG_MOUNTLIST]);
 
             if (rc == RETURN_OK && args[ARG_ADDMBR])
-                rc = cmd_addmbr(devname, unit,
+                rc = cmd_addmbr(devname, unit, force,
                                 (const char *)args[ARG_MBRTYPE],
                                 (const char *)args[ARG_STARTCYL],
                                 (const char *)args[ARG_ENDCYL],
                                 (BOOL)args[ARG_ACTIVE]);
 
             if (rc == RETURN_OK && args[ARG_DELMBR])
-                rc = cmd_delmbr(devname, unit,
+                rc = cmd_delmbr(devname, unit, force,
                                 (const char *)args[ARG_NAME]);
         }
     }

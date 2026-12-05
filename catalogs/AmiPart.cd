@@ -5081,3 +5081,39 @@ This disk has MOUNTED partitions:\n%s\n\nTheir handlers still hold the old layou
 MSG_CLI_DELPART_REBOOT
 The table is written, but the deleted partition is still mounted.\nReboot before the disk is used again.\n
 ;
+MSG_RDBFAIL_OVERFLOW_MBR_FMT
+ERROR: metadata overflow: the RDB needs blocks up to %lu, but PC partition\nMBR%lu starts at block %lu. Remove MBR%lu (DELMBR) or a filesystem from the RDB.\n
+;
+MSG_PV_OVERFLOW_MBR_FMT
+Metadata overflow: the partition table needs %lu blocks,\nbut PC partition MBR%lu starts at block %lu.\n\nNothing was written. Delete that PC partition, or\nremove a filesystem from the RDB, then write again.
+;
+MSG_MBR_ON_RDB_NAME
+the Amiga partition table (RDB)
+;
+MSG_CLI_INFO_MBR_ON_RDB
+ON THE RDB BLOCKS
+;
+MSG_CLI_INFO_MBR_ON_RDB_WARN
+WARNING: a PC partition (MBR) covers blocks the Amiga partition table\n(RDB) itself uses. A PC that writes to it destroys the table. Remove the\nentry with DELMBR NAME=MBRn.\n
+;
+MSG_ZERO_MBR_CONFIRM_FMT
+Zero ALL data on PC partition %s?\nBlocks %lu-%lu (%lu blocks) will be\noverwritten with zeros.\n\nALL DATA WILL BE PERMANENTLY DESTROYED!
+;
+MSG_ZERO_MBR_REFUSED_RDB_FMT
+%s (blocks %lu-%lu) covers block 0 or blocks of\nthe Amiga partition table (RDB).\nZeroing it would destroy the table.\n\nNothing was zeroed. Delete or correct the PC partition.
+;
+MSG_ZERO_MBR_REFUSED_PART_FMT
+%s (blocks %lu-%lu) lies on the blocks of\nAmiga partition %s.\nZeroing it would destroy that partition.\n\nNothing was zeroed. Delete or correct the PC partition.
+;
+MSG_ZERO_MBR_REFUSED_END_FMT
+%s (blocks %lu-%lu) runs past the end of the disk.\n\nNothing was zeroed. Correct the PC partition first.
+;
+MSG_CLI_ADDMBR_ASK_FMT
+Add a %s PC partition on cyls %lu-%lu? Block 0 (the MBR) is written at once.
+;
+MSG_CLI_DELMBR_ASK_FMT
+Remove PC partition %s (blocks %lu-%lu) from the MBR? Block 0 is written at once.
+;
+MSG_SCR_MBR_NOW_ASK_FMT
+%s writes the PC partition table (block 0) at once, not at WRITE. Continue?
+;

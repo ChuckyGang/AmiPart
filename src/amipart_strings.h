@@ -1645,8 +1645,20 @@
 #define MSG_PC_SRC_NOT_REMOUNTED_FMT 1639
 #define MSG_PV_INIT_MOUNTED_FMT      1640
 #define MSG_CLI_DELPART_REBOOT       1641
+#define MSG_RDBFAIL_OVERFLOW_MBR_FMT 1642
+#define MSG_PV_OVERFLOW_MBR_FMT      1643
+#define MSG_MBR_ON_RDB_NAME          1644
+#define MSG_CLI_INFO_MBR_ON_RDB      1645
+#define MSG_CLI_INFO_MBR_ON_RDB_WARN 1646
+#define MSG_ZERO_MBR_CONFIRM_FMT     1647
+#define MSG_ZERO_MBR_REFUSED_RDB_FMT 1648
+#define MSG_ZERO_MBR_REFUSED_PART_FMT 1649
+#define MSG_ZERO_MBR_REFUSED_END_FMT 1650
+#define MSG_CLI_ADDMBR_ASK_FMT       1651
+#define MSG_CLI_DELMBR_ASK_FMT       1652
+#define MSG_SCR_MBR_NOW_ASK_FMT      1653
 
-#define MSG_COUNT 1642
+#define MSG_COUNT 1654
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3300,5 +3312,17 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1639 MSG_PC_SRC_NOT_REMOUNTED_FMT */ "Note: source %s was unmounted for the copy and could not be\nmounted again (%s) - reboot to get it back.\n",
     /* 1640 MSG_PV_INIT_MOUNTED_FMT */ "This disk has MOUNTED partitions:\n%s\n\nTheir handlers still hold the old layout; a new table\nunderneath them can corrupt or crash.\nReboot without them first.",
     /* 1641 MSG_CLI_DELPART_REBOOT */ "The table is written, but the deleted partition is still mounted.\nReboot before the disk is used again.\n",
+    /* 1642 MSG_RDBFAIL_OVERFLOW_MBR_FMT */ "ERROR: metadata overflow: the RDB needs blocks up to %lu, but PC partition\nMBR%lu starts at block %lu. Remove MBR%lu (DELMBR) or a filesystem from the RDB.\n",
+    /* 1643 MSG_PV_OVERFLOW_MBR_FMT */ "Metadata overflow: the partition table needs %lu blocks,\nbut PC partition MBR%lu starts at block %lu.\n\nNothing was written. Delete that PC partition, or\nremove a filesystem from the RDB, then write again.",
+    /* 1644 MSG_MBR_ON_RDB_NAME */ "the Amiga partition table (RDB)",
+    /* 1645 MSG_CLI_INFO_MBR_ON_RDB */ "ON THE RDB BLOCKS",
+    /* 1646 MSG_CLI_INFO_MBR_ON_RDB_WARN */ "WARNING: a PC partition (MBR) covers blocks the Amiga partition table\n(RDB) itself uses. A PC that writes to it destroys the table. Remove the\nentry with DELMBR NAME=MBRn.\n",
+    /* 1647 MSG_ZERO_MBR_CONFIRM_FMT */ "Zero ALL data on PC partition %s?\nBlocks %lu-%lu (%lu blocks) will be\noverwritten with zeros.\n\nALL DATA WILL BE PERMANENTLY DESTROYED!",
+    /* 1648 MSG_ZERO_MBR_REFUSED_RDB_FMT */ "%s (blocks %lu-%lu) covers block 0 or blocks of\nthe Amiga partition table (RDB).\nZeroing it would destroy the table.\n\nNothing was zeroed. Delete or correct the PC partition.",
+    /* 1649 MSG_ZERO_MBR_REFUSED_PART_FMT */ "%s (blocks %lu-%lu) lies on the blocks of\nAmiga partition %s.\nZeroing it would destroy that partition.\n\nNothing was zeroed. Delete or correct the PC partition.",
+    /* 1650 MSG_ZERO_MBR_REFUSED_END_FMT */ "%s (blocks %lu-%lu) runs past the end of the disk.\n\nNothing was zeroed. Correct the PC partition first.",
+    /* 1651 MSG_CLI_ADDMBR_ASK_FMT */ "Add a %s PC partition on cyls %lu-%lu? Block 0 (the MBR) is written at once.",
+    /* 1652 MSG_CLI_DELMBR_ASK_FMT */ "Remove PC partition %s (blocks %lu-%lu) from the MBR? Block 0 is written at once.",
+    /* 1653 MSG_SCR_MBR_NOW_ASK_FMT */ "%s writes the PC partition table (block 0) at once, not at WRITE. Continue?",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

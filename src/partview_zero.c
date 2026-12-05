@@ -118,11 +118,16 @@ static void zero_progress_fn(void *ud, ULONG done, ULONG total,
 /* ------------------------------------------------------------------ */
 /* offer_zero_partition                                                 */
 /* ------------------------------------------------------------------ */
-void offer_zero_partition(struct Window *win, struct BlockDev *bd,
-                          const struct RDBInfo *rdb, struct PartInfo *pi)
+/* Shared by the two entry points below: pending-edits refusal, the
+   confirmation (body, already formatted), progress window, result.
+   pi != NULL: zero that Amiga partition (PART_Zero).  pi == NULL: zero
+   exactly the device blocks [first, first + count) (PART_ZeroBlocks). */
+static void zero_confirm_run(struct Window *win, struct BlockDev *bd,
+                             const struct RDBInfo *rdb, struct PartInfo *pi,
+                             const char *name, UQUAD first, UQUAD count,
+                             const char *body)
 {
     struct EasyStruct es;
-    static char confirm_body[256];
     char err_buf[ENGINE_ERRBUF_SIZE];
     LONG r;
 
@@ -143,13 +148,9 @@ void offer_zero_partition(struct Window *win, struct BlockDev *bd,
 
     es.es_GadgetFormat = (UBYTE *)GS(MSG_ZERO_CONFIRM_GADGETS);
 
-    DP_SNPRINTF(confirm_body, GS(MSG_ZERO_CONFIRM_BODY_FMT),
-                pi->drive_name,
-                (unsigned long)pi->low_cyl,
-                (unsigned long)pi->high_cyl);
-    es.es_TextFormat = (UBYTE *)confirm_body;
+    es.es_TextFormat = (UBYTE *)"%s";      /* the name may contain '%' */
 
-    r = EasyRequest(win, &es, NULL);
+    r = EasyRequest(win, &es, NULL, (IPTR)body);
     if (r != 1) return;   /* Cancel */
 
     {
@@ -178,13 +179,20 @@ void offer_zero_partition(struct Window *win, struct BlockDev *bd,
 
         {
             struct ZeroProgUD prog_ud;
-            ULONG heads   = pi->heads   > 0 ? pi->heads   : rdb->heads;
-            ULONG sectors = pi->sectors > 0 ? pi->sectors : rdb->sectors;
-            ULONG total_blocks = (pi->high_cyl - pi->low_cyl + 1) * heads * sectors;
+            ULONG total_blocks;
             BOOL ok;
 
             prog_ud.win = prog_win;
-            ok = PART_Zero(bd, rdb, pi, err_buf, zero_progress_fn, &prog_ud);
+            if (pi) {
+                ULONG heads   = pi->heads   > 0 ? pi->heads   : rdb->heads;
+                ULONG sectors = pi->sectors > 0 ? pi->sectors : rdb->sectors;
+                total_blocks = (pi->high_cyl - pi->low_cyl + 1) * heads * sectors;
+                ok = PART_Zero(bd, rdb, pi, err_buf, zero_progress_fn, &prog_ud);
+            } else {
+                total_blocks = (ULONG)count;
+                ok = PART_ZeroBlocks(bd, first, count, err_buf,
+                                     zero_progress_fn, &prog_ud);
+            }
 
             if (prog_win) { CloseWindow(prog_win); prog_win = NULL; }
 
@@ -192,14 +200,33 @@ void offer_zero_partition(struct Window *win, struct BlockDev *bd,
             if (ok) {
                 static char ok_msg[128];
                 DP_SNPRINTF(ok_msg, GS(MSG_ZERO_OK_FMT),
-                            pi->drive_name, (unsigned long)total_blocks);
+                            name, (unsigned long)total_blocks);
                 es.es_Title      = (UBYTE *)GS(MSG_ZERO_OK_TITLE);
-                es.es_TextFormat = (UBYTE *)ok_msg;
+                es.es_TextFormat = (UBYTE *)"%s";
+                EasyRequest(win, &es, NULL, (IPTR)ok_msg);
             } else {
                 es.es_Title      = (UBYTE *)GS(MSG_ZERO_FAIL_TITLE);
-                es.es_TextFormat = (UBYTE *)err_buf;
+                es.es_TextFormat = (UBYTE *)"%s";
+                EasyRequest(win, &es, NULL, (IPTR)err_buf);
             }
-            EasyRequest(win, &es, NULL);
         }
     }
+}
+
+void offer_zero_partition(struct Window *win, struct BlockDev *bd,
+                          const struct RDBInfo *rdb, struct PartInfo *pi)
+{
+    static char confirm_body[256];
+    DP_SNPRINTF(confirm_body, GS(MSG_ZERO_CONFIRM_BODY_FMT),
+                pi->drive_name,
+                (unsigned long)pi->low_cyl,
+                (unsigned long)pi->high_cyl);
+    zero_confirm_run(win, bd, rdb, pi, pi->drive_name, 0, 0, confirm_body);
+}
+
+void pv_zero_blocks(struct Window *win, struct BlockDev *bd,
+                    const char *name, UQUAD first, UQUAD count,
+                    const char *body)
+{
+    zero_confirm_run(win, bd, NULL, NULL, name, first, count, body);
 }

@@ -162,8 +162,10 @@ BOOL MBR_Read(struct BlockDev *bd, struct MBRInfo *mbr)
                 for (j = 0; j < i; j++) {
                     struct MBRPart *q = &mbr->parts[j];
                     if (!q->present) continue;
-                    if (p->lba_start < q->lba_start + q->lba_size &&
-                        q->lba_start < p->lba_start + p->lba_size) {
+                    /* 64-bit sums: start + size of a past-the-end entry
+                       can pass 2^32 and must not wrap to a small number */
+                    if ((UQUAD)p->lba_start < (UQUAD)q->lba_start + q->lba_size &&
+                        (UQUAD)q->lba_start < (UQUAD)p->lba_start + p->lba_size) {
                         sane = FALSE; break;
                     }
                 }
@@ -216,10 +218,13 @@ BOOL MBR_Write(struct BlockDev *bd, struct MBRInfo *mbr)
     buf = (UBYTE *)AllocVec(512, MEMF_PUBLIC | MEMF_CLEAR);
     if (!buf) return FALSE;
 
-    /* Preserve the existing boot-code area (bytes 0-445).
-       If the read fails (blank device), start from zeros. */
-    if (!BlockDev_ReadBlock(bd, 0, buf))
-        memset(buf, 0, 512);
+    /* Preserve the existing boot-code area (bytes 0-445).  A block 0 that
+       cannot be READ is not rewritten from zeros: nothing is known about
+       what it holds (boot code, or an RDSK - see below). */
+    if (!BlockDev_ReadBlock(bd, 0, buf)) {
+        FreeVec(buf);
+        return FALSE;
+    }
 
     /* Refuse if block 0 holds a RigidDiskBlock: stamping partition entries
        and the 0x55AA signature into its tail breaks the RDSK checksum and
@@ -283,6 +288,166 @@ BOOL MBR_WriteEmpty(struct BlockDev *bd)
     return ok;
 }
 
+/* [first, end) of a present entry; FALSE for an empty one. */
+static BOOL mbr_part_range(const struct MBRPart *mp, UQUAD *first, UQUAD *end)
+{
+    if (!mp->present || mp->lba_size == 0) return FALSE;
+    *first = mp->lba_start;
+    *end   = (UQUAD)mp->lba_start + mp->lba_size;
+    return TRUE;
+}
+
+WORD MBR_FindOverlap(const struct MBRInfo *mbr, UQUAD start, UQUAD end,
+                     UQUAD old_start, UQUAD old_end)
+{
+    WORD  best = -1;
+    UQUAD best_s = 0;
+    UWORD i;
+
+    if (!mbr || !mbr->valid || end <= start) return -1;
+    for (i = 0; i < MBR_MAX_PARTS; i++) {
+        UQUAD s, e;
+        if (!mbr_part_range(&mbr->parts[i], &s, &e)) continue;
+        if (!(start < e && s < end)) continue;
+        if (old_end > old_start && old_start < e && s < old_end) continue;
+        if (best < 0 || s < best_s) { best = (WORD)i; best_s = s; }
+    }
+    return best;
+}
+
+void MBR_PartCyls(const struct MBRPart *mp, UQUAD cyl_blocks,
+                  ULONG *lo, ULONG *hi, ULONG *after)
+{
+    UQUAD s = 0, e = 0, v;
+    if (cyl_blocks == 0) cyl_blocks = 1;
+    if (!mbr_part_range(mp, &s, &e)) { s = 0; e = 1; }
+    v = s / cyl_blocks;                       if (lo)    *lo    = (ULONG)v;
+    v = (e - 1) / cyl_blocks;                 if (hi)    *hi    = (ULONG)v;
+    v = (e + cyl_blocks - 1) / cyl_blocks;    if (after) *after = (ULONG)v;
+}
+
+void MBR_PartBounds(const struct MBRInfo *mbr, const struct RDBInfo *rdb,
+                    const struct PartInfo *pi, ULONG *left_end,
+                    ULONG *right_start)
+{
+    UQUAD cb, ps, pe;
+    UWORD i;
+
+    if (!mbr || !mbr->valid || !rdb || !pi) return;
+    cb = RDB_PartCylBlocks(rdb, pi);
+    if (cb == 0) return;
+    ps = RDB_PartStartBlock(rdb, pi);
+    pe = RDB_PartEndBlock(rdb, pi);
+    for (i = 0; i < MBR_MAX_PARTS; i++) {
+        UQUAD s, e;
+        ULONG lo, after;
+        if (!mbr_part_range(&mbr->parts[i], &s, &e)) continue;
+        MBR_PartCyls(&mbr->parts[i], cb, &lo, NULL, &after);
+        if (e <= ps) {                       /* PC partition below */
+            if (left_end && after > *left_end) *left_end = after;
+        } else if (s >= pe) {                /* PC partition above */
+            if (right_start && lo < *right_start) *right_start = lo;
+        }
+        /* else: already on the partition's own blocks (stale entry) */
+    }
+}
+
+ULONG MBR_PartMaxHighCyl(const struct MBRInfo *mbr, const struct RDBInfo *rdb,
+                         const struct PartInfo *pi, ULONG lo)
+{
+    ULONG hi = RDB_PartMaxHighCyl(rdb, pi, lo);
+    UQUAD cb = RDB_PartCylBlocks(rdb, pi);
+    WORD  slot;
+    ULONG mlo;
+
+    if (cb == 0 || hi < lo) return hi;
+    slot = MBR_FindOverlap(mbr, cb * lo, cb * ((UQUAD)hi + 1),
+                           RDB_PartStartBlock(rdb, pi), RDB_PartEndBlock(rdb, pi));
+    if (slot < 0) return hi;
+    MBR_PartCyls(&mbr->parts[slot], cb, &mlo, NULL, NULL);
+    if (mlo <= lo) return lo > 0 ? lo - 1 : 0;      /* no room at all */
+    return mlo - 1;
+}
+
+ULONG MBR_FreeCylFrom(const struct MBRInfo *mbr, const struct RDBInfo *rdb,
+                      ULONG cyl)
+{
+    UQUAD cb;
+    UWORD guard;
+    if (!mbr || !mbr->valid || !rdb) return cyl;
+    cb = (UQUAD)rdb->heads * rdb->sectors;
+    if (cb == 0) return cyl;
+    for (guard = 0; guard <= MBR_MAX_PARTS; guard++) {
+        ULONG after;
+        WORD  slot = MBR_FindOverlap(mbr, cb * cyl, cb * ((UQUAD)cyl + 1), 0, 0);
+        if (slot < 0) break;
+        MBR_PartCyls(&mbr->parts[slot], cb, NULL, NULL, &after);
+        if (after <= cyl) break;
+        cyl = after;
+    }
+    return cyl;
+}
+
+ULONG MBR_CylAfterAll(const struct MBRInfo *mbr, const struct RDBInfo *rdb,
+                      ULONG cyl)
+{
+    UQUAD cb;
+    UWORD i;
+    if (!mbr || !mbr->valid || !rdb) return cyl;
+    cb = (UQUAD)rdb->heads * rdb->sectors;
+    if (cb == 0) return cyl;
+    for (i = 0; i < MBR_MAX_PARTS; i++) {
+        ULONG after;
+        if (!mbr->parts[i].present || mbr->parts[i].lba_size == 0) continue;
+        MBR_PartCyls(&mbr->parts[i], cb, NULL, NULL, &after);
+        if (after > cyl) cyl = after;
+    }
+    return cyl;
+}
+
+WORD MBR_CylRangeHit(const struct MBRInfo *mbr, const struct RDBInfo *rdb,
+                     ULONG lo, ULONG hi, ULONG *mlo, ULONG *mhi)
+{
+    UQUAD cb;
+    WORD  slot;
+    if (!mbr || !mbr->valid || !rdb || lo > hi) return -1;
+    cb = (UQUAD)rdb->heads * rdb->sectors;
+    if (cb == 0) return -1;
+    slot = MBR_FindOverlap(mbr, cb * lo, cb * ((UQUAD)hi + 1), 0, 0);
+    if (slot >= 0) MBR_PartCyls(&mbr->parts[slot], cb, mlo, mhi, NULL);
+    return slot;
+}
+
+BOOL MBR_PartOnRDBBlocks(const struct MBRPart *mp, const struct RDBInfo *rdb)
+{
+    UQUAD s, e;
+    if (!mp || !rdb || !rdb->valid) return FALSE;
+    if (!mbr_part_range(mp, &s, &e)) return FALSE;
+    return (BOOL)(s <= (UQUAD)RDB_LastMetaBlock(rdb) &&
+                  (UQUAD)rdb->block_num < e);
+}
+
+int MBR_ZeroRefusal(const struct MBRPart *mp, const struct RDBInfo *rdb,
+                    UQUAD disk_blocks, WORD *part)
+{
+    UQUAD s, e;
+    if (part) *part = -1;
+    if (!mp || !mbr_part_range(mp, &s, &e)) return MBR_ZR_BLOCK0;
+    if (s == 0) return MBR_ZR_BLOCK0;
+    if (mp->past_end || e > 0x100000000ULL ||
+        (disk_blocks > 0 && e > disk_blocks)) return MBR_ZR_PAST_END;
+    if (rdb && rdb->valid) {
+        WORD  h;
+        ULONG last = RDB_LastMetaBlock(rdb);
+        ULONG lay  = RDB_LayoutLastBlock(rdb);
+        if (lay > last) last = lay;
+        if (s <= (UQUAD)last && (UQUAD)rdb->block_num < e) return MBR_ZR_RDB;
+        h = RDB_FindOverlap(rdb, s, e, NULL);
+        if (h >= 0) { if (part) *part = h; return MBR_ZR_PART; }
+    }
+    return MBR_ZR_OK;
+}
+
 WORD MBR_PartOverlapsRDB(const struct MBRPart *mp, const struct RDBInfo *rdb)
 {
     UQUAD mlo, mhi;
@@ -308,7 +473,8 @@ UBYTE MBR_OverlapMask(const struct MBRInfo *mbr, const struct RDBInfo *rdb)
     UWORD i;
     if (!mbr || !mbr->valid) return 0;
     for (i = 0; i < MBR_MAX_PARTS; i++)
-        if (MBR_PartOverlapsRDB(&mbr->parts[i], rdb) >= 0)
+        if (MBR_PartOverlapsRDB(&mbr->parts[i], rdb) >= 0 ||
+            MBR_PartOnRDBBlocks(&mbr->parts[i], rdb))
             mask |= (UBYTE)(1 << i);
     return mask;
 }
@@ -339,7 +505,7 @@ BOOL MBR_RangePastEnd(ULONG hi, ULONG heads, ULONG sectors, UQUAD disk_blocks)
 {
     UQUAD end;   /* first block after the partition */
     if (heads == 0 || sectors == 0) return FALSE;
-    end = (UQUAD)(hi + 1) * heads * sectors;
+    end = ((UQUAD)hi + 1) * heads * sectors;   /* hi + 1 in 64 bits: no wrap */
     if (end > 0x100000000ULL) return TRUE;
     return (BOOL)(disk_blocks > 0 && end > disk_blocks);
 }
@@ -375,6 +541,9 @@ BOOL MBR_RangeConflicts(ULONG lo, ULONG hi, const struct RDBInfo *rdb,
     if (rdb && rdb->valid) {
         if (rdb->heads > 0 && rdb->sectors > 0) {
             UQUAD cb = (UQUAD)rdb->heads * rdb->sectors;
+            /* the RDB's own blocks, as RDB_Write would lay them out now (on a
+               table with rdb_LoCylinder 0 nothing else keeps them apart) */
+            if (cb * lo <= (UQUAD)RDB_LayoutLastBlock(rdb)) return TRUE;
             if (RDB_FindOverlap(rdb, cb * lo, cb * ((UQUAD)hi + 1), NULL) >= 0)
                 return TRUE;
         } else {
@@ -396,8 +565,8 @@ BOOL MBR_RangeConflicts(ULONG lo, ULONG hi, const struct RDBInfo *rdb,
             if (i == (UWORD)own_slot) continue;
             if (!mbr->parts[i].present) continue;
             olo = MBR_LBAToCyl(mbr->parts[i].lba_start, heads, sectors);
-            ohi = MBR_LBAToCyl(mbr->parts[i].lba_start + mbr->parts[i].lba_size - 1,
-                               heads, sectors);
+            /* last cylinder in 64 bits: a past-the-end entry must not wrap */
+            MBR_PartCyls(&mbr->parts[i], (UQUAD)heads * sectors, NULL, &ohi, NULL);
             if (mbr_cyls_overlap(lo, hi, olo, ohi)) return TRUE;
         }
     }

@@ -103,6 +103,17 @@ BOOL PART_Move(struct BlockDev *bd, const struct RDBInfo *rdb,
  * Useful before disk imaging so unused space compresses well.
  * err_buf must be at least ENGINE_ERRBUF_SIZE bytes.
  */
+/*
+ * Zero exactly the device blocks [first, first + count) - a range that is
+ * NOT a whole number of cylinders, e.g. a PC (MBR) partition.  Takes any DOS
+ * device on those blocks offline first (TakeRangeOffline).  Refuses block 0
+ * and anything past the device.  The CALLER checks that the range holds no
+ * RDB block and no Amiga partition (MBR_ZeroRefusal).
+ */
+BOOL PART_ZeroBlocks(struct BlockDev *bd, UQUAD first, UQUAD count,
+                     char *err_buf,
+                     MoveProgressFn progress_fn, void *progress_ud);
+
 BOOL PART_Zero(struct BlockDev *bd, const struct RDBInfo *rdb,
                const struct PartInfo *pi,
                char *err_buf,

@@ -1132,6 +1132,15 @@ void RDB_WriteFailText(const struct BlockDev *bd, const struct RDBInfo *rdb,
     }
     switch (bd->last_write_fail) {
     case RDBW_OVERFLOW:
+        if (bd->last_overflow_mbr) {
+            /* the RDB's blocks would run into a PC partition */
+            snprintf(out, outsz, GS(MSG_RDBFAIL_OVERFLOW_MBR_FMT),
+                     (unsigned long)bd->last_overflow_need,
+                     (unsigned long)bd->last_overflow_mbr,
+                     (unsigned long)bd->last_overflow_avail,
+                     (unsigned long)bd->last_overflow_mbr);
+            return;
+        }
         snprintf(out, outsz, GS(MSG_RDBFAIL_OVERFLOW_FMT),
                  (unsigned long)bd->last_overflow_need,
                  (unsigned long)bd->last_overflow_avail);
@@ -2187,6 +2196,7 @@ static BOOL write_validate(struct BlockDev *bd, const struct RDBInfo *rdb)
         bd->last_write_fail_part2 = 0;
         bd->last_overflow_need    = 0;
         bd->last_overflow_avail   = 0;
+        bd->last_overflow_mbr     = 0;
         bd->last_io_err           = 0;   /* stale value must not mask a refusal */
         bd->last_verify_fail      = 0;
     }
@@ -2261,24 +2271,51 @@ static BOOL write_fits(struct BlockDev *bd, const struct RDBInfo *rdb,
         bd->last_io_err = 0;
         return FALSE;
     }
+    /* A PC partition table in block 0 (RDSK at block 1+): the RDB's blocks
+       must also stop before every PC partition.  Those often start inside
+       the reserved area (LBA 63, 2048...) - blocks the two bounds above
+       still count as free.  Block 0 is read for this; with "Init with MBR"
+       pending the table on the disk is about to be replaced by an empty
+       one and does not count. */
+    if (rdb->rdb_block_lo >= 1 && !rdb->mbr_init_pending) {
+        struct MBRInfo *m = (struct MBRInfo *)
+            AllocVec(sizeof(*m), MEMF_PUBLIC | MEMF_CLEAR);
+        WORD slot = -1;
+        if (!m) { bd->last_write_fail = RDBW_NOMEM; return FALSE; }
+        if (MBR_Read(bd, m))
+            slot = MBR_FindOverlap(m, rdb->rdb_block_lo,
+                                   (UQUAD)last_used_blk + 1, 0, 0);
+        if (slot >= 0) {
+            bd->last_overflow_need  = last_used_blk + 1;
+            bd->last_overflow_avail = m->parts[slot].lba_start;
+            bd->last_overflow_mbr   = (UBYTE)(slot + 1);
+            bd->last_write_fail     = RDBW_OVERFLOW;
+        }
+        bd->last_io_err = 0;      /* an unreadable block 0 is not a refusal */
+        FreeVec(m);
+        if (slot >= 0) return FALSE;
+    }
     return TRUE;
 }
 
-BOOL RDB_WriteCheck(struct BlockDev *bd, const struct RDBInfo *rdb)
+ULONG RDB_LayoutLastBlock(const struct RDBInfo *rdb)
 {
-    ULONG end;
+    ULONG end = rdb->rdb_block_lo + 1 + rdb->num_parts + rdb->num_fs;
     UWORD i;
-
-    if (!write_validate(bd, rdb)) return FALSE;
-    /* same layout arithmetic as RDB_Write: RDSK, PART and FSHD blocks, then
-       the LSEG chains */
-    end = rdb->rdb_block_lo + 1 + rdb->num_parts + rdb->num_fs;
-    for (i = 0; i < rdb->num_fs; i++) {
+    for (i = 0; i < rdb->num_fs && i < MAX_FILESYSTEMS; i++) {
         const struct FSInfo *fi = &rdb->filesystems[i];
         if (fi->code && fi->code_size > 0)
             end += (fi->code_size + 491UL) / 492UL;
     }
-    return write_fits(bd, rdb, end - 1);
+    return end - 1;
+}
+
+BOOL RDB_WriteCheck(struct BlockDev *bd, const struct RDBInfo *rdb)
+{
+    if (!write_validate(bd, rdb)) return FALSE;
+    /* same layout arithmetic as RDB_Write: RDSK, PART and FSHD blocks, then
+       the LSEG chains */
+    return write_fits(bd, rdb, RDB_LayoutLastBlock(rdb));
 }
 
 BOOL RDB_Write(struct BlockDev *bd, struct RDBInfo *rdb)

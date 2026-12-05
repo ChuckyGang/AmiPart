@@ -566,6 +566,26 @@ BOOL offer_move_partition(struct Window *win,
 
                     cyl_ok = PART_CanMove(rdb, pi, new_lo, &new_hi_tmp, can_err);
                     if (cyl_ok) {
+                        /* never onto the blocks of a PC (MBR) partition */
+                        const struct MBRInfo *m = pv_mbr();
+                        UQUAD cb = RDB_PartCylBlocks(rdb, pi);
+                        WORD  ms = MBR_FindOverlap(m, cb * new_lo,
+                                       cb * ((UQUAD)new_hi_tmp + 1),
+                                       RDB_PartStartBlock(rdb, pi),
+                                       RDB_PartEndBlock(rdb, pi));
+                        if (ms >= 0) {
+                            ULONG mlo, mhi;
+                            MBR_PartCyls(&m->parts[ms], cb, &mlo, &mhi, NULL);
+                            snprintf(can_err, sizeof(can_err),
+                                     GS(MSG_PM_POSITION_OVERLAPS),
+                                     (unsigned long)new_lo,
+                                     (unsigned long)new_hi_tmp,
+                                     m->parts[ms].name,
+                                     (unsigned long)mlo, (unsigned long)mhi);
+                            cyl_ok = FALSE;
+                        }
+                    }
+                    if (cyl_ok) {
                         /* The blocks move first and the table is written
                            after: apply RDB_Write's rules to the new table
                            now, while nothing has been touched. */

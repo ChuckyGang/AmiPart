@@ -29,6 +29,12 @@
 /* Human-readable filesystem name for a DosType. buf >= 16 bytes. */
 void FriendlyDosType(ULONG dostype, char *buf);
 
+/* The PC partition table (MBR) of the disk in the main window, or NULL.
+   No Amiga partition may be put on the blocks of a PC partition: the Edit
+   and Move dialogs check their ranges against it (mbr.h MBR_FindOverlap). */
+struct MBRInfo;
+const struct MBRInfo *pv_mbr(void);
+
 /* ------------------------------------------------------------------ */
 /* partview_dialogs.c                                                   */
 /* ------------------------------------------------------------------ */
@@ -126,6 +132,11 @@ void  copy_whole_disk_to_disk(struct Window *win, struct BlockDev *bd,
 
 void  offer_zero_partition(struct Window *win, struct BlockDev *bd,
                            const struct RDBInfo *rdb, struct PartInfo *pi);
+/* Same flow (pending-edits refusal, confirmation with the given body,
+   progress, result) for exactly the device blocks [first, first + count). */
+void  pv_zero_blocks(struct Window *win, struct BlockDev *bd,
+                     const char *name, UQUAD first, UQUAD count,
+                     const char *body);
 
 /* ------------------------------------------------------------------ */
 /* partview_shrink.c                                                    */
@@ -161,7 +172,9 @@ void  offer_edit_mbr_part(struct Window *win, struct BlockDev *bd,
 BOOL  offer_clear_rdb(struct Window *win, struct BlockDev *bd,
                       const struct RDBInfo *rdb, const struct MBRInfo *mbr);
 
-/* Zero-out an MBR partition (converts LBA to approximate cyl range). */
+/* Zero-out an MBR partition: exactly its blocks [lba_start, lba_start +
+   lba_size), refused when they hold block 0, an RDB block or blocks of an
+   Amiga partition (mbr.h MBR_ZeroRefusal). */
 void  offer_zero_mbr_part(struct Window *win, struct BlockDev *bd,
                           const struct RDBInfo *rdb, const struct MBRInfo *mbr,
                           UBYTE slot);

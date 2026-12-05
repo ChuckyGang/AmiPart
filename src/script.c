@@ -144,6 +144,19 @@ static BOOL sc_ask_yn(const char *question)
 
 /* Commands that overwrite disk contents at once - not at WRITE - ask first,
    like their command-line twins (FORCE answers Y).  FALSE = do not proceed. */
+static BOOL sc_confirm_now(const char *cmd);
+
+/* ADDMBR / DELMBR on a disk that has its MBR write block 0 at once: ask
+   first, like sc_confirm_now (FORCE answers Y).  FALSE = do not proceed. */
+static BOOL sc_confirm_mbr_now(const char *cmd)
+{
+    static char q[160];
+    DP_SNPRINTF(q, GS(MSG_SCR_MBR_NOW_ASK_FMT), cmd);
+    if (sc_ask_yn(q)) return TRUE;
+    sc_puts(GS(MSG_SCR_ABORTED));
+    return FALSE;
+}
+
 static BOOL sc_confirm_now(const char *cmd)
 {
     static char q[160];
@@ -288,7 +301,8 @@ static BOOL parse_dec_strict(const char *s, ULONG *out)
     return TRUE;
 }
 
-static BOOL parse_low(const char *s, struct RDBInfo *rdb, ULONG *out)
+static BOOL parse_low(const char *s, struct RDBInfo *rdb,
+                      const struct MBRInfo *mbr, ULONG *out)
 {
     const char *p;
     UQUAD val;
@@ -307,6 +321,12 @@ static BOOL parse_low(const char *s, struct RDBInfo *rdb, ULONG *out)
                     break;
                 }
             }
+            if (!hit) {
+                /* ...and PC (MBR) partitions, which rarely end on a
+                   cylinder boundary */
+                ULONG c2 = MBR_FreeCylFrom(mbr, rdb, cyl);
+                if (c2 != cyl) { cyl = c2; hit = TRUE; }
+            }
         } while (hit);
         *out = cyl;
         return TRUE;
@@ -317,6 +337,7 @@ static BOOL parse_low(const char *s, struct RDBInfo *rdb, ULONG *out)
         for (i = 0; i < rdb->num_parts; i++)
             if (rdb->parts[i].high_cyl + 1 > next)
                 next = rdb->parts[i].high_cyl + 1;
+        next = MBR_CylAfterAll(mbr, rdb, next);   /* PC partitions count too */
         *out = next;
         return TRUE;
     }
@@ -407,6 +428,16 @@ static BOOL valid_block_size(ULONG n)
 }
 
 /* Shared post-open: print size + RDB summary, set s_st bookkeeping. */
+/* Per-disk state that must not outlive the disk it was collected for: MBR
+   entries queued for WRITE (after INIT NEW MBR), the in-memory MBR, and the
+   list of deleted partitions to unmount after the next WRITE. */
+static void sc_forget_disk(void)
+{
+    s_st->mbr_parts_pending = FALSE;
+    s_st->unmount_count     = 0;
+    memset(&s_st->s_mbr, 0, sizeof(s_st->s_mbr));
+}
+
 static void open_finish(ULONG ln)
 {
     char szbuf[20];
@@ -434,8 +465,9 @@ static void open_finish(ULONG ln)
     s_st->rdb_ready = TRUE;
     s_st->dirty     = FALSE;
 
-    memset(&s_st->s_mbr, 0, sizeof(s_st->s_mbr));
-    MBR_Read(s_st->bd, &s_st->s_mbr);
+    sc_forget_disk();                 /* nothing carries over from another disk */
+    if (!MBR_Read(s_st->bd, &s_st->s_mbr))
+        memset(&s_st->s_mbr, 0, sizeof(s_st->s_mbr));
 }
 
 /* Close any currently-open device before a fresh OPEN/CREATE. */
@@ -447,7 +479,7 @@ static void open_close_existing(ULONG ln)
         RDB_FreeCode(&s_st->rdb);
         BlockDev_Close(s_st->bd);
         s_st->bd = NULL; s_st->rdb_ready = FALSE; s_st->dirty = FALSE;
-        memset(&s_st->s_mbr, 0, sizeof(s_st->s_mbr));
+        sc_forget_disk();
     }
 }
 
@@ -702,8 +734,10 @@ static LONG do_init(ULONG ln, char **tok, UWORD ntok)
         } else {
             /* Plain INIT NEW: the fresh RDB goes to block 0, which destroys
                any MBR/FAT table when WRITE runs - drop the stale entries so
-               later MBR commands don't act on phantom partitions. */
+               later MBR commands don't act on phantom partitions - nor
+               WRITE on entries queued after an earlier INIT NEW MBR. */
             memset(&s_st->s_mbr, 0, sizeof(s_st->s_mbr));
+            s_st->mbr_parts_pending = FALSE;
         }
         return RETURN_OK;
     }
@@ -786,7 +820,7 @@ static LONG do_addpart(ULONG ln, char **tok, UWORD ntok)
     /* LOW (required) - literal cyl or NEXT */
     v = kwarg(tok, ntok, "LOW");
     if (!v) { sc_err(ln, GS(MSG_SCR_ADDPART_NEED_LOW)); return RETURN_ERROR; }
-    if (!parse_low(v, &s_st->rdb, &low)) {
+    if (!parse_low(v, &s_st->rdb, &s_st->s_mbr, &low)) {
         sc_err(ln, GS(MSG_SCR_ADDPART_LOW_INVALID));
         return RETURN_ERROR;
     }
@@ -867,6 +901,23 @@ static LONG do_addpart(ULONG ln, char **tok, UWORD ntok)
             high = clamp_to - 1;
             DP_SNPRINTF(s_msg, GS(MSG_SCR_ADDPART_HIGH_CLAMPED_FMT),
                     high, clamp_ex->drive_name, (ULONG)clamp_to);
+            sc_warn(ln, s_msg);
+        }
+    }
+    {
+        /* The same two rules for PC (MBR) partitions, by device block
+           (including entries queued after INIT NEW MBR). */
+        ULONG mlo = 0, mhi = 0;
+        WORD  ms = MBR_CylRangeHit(&s_st->s_mbr, &s_st->rdb, low, high, &mlo, &mhi);
+        if (ms >= 0) {
+            if (mlo <= low || enforcesize) {
+                DP_SNPRINTF(s_msg, GS(MSG_SCR_ADDPART_OVERLAP_FMT),
+                        low, high, s_st->s_mbr.parts[ms].name, mlo, mhi);
+                sc_err(ln, s_msg); return RETURN_ERROR;
+            }
+            high = mlo - 1;
+            DP_SNPRINTF(s_msg, GS(MSG_SCR_ADDPART_HIGH_CLAMPED_FMT),
+                    high, s_st->s_mbr.parts[ms].name, mlo);
             sc_warn(ln, s_msg);
         }
     }
@@ -1278,8 +1329,11 @@ static void restore_reload_rdb(void)
         s_st->rdb.valid = FALSE;
     s_st->rdb_ready = TRUE;
     s_st->dirty     = FALSE;
-    memset(&s_st->s_mbr, 0, sizeof(s_st->s_mbr));
-    MBR_Read(s_st->bd, &s_st->s_mbr);
+    /* the edits are gone, and with them the MBR entries queued for WRITE
+       and the deletes whose partitions were to be unmounted after it */
+    sc_forget_disk();
+    if (!MBR_Read(s_st->bd, &s_st->s_mbr))
+        memset(&s_st->s_mbr, 0, sizeof(s_st->s_mbr));
 }
 
 /* ------------------------------------------------------------------ */
@@ -1907,7 +1961,8 @@ static LONG do_grow(ULONG ln, char **tok, UWORD ntok)
     /* Highest cylinder we may grow into: the disk end, capped by the start
        of any partition that begins after this one (found by device block -
        the neighbours may count other cylinders). */
-    gap_max = RDB_PartMaxHighCyl(&s_st->rdb, pi, pi->low_cyl);
+    gap_max = MBR_PartMaxHighCyl(&s_st->s_mbr, &s_st->rdb, pi, pi->low_cyl);
+    /* (...and by the next PC partition in the MBR) */
     if (gap_max <= pi->high_cyl) {
         DP_SNPRINTF(s_msg, GS(MSG_SCR_GROW_NO_SPACE_FMT), pi->drive_name);
         sc_puts(s_msg);
@@ -2551,6 +2606,7 @@ static LONG do_clearrdb(ULONG ln)
     RDB_FreeCode(&s_st->rdb);
     memset(&s_st->rdb, 0, sizeof(s_st->rdb));
     memset(&s_st->s_mbr, 0, sizeof(s_st->s_mbr));
+    s_st->mbr_parts_pending = FALSE;
     s_st->dirty = FALSE;
 
     snprintf(s_msg, sizeof(s_msg), GS(MSG_SCR_CLEARRDB_OK_FMT),
@@ -2845,11 +2901,10 @@ static LONG do_imagein(ULONG ln, char **tok, UWORD ntok)
         return RETURN_ERROR;
     }
     sc_puts(GS(MSG_SCR_DONE));
-    /* Re-read RDB so subsequent INFO/etc. reflect what was just written. */
-    RDB_FreeCode(&s_st->rdb);
-    memset(&s_st->rdb, 0, sizeof(s_st->rdb));
-    if (sc_read_rdb(s_st->bd, &s_st->rdb) && s_st->rdb.valid)
-        s_st->rdb_ready = TRUE;
+    /* The disk now holds the image: re-read the RDB AND the MBR (the old
+       disk's PC partitions and queued MBR entries are gone with it) - the
+       same reload RESTORE does. */
+    restore_reload_rdb();
     return RETURN_OK;
 }
 
@@ -2932,6 +2987,15 @@ static LONG do_addmbr(ULONG ln, char **tok, UWORD ntok)
 
     /* Compute LBA */
     cyl_secs  = s_st->rdb.heads * s_st->rdb.sectors;
+    /* An MBR entry holds 32-bit sector numbers: a start or end past 2^32
+       sectors must not wrap round to the front of the disk. */
+    if ((UQUAD)lo_cyl * s_st->rdb.heads * s_st->rdb.sectors > 0xFFFFFFFFULL ||
+        ((UQUAD)hi_cyl + 1) * s_st->rdb.heads * s_st->rdb.sectors > 0x100000000ULL) {
+        DP_SNPRINTF(s_msg, GS(MSG_SCR_ADDMBR_PAST_END_FMT),
+                    (unsigned long)MBR_LastCyl(s_st->rdb.heads, s_st->rdb.sectors,
+                                               0xFFFFFFFFULL));
+        sc_err(ln, s_msg); return RETURN_ERROR;
+    }
     lba_start = lo_cyl * cyl_secs;
     lba_size  = (hi_cyl - lo_cyl + 1) * cyl_secs;
 
@@ -2957,8 +3021,17 @@ static LONG do_addmbr(ULONG ln, char **tok, UWORD ntok)
     if (s_st->rdb.mbr_init_pending) {
         s_st->mbr_parts_pending = TRUE;    /* goes to disk with WRITE */
         s_st->dirty = TRUE;
-    } else if (!MBR_Write(s_st->bd, &s_st->s_mbr))
-        { sc_err(ln, GS(MSG_SCR_ADDMBR_WRITE_FAIL)); return RETURN_ERROR; }
+    } else {
+        BOOL go = sc_confirm_mbr_now("ADDMBR");
+        if (!go || !MBR_Write(s_st->bd, &s_st->s_mbr)) {
+            /* declined or not written: the entry is not on the disk, so it
+               must not stay in memory either */
+            memset(&s_st->s_mbr.parts[slot], 0, sizeof(s_st->s_mbr.parts[slot]));
+            snprintf(s_st->s_mbr.parts[slot].name, 8, "MBR%u", (unsigned)(slot + 1));
+            if (go) sc_err(ln, GS(MSG_SCR_ADDMBR_WRITE_FAIL));
+            return RETURN_ERROR;
+        }
+    }
 
     MBR_TypeName(mtype, typebuf);
     DP_SNPRINTF(s_msg, GS(MSG_SCR_ADDMBR_ADDED_FMT),
@@ -3006,15 +3079,24 @@ static LONG do_delmbr(ULONG ln, char **tok, UWORD ntok)
     }
 
     /* Clear the slot and write */
-    memset(&s_st->s_mbr.parts[slot], 0, sizeof(s_st->s_mbr.parts[slot]));
-    snprintf(s_st->s_mbr.parts[slot].name, 8, "MBR%u", (unsigned)(slot + 1));
+    {
+        struct MBRPart keep = s_st->s_mbr.parts[slot];
 
-    if (s_st->rdb.mbr_init_pending) {
-        s_st->mbr_parts_pending = TRUE;    /* goes to disk with WRITE */
-        s_st->dirty = TRUE;
-    } else if (!MBR_Write(s_st->bd, &s_st->s_mbr)) {
-        sc_err(ln, GS(MSG_SCR_DELMBR_WRITE_FAIL));
-        return RETURN_ERROR;
+        memset(&s_st->s_mbr.parts[slot], 0, sizeof(s_st->s_mbr.parts[slot]));
+        snprintf(s_st->s_mbr.parts[slot].name, 8, "MBR%u", (unsigned)(slot + 1));
+
+        if (s_st->rdb.mbr_init_pending) {
+            s_st->mbr_parts_pending = TRUE;    /* goes to disk with WRITE */
+            s_st->dirty = TRUE;
+        } else {
+            BOOL go = sc_confirm_mbr_now("DELMBR");
+            if (!go || !MBR_Write(s_st->bd, &s_st->s_mbr)) {
+                /* declined or not written: it is still on the disk */
+                s_st->s_mbr.parts[slot] = keep;
+                if (go) sc_err(ln, GS(MSG_SCR_DELMBR_WRITE_FAIL));
+                return RETURN_ERROR;
+            }
+        }
     }
 
     DP_SNPRINTF(s_msg, GS(MSG_SCR_DELMBR_DELETED_FMT), v);
@@ -3134,6 +3216,7 @@ static LONG do_close(ULONG ln)
     RDB_FreeCode(&s_st->rdb);
     BlockDev_Close(s_st->bd);
     s_st->bd = NULL; s_st->rdb_ready = FALSE; s_st->dirty = FALSE;
+    sc_forget_disk();
     sc_puts(GS(MSG_SCR_DEVICE_CLOSED));
     return RETURN_OK;
 }

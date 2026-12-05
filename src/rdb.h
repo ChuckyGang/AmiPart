@@ -74,6 +74,9 @@ struct BlockDev {
     char             disk_brand[36];      /* vendor+product from SCSI INQUIRY    */
     ULONG            last_overflow_need;  /* blocks needed  (set on overflow)    */
     ULONG            last_overflow_avail; /* blocks available (set on overflow)  */
+    UBYTE            last_overflow_mbr;   /* overflow into a PC partition: its
+                                             MBR slot 1-4 (avail = its first
+                                             block), 0 = not the reason      */
     BOOL             last_write_refused_trunc; /* RDB_Write refused: chain truncated, not acknowledged */
     UBYTE            last_write_fail;     /* RDBW_* reason of the last RDB_Write FALSE */
     UWORD            last_write_fail_part; /* partition index for RDBW_RANGE / RDBW_OVERLAP */
@@ -275,6 +278,9 @@ void RDB_WriteFailText(const struct BlockDev *bd, const struct RDBInfo *rdb,
 /* Highest block used by RDB metadata known in memory (RDSK, PART, FSHD, LSEG,
    BADB) - a floor for rdb_HighRDSKBlock, which some tools leave at 0. */
 ULONG RDB_LastMetaBlock(const struct RDBInfo *rdb);
+/* Last block RDB_Write would use for the table as it is in memory now
+   (RDSK, PART, FSHD, then the LSEG chains, laid out from rdb_block_lo). */
+ULONG RDB_LayoutLastBlock(const struct RDBInfo *rdb);
 
 /* Why the last RDB_Write() returned FALSE (bd->last_write_fail). */
 #define RDBW_NONE      0
@@ -283,7 +289,8 @@ ULONG RDB_LastMetaBlock(const struct RDBInfo *rdb);
 #define RDBW_TRUNC     3   /* damaged chain not acknowledged             */
 #define RDBW_RANGE     4   /* a partition lies outside lo_cyl..hi_cyl (in blocks) */
 #define RDBW_OVERLAP   5   /* two partitions overlap                     */
-#define RDBW_OVERFLOW  6   /* metadata spills into the first partition   */
+#define RDBW_OVERFLOW  6   /* metadata spills into the first partition, or
+                              (last_overflow_mbr) into a PC partition    */
 #define RDBW_NOMEM     7
 #define RDBW_IO        8   /* a block write or verify failed             */
 
@@ -354,7 +361,8 @@ ULONG RDB_PartMaxHighCyl(const struct RDBInfo *rdb, const struct PartInfo *pi,
                          ULONG lo);
 /* Would RDB_Write(bd, rdb) be refused before it writes anything (partition
    outside the usable area, overlap, metadata overflow, damaged chain...)?
-   Touches no disk block.  On FALSE the reason is in bd->last_write_fail etc.,
+   Writes nothing; reads block 0 when the RDSK is at block 1+ (PC partition
+   table, see RDBW_OVERFLOW).  On FALSE the reason is in bd->last_write_fail etc.,
    exactly as after RDB_Write - RDB_WriteFailText() explains it.  Call it
    BEFORE changing anything on the disk that the table must follow. */
 BOOL  RDB_WriteCheck(struct BlockDev *bd, const struct RDBInfo *rdb);

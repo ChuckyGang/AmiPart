@@ -353,8 +353,9 @@ static void pd_range_show(struct PDRange *r, struct Window *win,
 static ULONG pd_max_hi(const struct RDBInfo *rdb, const struct PartInfo *pi,
                        ULONG lo)
 {
-    /* in device blocks: the neighbours may count cylinders of another size */
-    return RDB_PartMaxHighCyl(rdb, pi, lo);
+    /* in device blocks: the neighbours may count cylinders of another size;
+       a PC (MBR) partition is a neighbour too */
+    return MBR_PartMaxHighCyl(pv_mbr(), rdb, pi, lo);
 }
 
 /* Take one edited field (gid = Start, End or Size) into lo/hi.  A start
@@ -1232,6 +1233,26 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                                             (ULONG)hit->low_cyl,
                                             (ULONG)hit->high_cyl);
                                 break;
+                            }
+                            /* ...and clear of the PC (MBR) partitions.  One
+                               that already lies on this partition (a stale
+                               entry, reported when the disk was opened) does
+                               not block the edit. */
+                            if (rng.bpc > 0) {
+                                const struct MBRInfo *m = pv_mbr();
+                                WORD ms = MBR_FindOverlap(m, b_lo, b_end,
+                                    is_new ? 0 : RDB_PartStartBlock(rdb, pi),
+                                    is_new ? 0 : RDB_PartEndBlock(rdb, pi));
+                                if (ms >= 0) {
+                                    ULONG mlo, mhi;
+                                    MBR_PartCyls(&m->parts[ms], rng.bpc,
+                                                 &mlo, &mhi, NULL);
+                                    es.es_TextFormat = (UBYTE *)GS(MSG_DLG_CYL_OVERLAP_FMT);
+                                    EasyRequest(win, &es, NULL, (ULONG)cur_lo,
+                                                (ULONG)cur_hi, (IPTR)m->parts[ms].name,
+                                                (ULONG)mlo, (ULONG)mhi);
+                                    break;
+                                }
                             }
                         }
                         /* A moved start leaves the filesystem behind: its

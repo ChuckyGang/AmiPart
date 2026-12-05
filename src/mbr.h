@@ -55,7 +55,8 @@ struct MBRInfo {
 BOOL MBR_Read      (struct BlockDev *bd, struct MBRInfo *mbr);
 
 /* Write the current MBRInfo back to block 0, preserving bytes 0-445
-   (boot code area) if a previous block 0 can be read. */
+   (boot code area).  FALSE, nothing written, when block 0 cannot be read
+   first or holds an RDSK. */
 BOOL MBR_Write     (struct BlockDev *bd, struct MBRInfo *mbr);
 
 /* Write a blank (all-zero entries, 0x55AA signature) MBR to block 0. */
@@ -92,13 +93,72 @@ ULONG MBR_LastCyl(ULONG heads, ULONG sectors, UQUAD disk_blocks);
  * uses: a PC mounts the old FAT and writes into the Amiga partition.
  * MBR_PartOverlapsRDB returns the index of the first RDB partition whose
  * device blocks the entry shares, or -1.  MBR_OverlapMask returns one bit
- * per MBR slot (bit 0 = MBR1) for every such entry; 0 = nothing wrong.
+ * per MBR slot (bit 0 = MBR1) for every such entry, and for every entry that
+ * lies on the RDB's own blocks (MBR_PartOnRDBBlocks); 0 = nothing wrong.
  * MBR_RemoveEntries clears the slots in mask and writes block 0 back (boot
  * code kept); when no entry is left the 0x55AA signature goes too, so the
  * disk is no longer taken for a PC disk.  mbr is updated to match. */
 WORD  MBR_PartOverlapsRDB(const struct MBRPart *mp, const struct RDBInfo *rdb);
 UBYTE MBR_OverlapMask(const struct MBRInfo *mbr, const struct RDBInfo *rdb);
 BOOL  MBR_RemoveEntries(struct BlockDev *bd, struct MBRInfo *mbr, UBYTE mask);
+
+/* PC partitions and Amiga partitions never share blocks.  All ranges are
+ * 512-byte device blocks [start, end); PC partitions are usually NOT on
+ * cylinder boundaries (LBA 63, 2048...), so these compare blocks.
+ *
+ * MBR_FindOverlap: slot (0-3) of the present entry with the lowest start
+ * that shares a block with [start, end), or -1 (also when mbr is NULL / not
+ * valid).  Entries that share a block with [old_start, old_end) are left
+ * out: pass the CURRENT extent of a partition that is being resized or
+ * moved, so an entry already lying on it (a stale entry, reported by
+ * MBR_OverlapMask) does not block every edit; pass 0, 0 for a new range. */
+WORD  MBR_FindOverlap(const struct MBRInfo *mbr, UQUAD start, UQUAD end,
+                      UQUAD old_start, UQUAD old_end);
+/* Cylinders (of cyl_blocks 512-byte blocks each) an entry touches: first,
+ * last, and the first whole cylinder after it.  Any pointer may be NULL. */
+void  MBR_PartCyls(const struct MBRPart *mp, UQUAD cyl_blocks,
+                   ULONG *lo, ULONG *hi, ULONG *after);
+/* Tighten the room around partition pi (in pi's OWN cylinders) for the PC
+ * partitions: *left_end = lowest cylinder it may start at, *right_start =
+ * first cylinder it may not use any more.  Only ever narrows the values
+ * passed in; entries on pi's current blocks are left out (see above). */
+void  MBR_PartBounds(const struct MBRInfo *mbr, const struct RDBInfo *rdb,
+                     const struct PartInfo *pi, ULONG *left_end,
+                     ULONG *right_start);
+/* Placing a NEW Amiga partition, counted in the RDB's own cylinders (the
+ * rule set behind ADDPART on the command line and in scripts):
+ * MBR_FreeCylFrom - cyl itself, or the first cylinder after the PC
+ *   partition(s) it lies on (LOW=START);
+ * MBR_CylAfterAll - cyl, or the first cylinder after the last PC partition
+ *   if that is higher (LOW=NEXT);
+ * MBR_CylRangeHit - slot of the lowest PC partition that shares a block with
+ *   cylinders lo..hi, or -1; *mlo / *mhi = the cylinders it touches. */
+ULONG MBR_FreeCylFrom(const struct MBRInfo *mbr, const struct RDBInfo *rdb,
+                      ULONG cyl);
+ULONG MBR_CylAfterAll(const struct MBRInfo *mbr, const struct RDBInfo *rdb,
+                      ULONG cyl);
+WORD  MBR_CylRangeHit(const struct MBRInfo *mbr, const struct RDBInfo *rdb,
+                      ULONG lo, ULONG hi, ULONG *mlo, ULONG *mhi);
+/* RDB_PartMaxHighCyl(), also stopping before the next PC partition. */
+ULONG MBR_PartMaxHighCyl(const struct MBRInfo *mbr, const struct RDBInfo *rdb,
+                         const struct PartInfo *pi, ULONG lo);
+/* TRUE when the entry covers a block the RDB itself uses (RDSK .. last
+ * PART/FSHD/LSEG/BADB block): a PC that writes to it destroys the table. */
+BOOL  MBR_PartOnRDBBlocks(const struct MBRPart *mp, const struct RDBInfo *rdb);
+
+/* May the blocks of PC partition mp be zeroed?  MBR_ZR_OK, or why not: the
+ * range would take block 0, runs past the device (disk_blocks, 0 = unknown),
+ * holds a block of the RDB itself, or holds blocks of an Amiga partition
+ * (*part = its index, when part is not NULL).  The range that may then be
+ * zeroed is exactly [lba_start, lba_start + lba_size) - never whole
+ * cylinders: a PC partition at LBA 63 or 2048 starts INSIDE cylinder 0. */
+#define MBR_ZR_OK        0
+#define MBR_ZR_BLOCK0    1
+#define MBR_ZR_PAST_END  2
+#define MBR_ZR_RDB       3
+#define MBR_ZR_PART      4
+int   MBR_ZeroRefusal(const struct MBRPart *mp, const struct RDBInfo *rdb,
+                      UQUAD disk_blocks, WORD *part);
 
 /* Number of present (non-empty) entries in the MBR. */
 UBYTE MBR_Count    (const struct MBRInfo *mbr);

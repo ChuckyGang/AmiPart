@@ -488,7 +488,14 @@ VERIFY <file> / VERIFYEXT <file>
 ADDMBR MBRTYPE=<t> STARTCYL=<cyl> ENDCYL=<cyl|+size> [ACTIVE]
 DELMBR NAME=<MBR1..MBR4>
   Add or remove a PC partition on a combined MBR+RDB disk (INIT=NEWMBR
-  first).  Types: FAT32 FAT32LBA FAT16 LINUX LINUXSWAP.  Written at once.
+  first).  Types: FAT32 FAT32LBA FAT16 LINUX LINUXSWAP.  Block 0 is
+  written at once, after a Y/N question (FORCE answers Y).
+  PC partitions and Amiga partitions never share blocks: ADDPART skips PC
+  partitions for LOW=START / LOW=NEXT, stops HIGH before the next one (an
+  error with ENFORCESIZE) and refuses a LOW that lies on one; GROW stops
+  before the next PC partition; the RDB is not written when its own blocks
+  would reach into a PC partition (one that starts inside the reserved
+  area, e.g. at block 63 or 2048).
 
 NOWARNING
   Skip the "I have a backup" warning requester when the GUI is started
@@ -608,7 +615,9 @@ ADDMBR TYPE=<t> START=<cyl> END=<cyl|+size> [ACTIVE]
 DELMBR NAME=<MBR1..MBR4>
   Add or remove a PC partition on an MBR+RDB disk.  Types: FAT32 FAT32LBA
   FAT16 LINUX LINUXSWAP.  On a disk that already has its MBR these write
-  block 0 at once; after INIT NEW MBR they wait for WRITE.
+  block 0 at once, after a Y/N question (FORCE answers Y); after INIT NEW
+  MBR they wait for WRITE.  ADDPART and GROW keep clear of PC partitions
+  as on the command line.
   Note the keywords differ from the command line (MBRTYPE/STARTCYL/ENDCYL).
 
 CHECKRDB

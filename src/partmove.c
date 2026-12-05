@@ -554,6 +554,56 @@ done_label:
 }
 
 /* ------------------------------------------------------------------ */
+/* PART_ZeroBlocks - overwrite device blocks [first, first+count).     */
+/* ------------------------------------------------------------------ */
+BOOL PART_ZeroBlocks(struct BlockDev *bd, UQUAD first, UQUAD count,
+                     char *err_buf,
+                     MoveProgressFn progress_fn, void *progress_ud)
+{
+    ULONG phys_base, phys_count, written;
+    UBYTE *zbuf;
+
+    err_buf[0] = '\0';
+    /* never block 0, never past the device, never past 32-bit block numbers */
+    if (first == 0 || count == 0 || first + count > 0xFFFFFFFFULL ||
+        (bd->total_bytes > 0 && first + count > bd->total_bytes / 512)) {
+        snprintf(err_buf, ENGINE_ERRBUF_SIZE, "%s", GS(MSG_PM_BEYOND_32BIT));
+        return FALSE;
+    }
+    /* Zeroing under a live handler: it would write its cached blocks back. */
+    if (!TakeRangeOffline(bd, first, first + count - 1, err_buf, ENGINE_ERRBUF_SIZE))
+        return FALSE;
+
+    phys_base  = (ULONG)first;
+    phys_count = (ULONG)count;
+    zbuf = (UBYTE *)AllocVec((ULONG)MOVE_CHUNK * bd->block_size,
+                              MEMF_PUBLIC | MEMF_CLEAR);
+    if (!zbuf) {
+        snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PM_OUT_OF_MEMORY_BYTES),
+                (unsigned long)((ULONG)MOVE_CHUNK * bd->block_size));
+        return FALSE;
+    }
+    if (progress_fn)
+        progress_fn(progress_ud, 0, phys_count, GS(MSG_ZERO_WRITING));
+    for (written = 0; written < phys_count; ) {
+        ULONG chunk = phys_count - written;
+        if (chunk > MOVE_CHUNK) chunk = MOVE_CHUNK;
+        if (!move_write_blocks(bd, phys_base + written, chunk, zbuf)) {
+            snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PM_WRITE_ERROR_AT_BLOCK),
+                    (unsigned long)(phys_base + written),
+                    (unsigned long)written);
+            FreeVec(zbuf);
+            return FALSE;
+        }
+        written += chunk;
+        if (progress_fn)
+            progress_fn(progress_ud, written, phys_count, GS(MSG_ZERO_WRITING));
+    }
+    FreeVec(zbuf);
+    return TRUE;
+}
+
+/* ------------------------------------------------------------------ */
 /* PART_Zero - overwrite every block in a partition with zeros.        */
 /* ------------------------------------------------------------------ */
 BOOL PART_Zero(struct BlockDev *bd, const struct RDBInfo *rdb,

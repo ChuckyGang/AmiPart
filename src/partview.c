@@ -204,6 +204,7 @@ static UWORD s_unmount_count;
 
 /* Current MBR (updated whenever MBR is read/written this session). */
 static struct MBRInfo *s_mbr;
+const struct MBRInfo *pv_mbr(void) { return s_mbr; }
 
 /* Disk map zoom: visible cylinder window (see mapview.h).  s_view_span 0 =
    whole disk.  Kept in cylinders so it survives window resizes. */
@@ -635,7 +636,8 @@ static void build_part_list(struct RDBInfo *rdb, WORD sel)
                     (unsigned long)lo_cyl,
                     (unsigned long)hi_cyl,
                     tn, sz, boot,
-                    MBR_PartOverlapsRDB(mp, rdb) >= 0
+                    (MBR_PartOverlapsRDB(mp, rdb) >= 0 ||
+                     MBR_PartOnRDBBlocks(mp, rdb))
                         ? GS(MSG_PV_MBR_OVERLAP_TAG) : "");
 
             part_is_mbr[n]   = TRUE;
@@ -2793,7 +2795,9 @@ static BOOL warn_mbr_overlap(struct BlockDev *bd, const struct RDBInfo *rdb,
         DP_SNPRINTF(line, GS(MSG_PV_MBR_OVERLAP_LINE_FMT), mp->name, tn,
                     (unsigned long)mp->lba_start,
                     (unsigned long)(mp->lba_start + mp->lba_size - 1),
-                    rdb->parts[ov].drive_name);
+                    /* no partition: it lies on the RDB's own blocks */
+                    ov >= 0 ? rdb->parts[ov].drive_name
+                            : GS(MSG_MBR_ON_RDB_NAME));
         l = (ULONG)strlen(line);
         if (len + l < sizeof(list)) { strcpy(list + len, line); len += l; }
     }
@@ -3584,6 +3588,9 @@ BOOL partview_run(const char *devname, ULONG unit)
                                             right_start = rdb->parts[kk].low_cyl;
                                     }
                                 }
+                                /* ...and PC (MBR) partitions, by device block */
+                                MBR_PartBounds(s_mbr, rdb, &rdb->parts[part],
+                                               &left_end, &right_start);
 
                                 drag_part      = part;
                                 drag_edge      = 1;
@@ -3661,6 +3668,9 @@ BOOL partview_run(const char *devname, ULONG unit)
                                                 right_start2 = rdb->parts[kk2].low_cyl;
                                         }
                                     }
+                                    /* ...and PC (MBR) partitions, by device block */
+                                    MBR_PartBounds(s_mbr, rdb, &rdb->parts[blk],
+                                                   &left_end2, &right_start2);
                                     width2 = rdb->parts[blk].high_cyl - rdb->parts[blk].low_cyl;
                                     drag_move_part      = blk;
                                     drag_move_orig_lo   = rdb->parts[blk].low_cyl;
@@ -4623,6 +4633,17 @@ BOOL partview_run(const char *devname, ULONG unit)
                             }
                             why[sizeof(why)-1] = '\0';
                             DP_SNPRINTF(wfmt, GS(MSG_PV_WRITE_REFUSED_FMT), why);
+                            es.es_TextFormat   = (UBYTE *)wfmt;
+                            es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+                            EasyRequest(win, &es, NULL);
+                        } else if (!write_ok && bd && bd->last_io_err == 0 &&
+                                   bd->last_overflow_mbr) {
+                            /* The RDB's blocks would run into a PC partition:
+                               a larger reserved area does not help here. */
+                            DP_SNPRINTF(wfmt, GS(MSG_PV_OVERFLOW_MBR_FMT),
+                                (unsigned long)bd->last_overflow_need,
+                                (unsigned long)bd->last_overflow_mbr,
+                                (unsigned long)bd->last_overflow_avail);
                             es.es_TextFormat   = (UBYTE *)wfmt;
                             es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
                             EasyRequest(win, &es, NULL);

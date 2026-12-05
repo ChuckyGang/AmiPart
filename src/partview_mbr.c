@@ -816,26 +816,47 @@ void offer_zero_mbr_part(struct Window *win, struct BlockDev *bd,
                          const struct RDBInfo *rdb, const struct MBRInfo *mbr,
                          UBYTE slot)
 {
-    struct PartInfo fake;
-    ULONG heads, sectors;
+    static char body[320];
+    const struct MBRPart *mp;
+    UQUAD first, count, last;
+    WORD  hit = -1;
+    int   why;
 
     if (!mbr || !mbr->valid || slot >= MBR_MAX_PARTS) return;
     if (!mbr->parts[slot].present) return;
-    if (!rdb || !rdb->valid) return;
+    if (!rdb || !rdb->valid || !bd) return;
 
-    heads   = rdb->heads   > 0 ? rdb->heads   : 1;
-    sectors = rdb->sectors > 0 ? rdb->sectors : 1;
+    /* Exactly the entry's blocks.  NOT whole cylinders: a PC partition that
+       starts at LBA 63 or 2048 begins inside cylinder 0, and rounding it to
+       cylinders would zero block 0 and the RDB along with it. */
+    mp    = &mbr->parts[slot];
+    first = mp->lba_start;
+    count = mp->lba_size;
+    last  = first + count - 1;
 
-    memset(&fake, 0, sizeof(fake));
-    strncpy(fake.drive_name, mbr->parts[slot].name,
-            sizeof(fake.drive_name) - 1);
-    fake.low_cyl    = MBR_LBAToCyl(mbr->parts[slot].lba_start, heads, sectors);
-    fake.high_cyl   = MBR_LBAToCyl(
-        mbr->parts[slot].lba_start + mbr->parts[slot].lba_size - 1,
-        heads, sectors);
-    fake.heads      = rdb->heads;
-    fake.sectors    = rdb->sectors;
-    fake.block_size = 512;
+    why = MBR_ZeroRefusal(mp, rdb, bd->total_bytes / 512, &hit);
+    if (why != MBR_ZR_OK) {
+        struct EasyStruct es;
+        es.es_StructSize   = sizeof(es);
+        es.es_Flags        = 0;
+        es.es_Title        = (UBYTE *)GS(MSG_ZERO_CONFIRM_TITLE);
+        es.es_TextFormat   = (UBYTE *)"%s";
+        es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+        if (why == MBR_ZR_PART && hit >= 0)
+            DP_SNPRINTF(body, GS(MSG_ZERO_MBR_REFUSED_PART_FMT), mp->name,
+                        (unsigned long)first, (unsigned long)last,
+                        rdb->parts[hit].drive_name);
+        else
+            DP_SNPRINTF(body, GS(why == MBR_ZR_PAST_END
+                                 ? MSG_ZERO_MBR_REFUSED_END_FMT
+                                 : MSG_ZERO_MBR_REFUSED_RDB_FMT), mp->name,
+                        (unsigned long)first, (unsigned long)last);
+        EasyRequest(win, &es, NULL, (IPTR)body);
+        return;
+    }
 
-    offer_zero_partition(win, bd, rdb, &fake);
+    DP_SNPRINTF(body, GS(MSG_ZERO_MBR_CONFIRM_FMT), mp->name,
+                (unsigned long)first, (unsigned long)last,
+                (unsigned long)count);
+    pv_zero_blocks(win, bd, mp->name, first, count, body);
 }

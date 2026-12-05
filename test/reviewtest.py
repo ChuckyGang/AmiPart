@@ -22,6 +22,15 @@ Groups:
                 clone; GUI Zero is refused while edits are unwritten; and
                 the gated commands (DELPART, GROW, SHRINK, PARTCLONE, INIT)
                 still work and return OK when nothing is mounted.
+  pcparts       PC (MBR) partitions beside the RDB are respected: ADDPART
+                (START / NEXT / END, CLI and script), GROW, the GUI Edit
+                and Move dialogs and the map drags keep Amiga partitions
+                off their blocks; GUI Zero on a PC partition zeroes exactly
+                its blocks; the RDB's own blocks are not written into a PC
+                partition; INFO and the GUI flag an entry that lies on the
+                RDB; ADDMBR / DELMBR ask before writing block 0; script
+                state (queued MBR entries, pending unmounts, the MBR in
+                memory) does not survive INIT NEW / OPEN / CLOSE / IMAGEIN.
 
 Build first:  make linux linux-gui
 Run:          python3 test/reviewtest.py        (from the repo root)
@@ -613,6 +622,380 @@ def group_livehandler(d):
 
 
 # =====================================================================
+# Group: PC (MBR) partitions are respected everywhere
+# =====================================================================
+
+PCYL = 1008          # blocks per cylinder of a 200 MB image (16 x 63)
+
+
+def set_mbr_entry(path, slot, lba, size, ptype=0x0B):
+    """Write one raw MBR entry (as a PC tool would: any LBA, not on a
+    cylinder boundary) and the 0x55AA signature into block 0."""
+    with open(path, "r+b") as f:
+        b = bytearray(f.read(512))
+        o = 446 + 16 * slot
+        b[o:o + 16] = (bytes([0, 0xFE, 0xFF, 0xFF, ptype, 0xFE, 0xFF, 0xFF])
+                       + lba.to_bytes(4, "little") + size.to_bytes(4, "little"))
+        b[510:512] = b"\x55\xAA"
+        f.seek(0)
+        f.write(b)
+
+
+def mbr_entries(path):
+    """[(type, lba, size)] of the four slots, and the signature."""
+    b = data(path)[:512]
+    out = []
+    for i in range(4):
+        o = 446 + 16 * i
+        out.append((b[o + 4], int.from_bytes(b[o + 8:o + 12], "little"),
+                    int.from_bytes(b[o + 12:o + 16], "little")))
+    return out, b[510:512]
+
+
+def part_cyls(path, name):
+    e = part_env(path, name)
+    return e["low"], e["high"]
+
+
+def group_pcparts(d):
+    base = os.path.join(d, "pcbase.hdf")
+    t = os.path.join(d, "t.hdf")
+
+    def new_disk(name="t.hdf", init="INIT=NEWMBR"):
+        p = os.path.join(d, name)
+        if os.path.exists(p):
+            os.remove(p)
+        cli(d, name, "CREATE SIZE=200M")
+        cli(d, name, init + " FORCE")
+        return p
+
+    # ---- ADDPART never lands on a PC partition -------------------------
+    def case_1():
+        # MBR1 = blocks 100000-149999: cylinders 99-148, on no boundary
+        new_disk()
+        set_mbr_entry(t, 0, 100000, 50000)
+        rc, out = cli(d, "t.hdf", "ADDPART NAME=DH0 LOW=START HIGH=END FORCE")
+        check("ADDPART LOW=START HIGH=END stops before the PC partition",
+              rc == 0 and part_cyls(t, "DH0") == (1, 98) and "MBR1" in out, out[-300:])
+        before = data(t)
+        rc, out = cli(d, "t.hdf", "ADDPART NAME=DH1 LOW=120 HIGH=END FORCE")
+        check("ADDPART with LOW on a PC partition is refused",
+              rc != 0 and "MBR1" in out and data(t) == before, out[-300:])
+        rc, out = cli(d, "t.hdf", "ADDPART NAME=DH1 LOW=148 HIGH=200 FORCE")
+        check("ADDPART on the cylinder a PC partition ends in is refused",
+              rc != 0 and "MBR1" in out and data(t) == before, out[-300:])
+        rc, out = cli(d, "t.hdf", "ADDPART NAME=DH1 LOW=START HIGH=+10M FORCE")
+        check("ADDPART LOW=START skips the PC partition when nothing is free below",
+              rc == 0 and part_cyls(t, "DH1")[0] == 149, out[-300:])
+        rc, out = cli(d, "t.hdf", "DELPART NAME=DH1 FORCE")
+        rc, out = cli(d, "t.hdf", "ADDPART NAME=DH1 LOW=NEXT HIGH=END FORCE")
+        check("ADDPART LOW=NEXT starts after the PC partition",
+              rc == 0 and part_cyls(t, "DH1") == (149, 405), out[-300:])
+        # ENFORCESIZE: the size must fit, no clamping
+        new_disk()
+        set_mbr_entry(t, 0, 100000, 50000)
+        before = data(t)
+        rc, out = cli(d, "t.hdf", "ADDPART NAME=DH0 LOW=1 HIGH=+100M ENFORCESIZE FORCE")
+        check("ADDPART ENFORCESIZE over a PC partition is refused",
+              rc != 0 and "MBR1" in out and data(t) == before, out[-300:])
+        r = cli(d, "t.hdf", "INFO")[1]
+        check("ADDPART: nothing left for INFO to flag", "SAME BLOCKS" not in r, r[-300:])
+
+    def case_2():
+        # the same through the script engine, also for an entry that is only
+        # queued (INIT NEW MBR + ADDMBR, nothing on the disk yet)
+        new_disk()
+        set_mbr_entry(t, 0, 100000, 50000)
+        rc, out = script(d, ["OPEN FILE:t.hdf 0",
+                             "ADDPART NAME=DH0 LOW=START HIGH=END",
+                             "ADDPART NAME=DH1 LOW=NEXT HIGH=END", "WRITE"])
+        check("script ADDPART START/END and NEXT keep clear of the PC partition",
+              rc == 0 and part_cyls(t, "DH0") == (1, 98)
+              and part_cyls(t, "DH1") == (149, 405), out[-400:])
+        new_disk()
+        set_mbr_entry(t, 0, 100000, 50000)
+        before = data(t)
+        rc, out = script(d, ["OPEN FILE:t.hdf 0",
+                             "ADDPART NAME=DH0 LOW=100 HIGH=120", "WRITE"])
+        check("script ADDPART on a PC partition is refused",
+              rc != 0 and "MBR1" in out and data(t) == before, out[-400:])
+        p = new_disk(init="INIT=NEW")
+        rc, out = script(d, ["OPEN FILE:t.hdf 0", "INIT NEW MBR",
+                             "ADDMBR TYPE=FAT32 START=100 END=150",
+                             "ADDPART NAME=DH0 LOW=START HIGH=END",
+                             "ADDPART NAME=DH1 LOW=NEXT HIGH=END", "WRITE"])
+        ents, sig = mbr_entries(p)
+        check("script: ADDPART keeps clear of an MBR entry queued for WRITE",
+              rc == 0 and part_cyls(t, "DH0") == (1, 99)
+              and part_cyls(t, "DH1") == (151, 405)
+              and ents[0][1:] == (100 * PCYL, 51 * PCYL) and sig == b"\x55\xAA", out[-400:])
+
+    # ---- GROW stops before a PC partition ------------------------------
+    def case_3():
+        def disk():
+            new_disk()
+            cli(d, "t.hdf", "ADDPART NAME=DH0 LOW=10 HIGH=50 VOLNAME=Sys FORCE")
+            set_mbr_entry(t, 0, 60000, 20000)      # cylinders 59-79
+        disk()
+        rc, out = cli(d, "t.hdf", "GROW DH0 END FORCE")
+        check("CLI GROW END stops before the PC partition",
+              rc == 0 and part_cyls(t, "DH0") == (10, 58), out[-400:])
+        disk()
+        rc, out = cli(d, "t.hdf", "GROW DH0 100M FORCE")
+        check("CLI GROW by a size is clamped at the PC partition",
+              rc == 0 and part_cyls(t, "DH0") == (10, 58), out[-400:])
+        disk()
+        rc, out = script(d, ["OPEN FILE:t.hdf 0", "GROW DH0 END"])
+        check("script GROW END stops before the PC partition",
+              rc == 0 and part_cyls(t, "DH0") == (10, 58), out[-400:])
+        # nothing free between the two: refused, nothing changed
+        new_disk()
+        cli(d, "t.hdf", "ADDPART NAME=DH0 LOW=10 HIGH=58 VOLNAME=Sys FORCE")
+        set_mbr_entry(t, 0, 60000, 20000)
+        before = data(t)
+        rc, out = cli(d, "t.hdf", "GROW DH0 END FORCE")
+        check("CLI GROW with only a PC partition behind it is refused",
+              rc != 0 and "no free space" in out and data(t) == before, out[-400:])
+
+    # ---- GUI: Edit, Move, map drags ------------------------------------
+    def case_4():
+        if not os.path.exists(GUI):
+            check("GUI tests (host/amipart-gui missing - run make linux-gui)", False)
+            return
+        new_disk()
+        cli(d, "t.hdf", "ADDPART NAME=DH0 LOW=10 HIGH=50 VOLNAME=Sys FORCE")
+        set_mbr_entry(t, 0, 60000, 20000)          # cylinders 59-79
+        shutil.copy(t, base)
+        before = data(t)
+        rc, out = gui(d, gui_open("t.hdf") + [
+            "lvrow 1 0", "gadid 4", "set 19 70", "gadid 8",      # Edit, End = 70, OK
+            "expect overlap partition MBR1", "dump"])
+        check("GUI Edit: an end cylinder inside a PC partition is refused",
+              rc == 0 and "MBR1 (59-79)" in out and data(t) == before, out[-500:])
+        rc, out = gui(d, gui_open("t.hdf") + [
+            "lvrow 1 0", "gadid 4", "set 3 150", "gadid 8",      # Size 150 MB, OK
+            "expect Grow Filesystem", "gadid 2",                 # Skip the FS grow
+            "expect UNSAVED", "dump"])
+        row = [l for l in out.splitlines() if "DH0" in l and "FFS" in l]
+        check("GUI Edit: a size is clamped to the room before the PC partition",
+              rc == 0 and row and " ".join(row[-1].split()).find("DH0 10 58 ") >= 0,
+              out[-900:])
+        rc, out = gui(d, gui_open("t.hdf") + [
+            "lvrow 1 0", "gadid 11", "set 201 40", "gadid 202", "gadid 203",
+            "expect overlaps", "dump"])
+        check("GUI Move: a target on a PC partition is refused",
+              rc == 0 and "MBR1" in out and data(t) == before, out[-500:])
+        # map: drag the middle of DH0 far to the right -> Move dialog opens
+        # with the start clamped so the partition ends before MBR1
+        rc, out = gui(d, gui_open("t.hdf") + [
+            "down 160 232", "move 300 232", "move 450 232", "up 450 232",
+            "expect Move Partition", "dump"])
+        check("GUI map move drag stops before the PC partition",
+              rc == 0 and 'value="18"' in out, out[-500:])
+        # map: drag the right edge of DH0 far to the right, grow without
+        # resize, write: the partition ends before MBR1
+        rc, out = gui(d, gui_open("t.hdf") + [
+            "down 194 232", "move 300 232", "move 450 232", "up 450 232",
+            "expect Grow without resize", "gadid 3", "dump",
+            "gadid 7", "expect Write partition table", "gadid 1"])
+        check("GUI map resize drag stops before the PC partition",
+              rc == 0 and part_cyls(t, "DH0") == (10, 58), out[-700:])
+
+    # ---- GUI Zero on a PC partition: exactly its blocks -----------------
+    def case_5():
+        if not os.path.exists(GUI):
+            return
+        # MBR1 = blocks 63-2062: starts inside cylinder 0, where block 0 and
+        # the RDB (blocks 1-2) live
+        new_disk()
+        cli(d, "t.hdf", "ADDPART NAME=DH0 LOW=3 HIGH=50 FORCE")
+        set_mbr_entry(t, 0, 63, 2000)
+        with open(t, "r+b") as f:                  # marker in every block 3..5999
+            f.seek(3 * 512)
+            f.write(b"\xA5" * (5997 * 512))
+        before = data(t)
+        rc, out = gui(d, gui_open("t.hdf") + [
+            "lvrow 1 1", "menu 1 16", "expect ALL DATA WILL BE", "dump", "gadid 1",
+            "expect zeroed", "gadid 1"])
+        now = data(t)
+        check("GUI Zero on a PC partition shows its block range",
+              "63-2062" in out and "2000 blocks" in out, out[-600:])
+        check("GUI Zero on a PC partition zeroes exactly its blocks",
+              rc == 0 and now[:63 * 512] == before[:63 * 512]
+              and now[63 * 512:2063 * 512] == bytes(2000 * 512)
+              and now[2063 * 512:] == before[2063 * 512:], out[-400:])
+        r = cli(d, "t.hdf", "INFO")[1]
+        check("GUI Zero on a PC partition: RDB and MBR still there",
+              "DH0" in r and "MBR1" in r, r[-300:])
+        # an entry on the blocks of an Amiga partition: refused
+        new_disk()
+        cli(d, "t.hdf", "ADDPART NAME=DH0 LOW=3 HIGH=50 FORCE")
+        set_mbr_entry(t, 0, 2048, 30000)
+        before = data(t)
+        rc, out = gui(d, ["expect WARNING", "gadid 1", "expect Select Device", "gadid 6",
+                          "set 3 t.hdf", "expect Old PC partition table", "gad Keep",
+                          "expect t.hdf", "lvrow 1 1", "menu 1 16",
+                          "expect Nothing was zeroed", "dump", "gadid 1"])
+        check("GUI Zero on a PC partition that lies on an Amiga partition is refused",
+              rc == 0 and "Amiga partition DH0" in out.replace("\n  | ", " ")
+              and data(t) == before, out[-600:])
+        # an entry on the RDB's own blocks: refused
+        new_disk()
+        cli(d, "t.hdf", "ADDPART NAME=DH0 LOW=3 HIGH=50 FORCE")
+        set_mbr_entry(t, 0, 2, 500)
+        before = data(t)
+        rc, out = gui(d, ["expect WARNING", "gadid 1", "expect Select Device", "gadid 6",
+                          "set 3 t.hdf", "expect Old PC partition table", "dump", "gad Keep",
+                          "expect t.hdf", "lvrow 1 1", "menu 1 16",
+                          "expect Nothing was zeroed", "dump", "gadid 1"])
+        check("GUI: a PC partition on the RDB's blocks is reported when the disk is opened",
+              rc == 0 and "the Amiga partition table (RDB)" in out, out[-900:])
+        check("GUI Zero on a PC partition that lies on the RDB is refused",
+              rc == 0 and "destroy the table" in out and data(t) == before, out[-600:])
+
+    # ---- RDB blocks never reach into a PC partition ---------------------
+    def case_6():
+        # MBR1 starts at block 63, inside the reserved cylinder 0 (blocks
+        # 0-1007).  A filesystem of 60 KB needs ~125 blocks after the RDSK.
+        with open(os.path.join(d, "fs.bin"), "wb") as f:
+            f.write(struct.pack(">IIIII", 0x3F3, 0, 1, 0, 0) + bytes(60000))
+        new_disk()
+        cli(d, "t.hdf", "ADDPART NAME=DH0 LOW=3 HIGH=50 FORCE")
+        set_mbr_entry(t, 0, 63, 900)
+        before = data(t)
+        rc, out = cli(d, "t.hdf", "ADDFS TYPE=0x50465303 FILE=fs.bin FORCE")
+        check("ADDFS: RDB blocks that would reach into a PC partition are refused",
+              rc != 0 and "MBR1" in out and "block 63" in out and data(t) == before,
+              out[-400:])
+        rc, out = script(d, ["OPEN FILE:t.hdf 0", "ADDFS TYPE=0x50465303 FILE=fs.bin",
+                             "WRITE"])
+        check("script ADDFS + WRITE: the same refusal, nothing written",
+              rc != 0 and "MBR1" in out and data(t) == before, out[-400:])
+        rc, out = cli(d, "t.hdf", "ADDPART NAME=DH1 LOW=60 HIGH=70 FORCE")
+        check("a table that stays below the PC partition is still written",
+              rc == 0 and part_cyls(t, "DH1") == (60, 70), out[-300:])
+        # ...and without the PC partition the filesystem fits (control)
+        new_disk()
+        rc, out = cli(d, "t.hdf", "ADDFS TYPE=0x50465303 FILE=fs.bin FORCE")
+        check("ADDFS control: accepted when no PC partition is in the way", rc == 0, out[-300:])
+        # an entry that already lies on the RDB's blocks: INFO says so
+        new_disk()
+        cli(d, "t.hdf", "ADDPART NAME=DH0 LOW=3 HIGH=50 FORCE")
+        set_mbr_entry(t, 0, 2, 500)
+        rc, out = cli(d, "t.hdf", "INFO")
+        check("INFO flags a PC partition that lies on the RDB's blocks",
+              "ON THE RDB BLOCKS" in out and "DELMBR" in out, out[-500:])
+        rc, out = cli(d, "t.hdf", "ADDMBR MBRTYPE=FAT32 STARTCYL=0 ENDCYL=0 FORCE")
+        check("ADDMBR on the reserved cylinder is still refused", rc != 0, out[-300:])
+
+    # ---- script engine state --------------------------------------------
+    def case_7():
+        # the review's script: entries queued after INIT NEW MBR, then a
+        # plain INIT NEW - WRITE must not try to write them
+        p = new_disk(init="INIT=NEW")
+        rc, out = script(d, ["OPEN FILE:t.hdf 0", "INIT NEW MBR",
+                             "ADDMBR TYPE=FAT32 START=100 END=150", "INIT NEW",
+                             "ADDPART NAME=DH0 LOW=START HIGH=END", "WRITE"])
+        check("script: INIT NEW drops MBR entries queued after INIT NEW MBR",
+              rc == 0 and "FAILED" not in out and data(p)[:4] == b"RDSK"
+              and part_cyls(p, "DH0") == (1, 405), out[-400:])
+        # queued on disk A, then OPEN disk B: B's block 0 is not touched
+        new_disk("a.hdf", init="INIT=NEW")
+        pb = new_disk("b.hdf")
+        b0 = data(pb)[:512]
+        rc, out = script(d, ["OPEN FILE:a.hdf 0", "INIT NEW MBR",
+                             "ADDMBR TYPE=FAT32 START=100 END=150",
+                             "OPEN FILE:b.hdf 0",
+                             "ADDPART NAME=DH0 LOW=START HIGH=END", "WRITE"])
+        check("script: OPEN drops MBR entries queued for the previous disk",
+              rc == 0 and data(pb)[:512] == b0 and part_cyls(pb, "DH0") == (1, 405),
+              out[-400:])
+        rc, out = script(d, ["OPEN FILE:a.hdf 0", "INIT NEW MBR",
+                             "ADDMBR TYPE=FAT32 START=100 END=150", "CLOSE",
+                             "OPEN FILE:b.hdf 0", "DELPART NAME=DH0", "WRITE"])
+        check("script: CLOSE drops them as well",
+              rc == 0 and data(pb)[:512] == b0, out[-400:])
+        # a delete that was never written is not unmounted on another disk
+        pa = new_disk("a.hdf")
+        cli(d, "a.hdf", "ADDPART NAME=QX7 LOW=START HIGH=END FORCE")
+        pb = new_disk("b.hdf")
+        rc, out = script(d, ["OPEN FILE:a.hdf 0", "DELPART NAME=QX7",
+                             "OPEN FILE:b.hdf 0",
+                             "ADDPART NAME=DH0 LOW=START HIGH=END", "WRITE"])
+        tail = out[out.rfind("b.hdf"):]
+        check("script: pending unmounts do not survive OPEN",
+              rc == 0 and "QX7" not in tail.split("Writing")[-1], out[-400:])
+        rc, out = script(d, ["OPEN FILE:a.hdf 0", "DELPART NAME=QX7", "CLOSE",
+                             "OPEN FILE:b.hdf 0", "DELPART NAME=DH0", "WRITE"])
+        check("script: pending unmounts do not survive CLOSE",
+              rc == 0 and "QX7" not in out.split("Writing")[-1], out[-400:])
+        # IMAGEIN replaces the disk: the old disk's MBR is not kept in memory
+        pa = new_disk("a.hdf")
+        cli(d, "a.hdf", "ADDMBR MBRTYPE=FAT32 STARTCYL=100 ENDCYL=150 FORCE")
+        pb = new_disk("b.hdf", init="INIT=NEW")
+        cli(d, "b.hdf", "ADDPART NAME=DH0 LOW=START HIGH=END FORCE")
+        rc, out = script(d, ["OPEN FILE:a.hdf 0", "IMAGEIN FILE=b.hdf", "INFO",
+                             "ADDPART NAME=DH1 LOW=START HIGH=END"])
+        info = out[out.find("IMAGEIN") if "IMAGEIN" in out else 0:]
+        check("script IMAGEIN re-reads the MBR with the RDB",
+              data(pa) == data(pb) and "MBR1" not in out.split("Done")[-1]
+              and "DH0" in out, out[-600:])
+
+    # ---- mbr.c small items, ADDMBR / DELMBR confirmation ----------------
+    def case_8():
+        # two entries whose ranges overlap only when start + size is not
+        # allowed to wrap at 2^32: such a table is not a sane MBR
+        new_disk()
+        set_mbr_entry(t, 0, 2000, 100)
+        set_mbr_entry(t, 1, 1000, 0xFFFFFFFF)
+        rc, out = cli(d, "t.hdf", "INFO")
+        check("MBR read: start + size is summed in 64 bits (overlap seen)",
+              "MBR partitions" not in out, out[-300:])
+        # ADDMBR / DELMBR ask before they write block 0
+        new_disk()
+        before = data(t)
+        rc, out = cli(d, "t.hdf", "ADDMBR MBRTYPE=FAT32 STARTCYL=100 ENDCYL=150")
+        check("CLI ADDMBR without FORCE asks, and writes nothing when not answered",
+              "(Y/N)" in out and data(t) == before, out[-300:])
+        rc, out = cli(d, "t.hdf", "ADDMBR MBRTYPE=FAT32 STARTCYL=100 ENDCYL=150 FORCE")
+        ents, sig = mbr_entries(t)
+        check("CLI ADDMBR with FORCE writes the entry",
+              rc == 0 and ents[0] == (0x0B, 100 * PCYL, 51 * PCYL), out[-300:])
+        before = data(t)
+        rc, out = cli(d, "t.hdf", "DELMBR NAME=MBR1")
+        check("CLI DELMBR without FORCE asks, and writes nothing when not answered",
+              "(Y/N)" in out and data(t) == before, out[-300:])
+        rc, out = script(d, ["OPEN FILE:t.hdf 0", "DELMBR NAME=MBR1", "INFO"], extra="")
+        check("script DELMBR without FORCE asks; not answered = error, entry kept",
+              rc != 0 and data(t) == before, out[-300:])
+        rc, out = script(d, ["OPEN FILE:t.hdf 0", "ADDMBR TYPE=FAT32 START=200 END=250"],
+                         extra="")
+        check("script ADDMBR without FORCE asks; not answered = error, nothing written",
+              rc != 0 and data(t) == before, out[-300:])
+        rc, out = script(d, ["OPEN FILE:t.hdf 0", "ADDMBR TYPE=FAT32 START=200 END=250",
+                             "DELMBR NAME=MBR1"])
+        ents, sig = mbr_entries(t)
+        check("script ADDMBR / DELMBR with FORCE write block 0",
+              rc == 0 and ents[0][0] == 0 and ents[1] == (0x0B, 200 * PCYL, 51 * PCYL),
+              out[-300:])
+        rc, out = cli(d, "t.hdf", "DELMBR NAME=MBR2 FORCE")
+        ents, sig = mbr_entries(t)
+        check("CLI DELMBR with FORCE removes the entry", rc == 0 and ents[1][0] == 0, out[-300:])
+
+    for fn, title in (
+            (case_1, 'ADDPART and PC partitions (CLI)'),
+            (case_2, 'ADDPART and PC partitions (script)'),
+            (case_3, 'GROW and PC partitions'),
+            (case_4, 'GUI Edit / Move / map drags and PC partitions'),
+            (case_5, 'GUI Zero on a PC partition'),
+            (case_6, 'RDB blocks and PC partitions'),
+            (case_7, 'script engine state'),
+            (case_8, 'MBR read, ADDMBR / DELMBR confirmation'),
+    ):
+        attempt(title, fn)
+
+
+# =====================================================================
 
 def main():
     if not os.path.exists(CLI):
@@ -621,6 +1004,7 @@ def main():
     try:
         group_blockranges(d)
         group_livehandler(d)
+        group_pcparts(d)
     finally:
         shutil.rmtree(d, ignore_errors=True)
     print("ALL PASS" if fails == 0 else "%d FAILED" % fails)
