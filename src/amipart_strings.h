@@ -1681,8 +1681,11 @@
 #define MSG_ARG_TYPE_FMT             1675
 #define MSG_ARG_RANGE_FMT            1676
 #define MSG_ARG_VERSION_FMT          1677
+#define MSG_ADDFS_NOT_LOADFILE       1678
+#define MSG_ADDFS_REPLACING_FMT      1679
+#define MSG_ADDFS_KEEP_CODE          1680
 
-#define MSG_COUNT 1678
+#define MSG_COUNT 1681
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3372,5 +3375,8 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1675 MSG_ARG_TYPE_FMT */ "TYPE \"%s\" is not valid. Use DOS0-DOS9, PFS0-PFS9, PDS0-PDS9, SFS0-SFS9, AFS0-AFS9, or 0x and 8 hex digits (0x444F5303).",
     /* 1676 MSG_ARG_RANGE_FMT */ "%s must be a whole number from %ld to %ld, not \"%s\".",
     /* 1677 MSG_ARG_VERSION_FMT */ "VERSION \"%s\" is not valid. Use 0x and 1 to 8 hex digits (0x00130004), or a decimal number.",
+    /* 1678 MSG_ADDFS_NOT_LOADFILE */ "FILE is not an AmigaDOS load file (no hunk header $000003F3): not a filesystem handler.",
+    /* 1679 MSG_ADDFS_REPLACING_FMT */ "Replacing the existing filesystem entry for %s.\n",
+    /* 1680 MSG_ADDFS_KEEP_CODE */ "No FILE given: the handler code already in the RDB is kept.\n",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

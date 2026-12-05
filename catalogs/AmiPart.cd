@@ -5189,3 +5189,12 @@ MSG_ARG_RANGE_FMT
 MSG_ARG_VERSION_FMT
 VERSION "%s" is not valid. Use 0x and 1 to 8 hex digits (0x00130004), or a decimal number.
 ;
+MSG_ADDFS_NOT_LOADFILE
+FILE is not an AmigaDOS load file (no hunk header $000003F3): not a filesystem handler.
+;
+MSG_ADDFS_REPLACING_FMT
+Replacing the existing filesystem entry for %s.\n
+;
+MSG_ADDFS_KEEP_CODE
+No FILE given: the handler code already in the RDB is kept.\n
+;

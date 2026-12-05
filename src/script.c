@@ -1884,14 +1884,15 @@ static LONG do_addfs(ULONG ln, char **tok, UWORD ntok)
     ULONG  dostype;
     ULONG  version    = 0;
     ULONG  stack_size = 4096;
+    UBYTE *new_code = NULL;
+    ULONG  new_code_size = 0;
+    WORD   repl;
     char   dtbuf[16];
 
     if (!s_st->bd)
         { sc_err(ln, GS(MSG_SCR_NO_DEV_OPEN)); return RETURN_ERROR; }
     if (!s_st->rdb_ready || !s_st->rdb.valid)
         { sc_err(ln, GS(MSG_SCR_NO_RDB_INIT)); return RETURN_ERROR; }
-    if (s_st->rdb.num_fs >= MAX_FILESYSTEMS)
-        { sc_err(ln, GS(MSG_SCR_FS_TABLE_FULL)); return RETURN_ERROR; }
 
     /* TYPE (required) */
     v = kwarg(tok, ntok, "TYPE");
@@ -1922,15 +1923,12 @@ static LONG do_addfs(ULONG ln, char **tok, UWORD ntok)
         stack_size = (ULONG)ss;
     }
 
-    fi = &s_st->rdb.filesystems[s_st->rdb.num_fs];
-    memset(fi, 0, sizeof(*fi));
-    fi->dos_type     = dostype;
-    fi->version      = version;
-    fi->patch_flags  = 0x180UL;   /* enable stack/priority fields */
-    fi->stack_size   = stack_size;
-    fi->priority     = 0;
-    fi->global_vec   = (ULONG)-1L;
-    fi->seg_list_blk = RDB_END_MARK;
+    /* "Add or replace": an entry of this DosType that is already there is
+       replaced where it stands - two entries of one type would leave it to
+       the boot ROM which handler it loads. */
+    repl = RDB_FindFS(&s_st->rdb, dostype);
+    if (repl < 0 && s_st->rdb.num_fs >= MAX_FILESYSTEMS)
+        { sc_err(ln, GS(MSG_SCR_FS_TABLE_FULL)); return RETURN_ERROR; }
 
     /* FILE (optional) - load filesystem binary */
     v = kwarg(tok, ntok, "FILE");
@@ -1974,9 +1972,14 @@ static LONG do_addfs(ULONG ln, char **tok, UWORD ntok)
             return RETURN_ERROR;
         }
         Close(fh);
+        if (!RDB_IsLoadFile(buf, (ULONG)fsize)) {
+            FreeVec(buf);
+            sc_err(ln, GS(MSG_ADDFS_NOT_LOADFILE));
+            return RETURN_ERROR;
+        }
 
-        fi->code      = buf;
-        fi->code_size = (ULONG)fsize;
+        new_code      = buf;
+        new_code_size = (ULONG)fsize;
 
         {
             char szbuf[20];
@@ -1986,10 +1989,40 @@ static LONG do_addfs(ULONG ln, char **tok, UWORD ntok)
         }
     }
 
-    s_st->rdb.num_fs++;
+    FormatDosType(dostype, dtbuf);
+    if (repl >= 0) {
+        /* keep the entry's place and what the line does not give: its other
+           header fields, and its code when there is no FILE */
+        fi = &s_st->rdb.filesystems[repl];
+        DP_SNPRINTF(s_msg, GS(MSG_ADDFS_REPLACING_FMT), dtbuf);
+        sc_puts(s_msg);
+        if (new_code) {
+            if (fi->code) FreeVec(fi->code);
+            fi->code      = new_code;
+            fi->code_size = new_code_size;
+            fi->version   = version;
+        } else {
+            sc_puts(GS(MSG_ADDFS_KEEP_CODE));
+            if (kwarg(tok, ntok, "VERSION")) fi->version = version;
+        }
+        if (kwarg(tok, ntok, "STACKSIZE")) fi->stack_size = stack_size;
+        fi->patch_flags |= 0x180UL;   /* enable stack/priority fields */
+    } else {
+        fi = &s_st->rdb.filesystems[s_st->rdb.num_fs];
+        memset(fi, 0, sizeof(*fi));
+        fi->dos_type     = dostype;
+        fi->version      = version;
+        fi->patch_flags  = 0x180UL;   /* enable stack/priority fields */
+        fi->stack_size   = stack_size;
+        fi->priority     = 0;
+        fi->global_vec   = (ULONG)-1L;
+        fi->seg_list_blk = RDB_END_MARK;
+        fi->code         = new_code;
+        fi->code_size    = new_code_size;
+        s_st->rdb.num_fs++;
+    }
     s_st->dirty = TRUE;
 
-    FormatDosType(dostype, dtbuf);
     if (version)
         DP_SNPRINTF(s_msg, GS(MSG_SCR_ADDFS_ADDED_VER_FMT),
                 dtbuf,

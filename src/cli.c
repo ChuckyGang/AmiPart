@@ -2491,6 +2491,9 @@ static LONG cmd_addfs(const char *devname, ULONG unit, BOOL force,
     struct BlockDev *bd;
     struct FSInfo   *fi;
     ULONG  dostype, version = 0, stack_size = 4096;
+    UBYTE *new_code = NULL;
+    ULONG  new_code_size = 0;
+    WORD   repl;
     char   dtbuf[16];
     LONG   rc;
 
@@ -2526,20 +2529,14 @@ static LONG cmd_addfs(const char *devname, ULONG unit, BOOL force,
         cli_puts(GS(MSG_CLI_NO_RDB_RUN_INIT));
         BlockDev_Close(bd); return RETURN_ERROR;
     }
-    if (s_rdb->num_fs >= MAX_FILESYSTEMS) {
+    /* "Add or replace": an entry of this DosType that is already there is
+       replaced where it stands - two entries of one type would leave it to
+       the boot ROM which handler it loads. */
+    repl = RDB_FindFS(s_rdb, dostype);
+    if (repl < 0 && s_rdb->num_fs >= MAX_FILESYSTEMS) {
         cli_puts(GS(MSG_CLI_FS_TABLE_FULL));
         RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_ERROR;
     }
-
-    fi = &s_rdb->filesystems[s_rdb->num_fs];
-    memset(fi, 0, sizeof(*fi));
-    fi->dos_type     = dostype;
-    fi->version      = version;
-    fi->patch_flags  = 0x180UL;
-    fi->stack_size   = stack_size;
-    fi->priority     = 0;
-    fi->global_vec   = (ULONG)-1L;
-    fi->seg_list_blk = RDB_END_MARK;
 
     if (file_s && file_s[0]) {
         BPTR   fh;
@@ -2573,14 +2570,50 @@ static LONG cmd_addfs(const char *devname, ULONG unit, BOOL force,
             FreeVec(buf); Close(fh); RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_ERROR;
         }
         Close(fh);
-        fi->code      = buf;
-        fi->code_size = (ULONG)fsize;
+        if (!RDB_IsLoadFile(buf, (ULONG)fsize)) {
+            cli_puts(GS(MSG_CLI_FAILED));
+            cli_puts(GS(MSG_ADDFS_NOT_LOADFILE)); cli_puts("\n");
+            FreeVec(buf); RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_ERROR;
+        }
+        new_code      = buf;
+        new_code_size = (ULONG)fsize;
         { char szbuf[20]; FormatSize((UQUAD)fsize, szbuf);
           DP_SNPRINTF(outbuf, GS(MSG_CLI_OK_SIZE), szbuf); cli_puts(outbuf); }
     }
-    s_rdb->num_fs++;
 
     FormatDosType(dostype, dtbuf);
+    if (repl >= 0) {
+        /* keep the entry's place and what the command line does not give:
+           its other header fields, and its code when there is no FILE */
+        fi = &s_rdb->filesystems[repl];
+        DP_SNPRINTF(outbuf, GS(MSG_ADDFS_REPLACING_FMT), dtbuf);
+        cli_puts(outbuf);
+        if (new_code) {
+            if (fi->code) FreeVec(fi->code);
+            fi->code      = new_code;
+            fi->code_size = new_code_size;
+            fi->version   = version;
+        } else {
+            cli_puts(GS(MSG_ADDFS_KEEP_CODE));
+            if (version_s) fi->version = version;
+        }
+        if (stacksize_s) fi->stack_size = stack_size;
+        fi->patch_flags |= 0x180UL;
+    } else {
+        fi = &s_rdb->filesystems[s_rdb->num_fs];
+        memset(fi, 0, sizeof(*fi));
+        fi->dos_type     = dostype;
+        fi->version      = version;
+        fi->patch_flags  = 0x180UL;
+        fi->stack_size   = stack_size;
+        fi->priority     = 0;
+        fi->global_vec   = (ULONG)-1L;
+        fi->seg_list_blk = RDB_END_MARK;
+        fi->code         = new_code;
+        fi->code_size    = new_code_size;
+        s_rdb->num_fs++;
+    }
+
     if (version)
         DP_SNPRINTF(outbuf, GS(MSG_CLI_ADDING_FS_VER), dtbuf,
                 (ULONG)(version >> 16), (ULONG)(version & 0xFFFF));

@@ -382,7 +382,8 @@ def group_blockranges(d):
         patch_rdsk(z, cyls=1024, secs=32, heads=1, lo=0, hi=1023, cylblocks=32, blkhi=31)
         rc, out = cli(d, "z.hdf", "ADDPART NAME=DH0 LOW=1 HIGH=500 TYPE=DOS3 VOLNAME=Z0 FORCE")
         with open(os.path.join(d, "fs.bin"), "wb") as f:
-            f.write(bytes(range(256)) * 400)
+            # (hunk header first: ADDFS takes only an AmigaDOS load file)
+            f.write(struct.pack(">I", 0x3F3) + bytes(range(256)) * 400)
         before = data(z)
         rc2, out2 = cli(d, "z.hdf", "ADDFS TYPE=0x50465303 FILE=fs.bin FORCE")
         check("LoCylinder 0: partition DH0 can be created at cylinder 1",
@@ -1512,6 +1513,62 @@ def group_badinput(d):
                       lo == lo0 and hi not in (hi0 - 2, lo0 + 2),
                       "rc=%d %d-%d (was %d-%d) %s" % (rc, lo, hi, lo0, hi0, out[-200:]))
     attempt("badinput: GROW / SHRINK sizes", f_resize)
+
+    # ---- G: ADDFS replaces, and takes only a load file ----------------
+    def g_addfs():
+        def hunk(tag):
+            return (struct.pack(">IIIII", 0x3F3, 0, 1, 0, 0) + struct.pack(">I", 2)
+                    + struct.pack(">II", 0x3E9, 2) + tag + struct.pack(">I", 0x3F2))
+        with open(os.path.join(d, "fs1.bin"), "wb") as f:
+            f.write(hunk(b"FSONEone"))
+        with open(os.path.join(d, "fs2.bin"), "wb") as f:
+            f.write(hunk(b"FSTWOtwo"))
+        with open(os.path.join(d, "text.txt"), "wb") as f:
+            f.write(b"this is not a filesystem handler\n" * 20)
+        with open(os.path.join(d, "tiny.bin"), "wb") as f:
+            f.write(b"\x00\x00\x03")
+
+        def fshds():
+            raw, out = data(t), []
+            for blk in range(0, 1008):
+                b = raw[blk * 512:(blk + 1) * 512]
+                if b[:4] == b"FSHD":
+                    out.append((struct.unpack_from(">I", b, 32)[0],
+                                struct.unpack_from(">I", b, 36)[0]))
+            return out
+
+        for how in ("cli", "script"):
+            def addfs(words):
+                if how == "cli":
+                    return cli(d, "t.hdf", "ADDFS " + words + " FORCE")
+                return script(d, ["OPEN FILE:t.hdf 0", "ADDFS " + words, "WRITE"])
+            fresh()
+            before = data(t)
+            for bad in ("text.txt", "tiny.bin"):
+                rc, out = addfs("TYPE=PFS3 FILE=" + bad)
+                check("%s ADDFS FILE=%s: not a load file, refused, nothing written" % (how, bad),
+                      rc != 0 and "load file" in out and data(t) == before, out[-300:])
+            rc, out = addfs("TYPE=PFS3 FILE=fs1.bin VERSION=0x00130001")
+            rc2, out2 = addfs("TYPE=SFS0 FILE=fs1.bin")
+            check("%s ADDFS: two types give two entries" % how,
+                  rc == 0 and rc2 == 0 and
+                  fshds() == [(0x50465303, 0x00130001), (0x53465300, 0)],
+                  repr(fshds()) + out[-200:])
+            rc, out = addfs("TYPE=PFS3 FILE=fs2.bin VERSION=0x00130002")
+            raw = data(t)
+            check("%s ADDFS of a type already there replaces it in place" % how,
+                  rc == 0 and "Replacing" in out
+                  and fshds() == [(0x50465303, 0x00130002), (0x53465300, 0)]
+                  and b"FSTWOtwo" in raw[:1008 * 512],
+                  repr(fshds()) + out[-200:])
+            rc, out = cli(d, "t.hdf", "CHECK")
+            check("%s ADDFS replace: CHECK passes afterwards" % how, rc == 0, out[-300:])
+            rc, out = addfs("TYPE=PFS3 VERSION=0x00130005")
+            raw = data(t)
+            check("%s ADDFS without FILE on an existing type keeps its code" % how,
+                  rc == 0 and fshds() == [(0x50465303, 0x00130005), (0x53465300, 0)]
+                  and b"FSTWOtwo" in raw[:1008 * 512], repr(fshds()) + out[-200:])
+    attempt("badinput: ADDFS", g_addfs)
 
 
 def main():

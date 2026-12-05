@@ -306,6 +306,13 @@ BOOL RDB_GrowToDevice(const struct RDBInfo *rdb, const struct BlockDev *bd,
    a backup onto a disk.  A `cur` that is not valid compares TRUE (unknown). */
 BOOL RDB_SameDisk(const UBYTE *blk, const struct RDBInfo *cur);
 
+/* TRUE when buf starts like an AmigaDOS load file (HUNK_HEADER, $000003F3)
+   - the only thing a filesystem handler for the RDB can be.  A text file,
+   an archive or an lha of the handler is not. */
+BOOL RDB_IsLoadFile(const UBYTE *buf, ULONG size);
+/* Index of the filesystem entry with this DosType, or -1. */
+WORD RDB_FindFS(const struct RDBInfo *rdb, ULONG dos_type);
+
 /* May a saved RDB be written to this disk?  `first` is the saved RDSK block
    (the whole file of a single-block backup, the first block of an extended
    one).  It must be an RDSK with a valid checksum whose rdb_RDBBlocksLo lies

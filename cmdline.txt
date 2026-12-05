@@ -345,8 +345,10 @@ ADDPART NAME=<n> LOW=<cyl|START|NEXT|size> HIGH=<cyl|END|+size>
     AmiPart DEV uaehf.device:3 ADDPART NAME=DH1 LOW=START HIGH=END   TYPE=PFS3 FORCE
 
 ADDFS TYPE=<dostype> [FILE=<path>] [VERSION=<hex>] [STACKSIZE=<n>]
-  Add a filesystem driver entry to the existing RDB, then ask Y/N
-  before writing.  FORCE skips the write question.
+  Add a filesystem driver entry to the existing RDB - or replace the
+  entry of the same TYPE that is already there - then ask Y/N before
+  writing.  FORCE skips the write question.  FILE must be an AmigaDOS
+  load file; see ADDFS under SCRIPT COMMANDS for the details.
 
   Examples:
     AmiPart DEV uaehf.device:3 ADDFS TYPE=PFS3 FILE=L:pfs3aio
@@ -569,7 +571,7 @@ SCRIPT <file> [DRYRUN] [FORCE]
     INIT NEW
     ADDPART NAME=DH0 LOW=2 HIGH=511 TYPE=DOS3 BOOTPRI=0
     ADDPART NAME=DH1 LOW=512 HIGH=1023 TYPE=PDS3
-    ADDFS TYPE=DOS3 FILE=L:pfs3aio
+    ADDFS TYPE=PDS3 FILE=L:pfs3aio
     WRITE
 
   Run with:  AmiPart SCRIPT ram:setup.txt
@@ -774,8 +776,16 @@ ADDPART NAME=<n> LOW=<cyl|START|NEXT|size> HIGH=<cyl|END|+size>
   Requires WRITE to commit to disk.
 
 ADDFS TYPE=<dostype> [VERSION=<hex>] [FILE=<path>] [STACKSIZE=<n>]
-  Add or replace a filesystem header (FSHD/LSEG blocks).
-  FILE loads a filesystem binary (e.g. L:pfs3aio) as LSEG blocks.
+  Add or replace a filesystem header (FSHD/LSEG blocks).  When the RDB
+  already has an entry of this TYPE it is replaced in its place (never
+  a second entry of one DosType): with FILE its code and version are
+  replaced; without FILE its code stays and only VERSION / STACKSIZE,
+  when given, are changed.
+  FILE loads a filesystem binary (e.g. L:pfs3aio) as LSEG blocks.  It
+  must be an AmigaDOS load file (it starts with the hunk header
+  $000003F3); anything else - a text file, an archive - is refused.
+  TYPE must be the DosType of the partitions that use the handler
+  (pfs3aio: PFS3 or PDS3, not DOS3).
   VERSION is a 32-bit version word: 0x or $ and 1 to 8 hex digits (e.g.
   0x00130000 for v19.0), or a decimal number.  STACKSIZE is a decimal
   number of bytes, at least 1 (default 4096).  A value that is not a

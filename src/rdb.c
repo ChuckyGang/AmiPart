@@ -1197,6 +1197,21 @@ BOOL RDB_SameDisk(const UBYTE *blk, const struct RDBInfo *cur)
     return TRUE;
 }
 
+BOOL RDB_IsLoadFile(const UBYTE *buf, ULONG size)
+{
+    return (BOOL)(buf && size >= 4 &&
+                  buf[0] == 0x00 && buf[1] == 0x00 &&
+                  buf[2] == 0x03 && buf[3] == 0xF3);
+}
+
+WORD RDB_FindFS(const struct RDBInfo *rdb, ULONG dos_type)
+{
+    UWORD i;
+    for (i = 0; i < rdb->num_fs && i < MAX_FILESYSTEMS; i++)
+        if (rdb->filesystems[i].dos_type == dos_type) return (WORD)i;
+    return -1;
+}
+
 static UQUAD mul_sat(UQUAD a, UQUAD b);
 
 BOOL RDB_RestoreCheck(const struct BlockDev *bd, const UBYTE *first,
