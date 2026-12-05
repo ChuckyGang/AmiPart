@@ -1051,9 +1051,15 @@ static LONG cmd_info(const char *devname, ULONG unit)
                     static char fl[96];
                     const char *base = mbr_row_flags(mp);
                     WORD ov = MBR_PartOverlapsRDB(mp, s_rdb);
+                    WORD mir = MBR_PartMirrorsRDB(mp, s_rdb);
+                    if (mir >= 0) ov = mir;
                     if (ov >= 0) {
+                        /* the same partition in both tables is meant to
+                           be there: name it, without the warning */
                         char tag[48];
-                        DP_SNPRINTF(tag, GS(MSG_CLI_INFO_MBR_OVERLAP_FMT),
+                        DP_SNPRINTF(tag, GS(mir >= 0
+                                            ? MSG_CLI_INFO_MBR_SHARED_FMT
+                                            : MSG_CLI_INFO_MBR_OVERLAP_FMT),
                                     s_rdb->parts[ov].drive_name);
                         DP_SNPRINTF(fl, "%s%s%s", base, base[0] ? ", " : "", tag);
                         base = fl;
@@ -1074,7 +1080,8 @@ static LONG cmd_info(const char *devname, ULONG unit)
             {
                 UBYTE k, stale = 0;
                 for (k = 0; k < MBR_MAX_PARTS; k++)
-                    if (MBR_PartOverlapsRDB(&mbr.parts[k], s_rdb) >= 0) stale = 1;
+                    if (MBR_PartOverlapsRDB(&mbr.parts[k], s_rdb) >= 0 &&
+                        MBR_PartMirrorsRDB(&mbr.parts[k], s_rdb) < 0) stale = 1;
                 if (stale) cli_puts(GS(MSG_CLI_INFO_MBR_OVERLAP_WARN));
             }
         }

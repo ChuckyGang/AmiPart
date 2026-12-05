@@ -52,6 +52,11 @@ disk image files and raw disks.
    when the disk is opened, the entries that share blocks with an Amiga
    partition or with the RDB are listed, and can be removed in one step.
    INFO on the CLI flags them too.
+ * One partition listed in both tables on purpose (the same blocks in the
+   MBR and in the RDB, e.g. a FAT partition for both the PC and the Amiga)
+   is recognised and not taken for such a leftover: it is marked SHARED in
+   the partition list and in INFO.  A FAT/NTFS entry that fits an Amiga-
+   only filesystem (DOS, PFS, SFS...) exactly still counts as a leftover.
  * Amiga partitions and the RDB's own blocks are kept off PC partitions
    everywhere: Add, Edit, Move, map drags, ADDPART and GROW skip or stop
    at them.

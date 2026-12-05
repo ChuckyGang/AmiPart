@@ -1724,8 +1724,10 @@
 #define MSG_RSTCHK_MBR0              1718
 #define MSG_SCR_BAD_QUOTE            1719
 #define MSG_PV_WRITE_FS_AHEAD_BODY   1720
+#define MSG_PV_MBR_SHARED_TAG        1721
+#define MSG_CLI_INFO_MBR_SHARED_FMT  1722
 
-#define MSG_COUNT 1721
+#define MSG_COUNT 1723
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3358,12 +3360,12 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1618 MSG_CLI_INFO_PFSFN_NO_ANSWER_FMT */ "mounted as %s:, the handler did not answer (error %ld)",
     /* 1619 MSG_PV_MBR_OVERLAP_TITLE */ "Old PC partition table",
     /* 1620 MSG_PV_MBR_OVERLAP_LINE_FMT */ "  %s (%s), blocks %lu-%lu:\n    same blocks as %s\n",
-    /* 1621 MSG_PV_MBR_OVERLAP_BODY_FMT */ "Block 0 of this disk still holds a PC partition table\n(MBR) from before the disk was set up for the Amiga.\nIt lists a partition on blocks that an Amiga partition\nnow uses:\n\n%s\nA PC, Mac or Linux machine will take the disk for a PC\ndisk, mount the old partition and may write into the\nAmiga partition.\n\nRemove these entries from the PC partition table?\nOnly block 0 is changed. The RDB and the Amiga\npartitions are not touched.",
+    /* 1621 MSG_PV_MBR_OVERLAP_BODY_FMT */ "Block 0 of this disk still holds a PC partition table\n(MBR) from before the disk was set up for the Amiga.\nThis looks like traces of buggy third-party software\nthat wrote the RDB without clearing the old table.\nIt lists a partition on blocks that an Amiga partition\nnow uses:\n\n%s\nA PC, Mac or Linux machine will take the disk for a PC\ndisk, mount the old partition and may write into the\nAmiga partition.\n\nRemove these entries from the PC partition table?\nOnly block 0 is changed. The RDB and the Amiga\npartitions are not touched.",
     /* 1622 MSG_PV_MBR_OVERLAP_GADGETS */ "Remove|Keep",
     /* 1623 MSG_PV_MBR_OVERLAP_FAILED */ "Could not write block 0.\nThe PC partition table is unchanged.",
     /* 1624 MSG_PV_MBR_OVERLAP_TAG */ " OVERLAP",
     /* 1625 MSG_CLI_INFO_MBR_OVERLAP_FMT */ "SAME BLOCKS AS %s",
-    /* 1626 MSG_CLI_INFO_MBR_OVERLAP_WARN */ "WARNING: the PC partition table (MBR) lists a partition on the blocks of\nan Amiga partition - a leftover from before the RDB was written. A PC\nwill mount it and may write into the Amiga partition. Remove the entry\nwith DELMBR NAME=MBRn.\n",
+    /* 1626 MSG_CLI_INFO_MBR_OVERLAP_WARN */ "WARNING: the PC partition table (MBR) lists a partition on the blocks of\nan Amiga partition - a leftover from before the RDB was written, which\nlooks like traces of buggy third-party software. A PC will mount it and\nmay write into the Amiga partition. Remove the entry with DELMBR NAME=MBRn.\n",
     /* 1627 MSG_RDBC_ERR_META_IN_PART_FMT */ "  ERROR: RDB blocks reach block %lu, but partition %s starts at block %lu",
     /* 1628 MSG_RESIZE_PRECHECK_FMT */ "The partition table would be refused afterwards -\nnothing was changed.\n%s",
     /* 1629 MSG_PM_BEYOND_32BIT */ "The partition reaches past block 4294967295 (2 TB).\nThis operation cannot address it.",
@@ -3458,5 +3460,7 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1718 MSG_RSTCHK_MBR0 */ "This disk has no RDB, block 0 holds a PC partition table (MBR),\nand the saved RDB header belongs at block 0: it would replace the MBR.",
     /* 1719 MSG_SCR_BAD_QUOTE */ "A double quote (\") is not closed.",
     /* 1720 MSG_PV_WRITE_FS_AHEAD_BODY */ "Write partition table to disk?\n\nA filesystem was already resized or moved on the\ndisk; the table has to be written to match it.",
+    /* 1721 MSG_PV_MBR_SHARED_TAG */ " SHARED",
+    /* 1722 MSG_CLI_INFO_MBR_SHARED_FMT */ "SHARED WITH %s",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

@@ -93,12 +93,23 @@ ULONG MBR_LastCyl(ULONG heads, ULONG sectors, UQUAD disk_blocks);
  * uses: a PC mounts the old FAT and writes into the Amiga partition.
  * MBR_PartOverlapsRDB returns the index of the first RDB partition whose
  * device blocks the entry shares, or -1.  MBR_OverlapMask returns one bit
- * per MBR slot (bit 0 = MBR1) for every such entry, and for every entry that
- * lies on the RDB's own blocks (MBR_PartOnRDBBlocks); 0 = nothing wrong.
+ * per MBR slot (bit 0 = MBR1) for every such entry that is not a mirror (see
+ * below), and for every entry that lies on the RDB's own blocks
+ * (MBR_PartOnRDBBlocks); 0 = nothing wrong.
  * MBR_RemoveEntries clears the slots in mask and writes block 0 back (boot
  * code kept); when no entry is left the 0x55AA signature goes too, so the
- * disk is no longer taken for a PC disk.  mbr is updated to match. */
+ * disk is no longer taken for a PC disk.  mbr is updated to match.
+ *
+ * Not stale: one partition listed in BOTH tables on purpose (a FAT
+ * partition the PC finds through the MBR and the Amiga mounts through the
+ * RDB).  MBR_PartMirrorsRDB returns the index of the RDB partition that has
+ * exactly the entry's blocks, or -1; an exact fit of a FAT/NTFS type on an
+ * Amiga-only filesystem (DOS, PFS, SFS...) does not count.  MBR_PartIsStale
+ * is the test behind MBR_OverlapMask: on the RDB's blocks, or sharing blocks
+ * with an Amiga partition without being its mirror. */
 WORD  MBR_PartOverlapsRDB(const struct MBRPart *mp, const struct RDBInfo *rdb);
+WORD  MBR_PartMirrorsRDB(const struct MBRPart *mp, const struct RDBInfo *rdb);
+BOOL  MBR_PartIsStale(const struct MBRPart *mp, const struct RDBInfo *rdb);
 UBYTE MBR_OverlapMask(const struct MBRInfo *mbr, const struct RDBInfo *rdb);
 BOOL  MBR_RemoveEntries(struct BlockDev *bd, struct MBRInfo *mbr, UBYTE mask);
 

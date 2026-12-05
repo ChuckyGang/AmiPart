@@ -467,14 +467,70 @@ WORD MBR_PartOverlapsRDB(const struct MBRPart *mp, const struct RDBInfo *rdb)
     return -1;
 }
 
+/* A PC type whose filesystem a PC mounts and writes without asking. */
+static BOOL mbr_type_is_pc_fs(UBYTE type)
+{
+    switch (type) {
+    case 0x01: case 0x04: case 0x06: case 0x0E:     /* FAT12 / FAT16 */
+    case 0x0B: case 0x0C:                           /* FAT32 */
+    case 0x07:                                      /* NTFS / exFAT */
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* A DosType of a filesystem only the Amiga side reads. */
+static BOOL dostype_is_amiga_fs(ULONG dt)
+{
+    switch (dt & 0xFFFFFF00UL) {
+    case 0x444F5300UL:      /* DOS  OFS / FFS */
+    case 0x50465300UL:      /* PFS */
+    case 0x70667300UL:      /* pfs */
+    case 0x50445300UL:      /* PDS */
+    case 0x53465300UL:      /* SFS */
+    case 0x41465300UL:      /* AFS */
+    case 0x6D754600UL:      /* muF */
+        return TRUE;
+    }
+    return FALSE;
+}
+
+WORD MBR_PartMirrorsRDB(const struct MBRPart *mp, const struct RDBInfo *rdb)
+{
+    UQUAD s, e;
+    UWORD i;
+
+    if (!mp || !rdb || !rdb->valid) return -1;
+    if (!mbr_part_range(mp, &s, &e)) return -1;
+    for (i = 0; i < rdb->num_parts; i++) {
+        const struct PartInfo *pi = &rdb->parts[i];
+        UQUAD plo  = RDB_PartStartBlock(rdb, pi);
+        UQUAD pend = RDB_PartEndBlock(rdb, pi);      /* first block after */
+        if (pend <= plo || plo != s || pend != e) continue;
+        /* FAT/NTFS on the PC side, an Amiga filesystem on the other: not
+           one partition in two tables but an old entry that happens to
+           fit - the PC would still take it for its own. */
+        if (mbr_type_is_pc_fs(mp->type) && dostype_is_amiga_fs(pi->dos_type))
+            return -1;
+        return (WORD)i;
+    }
+    return -1;
+}
+
+BOOL MBR_PartIsStale(const struct MBRPart *mp, const struct RDBInfo *rdb)
+{
+    if (MBR_PartOnRDBBlocks(mp, rdb)) return TRUE;
+    return (BOOL)(MBR_PartOverlapsRDB(mp, rdb) >= 0 &&
+                  MBR_PartMirrorsRDB(mp, rdb) < 0);
+}
+
 UBYTE MBR_OverlapMask(const struct MBRInfo *mbr, const struct RDBInfo *rdb)
 {
     UBYTE mask = 0;
     UWORD i;
     if (!mbr || !mbr->valid) return 0;
     for (i = 0; i < MBR_MAX_PARTS; i++)
-        if (MBR_PartOverlapsRDB(&mbr->parts[i], rdb) >= 0 ||
-            MBR_PartOnRDBBlocks(&mbr->parts[i], rdb))
+        if (MBR_PartIsStale(&mbr->parts[i], rdb))
             mask |= (UBYTE)(1 << i);
     return mask;
 }

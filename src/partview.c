@@ -629,7 +629,8 @@ static void build_part_list(struct RDBInfo *rdb, WORD sel)
             FormatSize(bytes, sz);
             boot[0] = mp->active ? '*' : ' '; boot[1] = '\0';
 
-            /* kept although it lies on an Amiga partition: keep saying so */
+            /* kept although it lies on an Amiga partition: keep saying so.
+               The same partition in both tables is marked as shared. */
             snprintf(part_strs[n], sizeof(part_strs[n]),
                     "%c %-7s %9lu %9lu  %-12s  %9s   %s%s",
                     ((WORD)n == sel && gui_gt_v39()) ? '>' : ' ',
@@ -637,9 +638,10 @@ static void build_part_list(struct RDBInfo *rdb, WORD sel)
                     (unsigned long)lo_cyl,
                     (unsigned long)hi_cyl,
                     tn, sz, boot,
-                    (MBR_PartOverlapsRDB(mp, rdb) >= 0 ||
-                     MBR_PartOnRDBBlocks(mp, rdb))
-                        ? GS(MSG_PV_MBR_OVERLAP_TAG) : "");
+                    MBR_PartIsStale(mp, rdb)
+                        ? GS(MSG_PV_MBR_OVERLAP_TAG)
+                        : MBR_PartMirrorsRDB(mp, rdb) >= 0
+                            ? GS(MSG_PV_MBR_SHARED_TAG) : "");
 
             part_is_mbr[n]   = TRUE;
             part_mbr_slot[n] = (UBYTE)i;

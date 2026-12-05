@@ -5019,7 +5019,7 @@ MSG_PV_MBR_OVERLAP_LINE_FMT
   %s (%s), blocks %lu-%lu:\n    same blocks as %s\n
 ;
 MSG_PV_MBR_OVERLAP_BODY_FMT
-Block 0 of this disk still holds a PC partition table\n(MBR) from before the disk was set up for the Amiga.\nIt lists a partition on blocks that an Amiga partition\nnow uses:\n\n%s\nA PC, Mac or Linux machine will take the disk for a PC\ndisk, mount the old partition and may write into the\nAmiga partition.\n\nRemove these entries from the PC partition table?\nOnly block 0 is changed. The RDB and the Amiga\npartitions are not touched.
+Block 0 of this disk still holds a PC partition table\n(MBR) from before the disk was set up for the Amiga.\nThis looks like traces of buggy third-party software\nthat wrote the RDB without clearing the old table.\nIt lists a partition on blocks that an Amiga partition\nnow uses:\n\n%s\nA PC, Mac or Linux machine will take the disk for a PC\ndisk, mount the old partition and may write into the\nAmiga partition.\n\nRemove these entries from the PC partition table?\nOnly block 0 is changed. The RDB and the Amiga\npartitions are not touched.
 ;
 MSG_PV_MBR_OVERLAP_GADGETS
 Remove|Keep
@@ -5034,7 +5034,7 @@ MSG_CLI_INFO_MBR_OVERLAP_FMT
 SAME BLOCKS AS %s
 ;
 MSG_CLI_INFO_MBR_OVERLAP_WARN
-WARNING: the PC partition table (MBR) lists a partition on the blocks of\nan Amiga partition - a leftover from before the RDB was written. A PC\nwill mount it and may write into the Amiga partition. Remove the entry\nwith DELMBR NAME=MBRn.\n
+WARNING: the PC partition table (MBR) lists a partition on the blocks of\nan Amiga partition - a leftover from before the RDB was written, which\nlooks like traces of buggy third-party software. A PC will mount it and\nmay write into the Amiga partition. Remove the entry with DELMBR NAME=MBRn.\n
 ;
 MSG_RDBC_ERR_META_IN_PART_FMT
   ERROR: RDB blocks reach block %lu, but partition %s starts at block %lu
@@ -5317,4 +5317,10 @@ A double quote (") is not closed.
 ;
 MSG_PV_WRITE_FS_AHEAD_BODY
 Write partition table to disk?\n\nA filesystem was already resized or moved on the\ndisk; the table has to be written to match it.
+;
+MSG_PV_MBR_SHARED_TAG
+ SHARED
+;
+MSG_CLI_INFO_MBR_SHARED_FMT
+SHARED WITH %s
 ;
