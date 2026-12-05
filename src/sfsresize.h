@@ -27,10 +27,18 @@ BOOL SFS_IsSupportedType(ULONG dostype);
  * Writes updated SFS bitmap blocks and both root blocks directly to disk.
  * The RDB write (high_cyl update) should happen AFTER this call succeeds.
  *
- * Reversible: all modified blocks are saved before any write.  On failure
- * the originals are written back, leaving the disk unchanged.
+ * The new totalblocks and lastbyte are taken from the new partition
+ * envelope, exactly as the handler computes them at mount.
  *
- * err_buf     : caller-supplied buffer for error/diagnostic text (256+ bytes).
+ * Commit point = the write of the start root (block 0):
+ *   - FALSE: the old filesystem is intact.  Existing blocks modified
+ *     before the failure are written back while the handler is still
+ *     inhibited (if that fails, err_buf ends with a "WARNING: could not
+ *     undo all changes" line); new blocks beyond the old end may remain.
+ *   - TRUE: the filesystem is the new one and the partition table MUST be
+ *     written.  The volume stays inhibited until reboot.
+ *
+ * err_buf     : caller-supplied buffer of ENGINE_ERRBUF_SIZE (512) bytes.
  * progress_fn : optional progress callback (may be NULL).
  * progress_ud : opaque value passed to progress_fn.
  * Returns TRUE on success.
@@ -52,8 +60,12 @@ BOOL SFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
  * pi->high_cyl must already be set to the NEW (smaller) value;
  * old_high_cyl is the value it had before the edit.  Refuses unless
  * every allocated block in the removed range is the (replaced) old end
- * root, and the bitmap lies below the new end.  Same write-order
- * contract as grow: call this FIRST, write the RDB after it succeeds.
+ * root, and the bitmap lies below the new end.  Same contract as grow:
+ * call this FIRST, write the RDB after it returns TRUE; FALSE = the old
+ * filesystem is intact.  After the commit point (start-root write) the
+ * function always returns TRUE; a problem found later is a warning:
+ * err_buf (ENGINE_ERRBUF_SIZE bytes, empty when all is well) then holds a
+ * text starting with "WARNING", also sent to progress_fn.
  */
 BOOL SFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
                          const struct PartInfo *pi, ULONG old_high_cyl,

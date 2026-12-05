@@ -1,47 +1,54 @@
 /*
  * pfsresize.c - Experimental PFS3/PFS2 filesystem grow.
  *
- * STRATEGY (simple and reversible):
+ * STRATEGY (one atomic write):
  *   PFS3 auto-creates bitmap blocks on demand (NewBitmapBlock called from
  *   AllocateBlocksAC when a seqnr has no on-disk block yet).  The only
- *   on-disk changes needed to grow the partition are:
+ *   on-disk change needed to grow the partition is in the rootblock:
  *
- *     1. Update disksize in the rootblock (if MODE_SIZEFIELD is set) and
- *        clear the MODE_SIZEFIELD flag itself.
+ *     1. disksize = the new size, and MODE_SIZEFIELD cleared.
  *        PFS3 checks at mount: if (MODE_SIZEFIELD && disksize != dg_TotalSectors)
  *        -> fail ("Uninitialized").  dg_TotalSectors comes from the in-memory
  *        DosEnvec de_HighCyl.  After a grow, de_HighCyl is still old until the
  *        user writes the RDB and reboots.  We clear MODE_SIZEFIELD so that PFS
- *        skips the disksize check entirely on the next reboot.  disksize is
- *        still updated to new_disksize so the value is correct going forward.
- *
- * NOTE ON Inhibit:
- *   We call Inhibit(device, DOSTRUE) before any writes to quiesce the PFS
- *   handler.  Without Inhibit, TD_WRITE64 to PFS-owned blocks hangs because
- *   the device driver queues behind PFS's own pending I/O.
- *
- *   Opening the grow confirmation dialog briefly causes Workbench to take a
- *   DosList write lock while scanning volumes.  PFS can't respond to
- *   ACTION_INHIBIT while waiting for the DosList read lock, so calling
- *   Inhibit immediately after the dialog closes can deadlock.
- *
- *   We avoid this by calling Delay(12) (~240ms on PAL) before Inhibit to let
- *   Workbench finish its DosList operation.  Once the write lock is released,
- *   PFS can receive and process ACTION_INHIBIT normally.
- *
- *     2. Update blocksfree += (new_disksize - old_disksize).
+ *        skips the disksize check entirely on the next reboot.
+ *     2. blocksfree += (new size - old size).
  *        This is the user-data free count.  PFS3 trusts it from the
  *        rootblock; if we leave it at the old value Workbench shows the
  *        wrong free space.
  *
- *   Both fields live in the rootblock cluster (the first rblkcluster
- *   sectors of the partition, usually 2 sectors = 1024 bytes).
+ *   All of these fields lie in the FIRST 512-byte sector of the rootblock
+ *   cluster, so the whole change is one single-sector write: it either
+ *   happens or it does not.
  *
- * REVERSIBILITY:
- *   The rootblock cluster is written exactly once, after the RDB-side
- *   checks pass; there is no rollback (the write is single-cluster and is
- *   read back for verification).  The SHRINK path below does keep a saved
- *   copy and restores it on failure.
+ * VOLUME SIZE:
+ *   The size of the volume is what the handler uses: the partition
+ *   envelope from the DosEnvec (volume.c: numblocks = lastblock -
+ *   firstblock + 1).  The rootblock's disksize field is only COMPARED with
+ *   it, and only while MODE_SIZEFIELD is set; with the flag clear it may be
+ *   0 or stale and the handler never looks at it.  So old and new size are
+ *   always taken from the old and new envelope; a disksize that disagrees
+ *   with the envelope while the flag is set means the volume would not
+ *   mount, and the resize is refused.
+ *
+ * ORDER (grow and shrink):
+ *   Inhibit(DOSTRUE) FIRST - pfs3 flushes everything, rootblock included
+ *   (dd_InhibitOn -> SafeDiskRemoveSequence), and stops writing - THEN read
+ *   the rootblock, check, change and write it, then Inhibit(DOSFALSE),
+ *   which makes pfs3 read the rootblock again (newvolumepending).  Writing
+ *   before the Inhibit, as this file used to, let a live handler flush its
+ *   own older copy over ours.
+ *
+ *   Opening the confirmation dialog briefly causes Workbench to take a
+ *   DosList write lock while scanning volumes.  PFS can't respond to
+ *   ACTION_INHIBIT while waiting for the DosList read lock, so calling
+ *   Inhibit immediately after the dialog closes can deadlock; hence the
+ *   Delay(50) before it.
+ *
+ * COMMIT POINT:
+ *   The rootblock sector write.  Before it nothing on the disk is changed;
+ *   a failed or unverifiable write is an error (the saved sector is written
+ *   back).  After it the functions return TRUE.
  *
  * BITMAP BLOCKS:
  *   PFS3 creates new bitmap blocks in the reserved area automatically when
@@ -74,6 +81,10 @@ extern struct DosLibrary    *DOSBase;
 #include "pfsresize.h"
 #include "shrinkinfo.h"
 #include "locale_support.h"
+
+#ifndef ERROR_OBJECT_IN_USE
+#define ERROR_OBJECT_IN_USE 202
+#endif
 
 /* ------------------------------------------------------------------ */
 /* PFS3 rootblock byte offsets (rootblock_t from blocks.h)            */
@@ -142,11 +153,11 @@ BOOL PFS_IsSupportedType(ULONG dostype)
 /* starting at absolute block 'start'.  Returns FALSE on first error.  */
 /* ------------------------------------------------------------------ */
 static BOOL pfs_read_cluster(struct BlockDev *bd, ULONG start,
-                              UBYTE *buf, UWORD count)
+                              UBYTE *buf, ULONG count)
 {
-    UWORD i;
+    ULONG i;
     for (i = 0; i < count; i++) {
-        if (!BlockDev_ReadBlock(bd, start + i, buf + (ULONG)i * 512))
+        if (!BlockDev_ReadBlock(bd, start + i, buf + i * 512))
             return FALSE;
     }
     return TRUE;
@@ -225,15 +236,85 @@ BOOL PFS3_SetFNSize(struct BlockDev *bd, const struct RDBInfo *rdb,
    handle that BlockDev_Open already opened (the same one used for reads)
    avoids that problem. */
 static BOOL pfs_write_cluster(struct BlockDev *bd, ULONG start,
-                               const UBYTE *buf, UWORD count)
+                               const UBYTE *buf, ULONG count)
 {
-    UWORD i;
+    ULONG i;
     for (i = 0; i < count; i++) {
         if (!BlockDev_WriteBlock(bd, start + i,
-                                 (const void *)(buf + (ULONG)i * 512)))
+                                 (const void *)(buf + i * 512)))
             return FALSE;
     }
     return TRUE;
+}
+
+/* Partition envelope in logical blocks (what pfs3 calls dg_TotalSectors):
+   cylinders low..high times heads times blocks per track.  FALSE when the
+   range is empty or the count does not fit 32 bits. */
+static BOOL pfs_env_blocks(ULONG low_cyl, ULONG high_cyl, ULONG heads,
+                           ULONG sectors, ULONG *out)
+{
+    UQUAD n;
+    if (high_cyl < low_cyl) return FALSE;
+    n = (UQUAD)(high_cyl - low_cyl + 1) * heads * sectors;
+    if (n == 0 || n > 0xFFFFFFFFUL) return FALSE;
+    *out = (ULONG)n;
+    return TRUE;
+}
+
+/* The volume's size is its partition envelope (see VOLUME SIZE at the top
+   of this file).  The rootblock's disksize must agree with it while
+   MODE_SIZEFIELD is set - pfs3 refuses to mount the volume otherwise - and
+   means nothing when the flag is clear. */
+static BOOL pfs_size_ok(ULONG options, ULONG disksize, ULONG env,
+                        char *err_buf)
+{
+    if ((options & PFS_MODE_SIZEFIELD) && disksize != env) {
+        snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                 "PFS3 disksize (%lu) does not match the partition (%lu blocks).\n"
+                 "The volume and the partition table disagree.",
+                 (unsigned long)disksize, (unsigned long)env);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/* Quiesce the handler before the rootblock is read.  TRUE = go on:
+   *did_inhibit says whether an Inhibit is active (it is not when nothing
+   is mounted under that name).  FALSE = a live handler refused, so its
+   cached rootblock would overwrite ours - the resize must not go on. */
+static BOOL pfs_inhibit(const struct PartInfo *pi, char *inh_name,
+                        ULONG inh_size, BOOL *did_inhibit, char *err_buf)
+{
+    *did_inhibit = FALSE;
+    if (!pi->drive_name[0]) return TRUE;
+    /* Let Workbench drop its DosList lock first (see ORDER above). */
+    Delay(50);
+    snprintf(inh_name, inh_size, "%s:", pi->drive_name);
+    if (Inhibit((STRPTR)inh_name, DOSTRUE)) {
+        *did_inhibit = TRUE;
+        return TRUE;
+    }
+    if (IoErr() == ERROR_OBJECT_IN_USE) {
+        snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                 "%s is in use and cannot be locked for the resize.",
+                 inh_name);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/* The one write of a resize: sector 0 of the rootblock cluster.  Read it
+   back and compare; on any doubt put the saved sector back.  TRUE only
+   when the new sector is verifiably on the disk. */
+static BOOL pfs_commit_root(struct BlockDev *bd, ULONG part_abs,
+                            const UBYTE *sec, const UBYTE *orig, UBYTE *scr)
+{
+    if (BlockDev_WriteBlock(bd, part_abs, (const void *)sec) &&
+        BlockDev_ReadBlock(bd, part_abs, scr) &&
+        memcmp(scr, sec, 512) == 0)
+        return TRUE;
+    (void)BlockDev_WriteBlock(bd, part_abs, (const void *)orig);
+    return FALSE;
 }
 
 /* ------------------------------------------------------------------ */
@@ -245,12 +326,12 @@ BOOL PFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
 {
 #define PFS_PROGRESS(msg) do { if (progress_fn) progress_fn(progress_ud,(msg)); } while(0)
 
-    UBYTE  first_sector[512];  /* scratch for initial read before alloc */
-    UBYTE *cluster_buf  = NULL;
+    UBYTE *cluster_buf  = NULL;    /* 3 x 512: sector 0 of the rootblock
+                                      (work copy), the original, scratch */
+    UBYTE *original_buf, *verify_buf;
     BOOL   ok            = FALSE;
     BOOL   did_inhibit   = FALSE;
     char   inh_name[44];           /* "drivename:" */
-    UWORD  cluster_phys  = 0;      /* physical 512-byte sector count for rootblock cluster */
 
     ULONG heads   = pi->heads   > 0 ? pi->heads   : rdb->heads;
     ULONG sectors = pi->sectors > 0 ? pi->sectors : rdb->sectors;
@@ -279,30 +360,53 @@ BOOL PFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
        disksize covers the WHOLE partition (including boot blocks) to match
        what PFS3 stores in the rootblock disksize field. */
     ULONG rb_lblock    = pi->reserved_blks > 0 ? pi->reserved_blks : 2;
-    ULONG part_abs     = (pi->low_cyl * heads * sectors + rb_lblock) * phys_per_lblock;
+    ULONG part_lbase   = pi->low_cyl * heads * sectors;
+    ULONG part_abs     = (part_lbase + rb_lblock) * phys_per_lblock;
 
-    /* delta_blocks is computed in Phase 4 from PFS3's own disksize field.
-       Do NOT compute it here from heads/sectors - the DosEnvec geometry may
-       not match PFS3's format geometry (e.g. IDE 255x63 LBA translation vs
-       the real CHS used at mkfs time), leading to a grossly wrong delta. */
+    /* Old and new size = old and new partition envelope, the size the
+       handler itself uses (see VOLUME SIZE at the top of this file).  The
+       new size can therefore never exceed the partition, whatever the
+       rootblock says. */
+    ULONG old_env = 0, new_env = 0;
+    if (!pfs_env_blocks(pi->low_cyl, old_high_cyl, heads, sectors, &old_env) ||
+        !pfs_env_blocks(pi->low_cyl, pi->high_cyl, heads, sectors, &new_env) ||
+        new_env <= old_env) {
+        snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                 "New size (%lu blocks) is not larger than the filesystem (%lu blocks).",
+                 (unsigned long)new_env, (unsigned long)old_env);
+        return FALSE;
+    }
+
+    cluster_buf = (UBYTE *)AllocVec(3 * 512, MEMF_PUBLIC);
+    if (!cluster_buf) {
+        snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PFS_OUT_OF_MEMORY),
+                (unsigned long)(3 * 512));
+        return FALSE;
+    }
+    original_buf = cluster_buf + 512;
+    verify_buf   = cluster_buf + 1024;
 
     /* ---------------------------------------------------------------- */
-    /* Phase 1 - read the PFS rootblock (before Inhibit; reads work    */
-    /* without inhibit and hang after it due to PFS flush writes still  */
-    /* draining in the device queue after Inhibit returns).             */
+    /* Phase 1 - Inhibit FIRST (see ORDER at the top of this file), then */
+    /* read the rootblock the handler has just flushed.                  */
     /* ---------------------------------------------------------------- */
+    PFS_PROGRESS(GS(MSG_PFS_FLUSHING_CACHE));
+    if (!pfs_inhibit(pi, inh_name, sizeof(inh_name), &did_inhibit, err_buf))
+        goto done;
+
     PFS_PROGRESS(GS(MSG_PFS_READING_ROOTBLOCK));
-    if (!BlockDev_ReadBlock(bd, part_abs, first_sector)) {
+    if (!BlockDev_ReadBlock(bd, part_abs, cluster_buf)) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PFS_CANNOT_READ_ROOTBLOCK),
                 (unsigned long)part_abs);
         goto done;
     }
+    memcpy(original_buf, cluster_buf, 512);
 
     /* ---------------------------------------------------------------- */
     /* Phase 2 - validate disktype, extract cluster geometry            */
     /* ---------------------------------------------------------------- */
     {
-        ULONG disktype = pfs_getl(first_sector, PFS_RB_DISKTYPE);
+        ULONG disktype = pfs_getl(cluster_buf, PFS_RB_DISKTYPE);
         if (disktype != PFS_ID_PFS1 && disktype != PFS_ID_PFS2) {
             snprintf(err_buf, ENGINE_ERRBUF_SIZE,
                     GS(MSG_PFS_NOT_ROOTBLOCK),
@@ -313,8 +417,8 @@ BOOL PFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
         }
     }
 
-    UWORD rblkcluster    = pfs_getw(first_sector, PFS_RB_RBLKCLUSTER);
-    UWORD reserved_blksize = pfs_getw(first_sector, PFS_RB_RESERVED_BLKSIZE);
+    UWORD rblkcluster    = pfs_getw(cluster_buf, PFS_RB_RBLKCLUSTER);
+    UWORD reserved_blksize = pfs_getw(cluster_buf, PFS_RB_RESERVED_BLKSIZE);
 
     if (rblkcluster == 0) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE,
@@ -325,12 +429,12 @@ BOOL PFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
                 (unsigned long)pi->low_cyl,
                 (unsigned long)heads,
                 (unsigned long)sectors,
-                first_sector[60], first_sector[61],
-                first_sector[62], first_sector[63],
-                first_sector[64], first_sector[65],
-                first_sector[66], first_sector[67],
-                (unsigned long)pfs_getl(first_sector, PFS_RB_DISKTYPE),
-                (unsigned long)pfs_getl(first_sector, PFS_RB_OPTIONS));
+                cluster_buf[60], cluster_buf[61],
+                cluster_buf[62], cluster_buf[63],
+                cluster_buf[64], cluster_buf[65],
+                cluster_buf[66], cluster_buf[67],
+                (unsigned long)pfs_getl(cluster_buf, PFS_RB_DISKTYPE),
+                (unsigned long)pfs_getl(cluster_buf, PFS_RB_OPTIONS));
         goto done;
     }
     if (reserved_blksize < 512 || (reserved_blksize & 3)) {
@@ -340,33 +444,13 @@ BOOL PFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     }
 
     /* ---------------------------------------------------------------- */
-    /* Phase 3 - read and save full rootblock cluster                   */
+    /* Phase 4 - read fields, check, compute                            */
     /* ---------------------------------------------------------------- */
     PFS_PROGRESS(GS(MSG_PFS_READING_CLUSTER));
     {
-        /* rblkcluster is in logical blocks; convert to physical 512-byte sectors */
-        cluster_phys = (UWORD)((ULONG)rblkcluster * phys_per_lblock);
-        ULONG cluster_bytes = (ULONG)cluster_phys * 512;
-        cluster_buf  = (UBYTE *)AllocVec(cluster_bytes, MEMF_PUBLIC);
-        if (!cluster_buf) {
-            snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PFS_OUT_OF_MEMORY),
-                    (unsigned long)cluster_bytes);
-            goto done;
-        }
-        if (!pfs_read_cluster(bd, part_abs, cluster_buf, cluster_phys)) {
-            snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PFS_CANNOT_READ_CLUSTER),
-                    (unsigned)cluster_phys, (unsigned long)part_abs);
-            goto done;
-        }
-    }
-
-    /* ---------------------------------------------------------------- */
-    /* Phase 4 - read fields from the in-memory cluster buffer          */
-    /* ---------------------------------------------------------------- */
-    {
         /* All locals declared up-front for C89 compatibility */
         ULONG options, lastreserved, reserved_free, blocksfree, cur_disksize;
-        ULONG old_ncyl, cyl_diff, bpc, delta_blocks, new_disksize;
+        ULONG cyl_diff, bpc, delta_blocks, new_disksize;
         ULONG bitmapstart, longsperbmb, bm_coverage;
         ULONG old_user, new_user, old_num_bmb, new_num_bmb, num_new_bmb;
         ULONG idxperblk, old_num_idxb, new_num_idxb, num_new_idxb, reserved_needed;
@@ -377,20 +461,18 @@ BOOL PFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
         blocksfree    = pfs_getl(cluster_buf, PFS_RB_BLOCKSFREE);
         cur_disksize  = pfs_getl(cluster_buf, PFS_RB_DISKSIZE);
 
-        /* Derive delta from PFS3's own disksize, not the DosEnvec geometry.
-           The DosEnvec may use LBA-translated geometry (e.g. 255x63) that
-           differs from the real CHS PFS3 used at format time.  Dividing the
-           on-disk disksize by the old cylinder count gives the exact
-           blocks-per-cylinder in PFS3's native units - immune to geometry
-           mismatch and to reserved_blksize differences (512 vs 1024). */
-        old_ncyl     = (old_high_cyl >= pi->low_cyl)
-                       ? (old_high_cyl - pi->low_cyl + 1) : 1;
+        /* The current size is the OLD envelope, the new size the NEW one.
+           disksize is only checked (it must agree while MODE_SIZEFIELD is
+           set); it used to be the basis of the arithmetic, which went wrong
+           when the field was 0 or stale and could put the new size past the
+           end of the partition. */
+        if (!pfs_size_ok(options, cur_disksize, old_env, err_buf))
+            goto done;
+        cur_disksize = old_env;
         cyl_diff     = pi->high_cyl - old_high_cyl;
-        bpc          = (old_ncyl > 0 && cur_disksize > 0)
-                       ? (cur_disksize / old_ncyl)
-                       : (heads * sectors);    /* fallback if disksize=0 */
-        delta_blocks = cyl_diff * bpc;
-        new_disksize = cur_disksize + delta_blocks;
+        bpc          = heads * sectors;
+        new_disksize = new_env;
+        delta_blocks = new_env - old_env;
 
         /* bitmapstart: user data (and bitmap coverage) starts here */
         bitmapstart = lastreserved + 1;
@@ -487,7 +569,7 @@ BOOL PFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
            the on-disk blocksfree was corrupted by a previous (buggy) grow
            attempt that computed an oversized delta.  The user must run
            PFSDoctor to rebuild blocksfree before growing again. */
-        if (cur_disksize > 0 && blocksfree > cur_disksize) {
+        if (blocksfree > cur_disksize) {
             snprintf(err_buf, ENGINE_ERRBUF_SIZE,
                     GS(MSG_PFS_METADATA_CORRUPT),
                     (unsigned long)blocksfree,
@@ -507,6 +589,32 @@ BOOL PFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
         }
 
         /* ---------------------------------------------------------------- */
+        /* Phase 5 - update the rootblock sector and write it ONCE          */
+        /* ---------------------------------------------------------------- */
+        /* disksize is written UNCONDITIONALLY (2026-07-20; used to be
+           MODE_SIZEFIELD-gated), so the field stays meaningful for anyone
+           who reads it.  The flag is cleared in the same write: the live
+           handler's dg_TotalSectors is the OLD size until the reboot, and
+           the mount-time check must not trip.  One sector, one write - it
+           used to be two cluster writes, with a failure of the second one
+           ignored. */
+        pfs_setl(cluster_buf, PFS_RB_DISKSIZE, new_disksize);
+        pfs_setl(cluster_buf, PFS_RB_BLOCKSFREE, blocksfree + delta_blocks);
+        pfs_setl(cluster_buf, PFS_RB_OPTIONS,
+                 options & ~(ULONG)PFS_MODE_SIZEFIELD);
+
+        PFS_PROGRESS(GS(MSG_PFS_WRITING_CLUSTER));
+        if (!pfs_commit_root(bd, part_abs, cluster_buf, original_buf,
+                             verify_buf)) {
+            snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                    GS(MSG_PFS_CANNOT_WRITE),
+                    pi->drive_name);
+            goto done;
+        }
+
+        /* ================= COMMITTED - best effort from here on ========= */
+
+        /* ---------------------------------------------------------------- */
         /* Unseal pass (2026-07-20): free any allocated-marked bits in the  */
         /* OLD last bitmap block that now fall inside the grown size.       */
         /* Freshly formatted pfs3 leaves out-of-range bits FREE, but an     */
@@ -515,27 +623,25 @@ BOOL PFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
         /* (bits read as used) while blocksfree claims it free.  Bits below */
         /* cur_disksize are NEVER touched (real allocation state).          */
         /* Non-fatal: any read/validation hiccup skips the unseal - volumes */
-        /* never shrunk by AmiPart do not need it.                         */
+        /* never shrunk by AmiPart do not need it.  It runs after the       */
+        /* rootblock write so that a grow that fails changes nothing.       */
         if (old_num_bmb > 0 && (reserved_blksize % 512) == 0) {
-            ULONG max_idx = (options & PFS_MODE_SUPERINDEX)
-                            ? (ULONG)PFS_MAX_BITMAPINDEX : 5UL;
             ULONG useq = old_num_bmb - 1;
             ULONG uii  = useq / idxperblk;
             if (uii < max_idx) {
-                UWORD un_phys = (UWORD)(reserved_blksize / 512);
-                ULONG part_lbase = pi->low_cyl * heads * sectors;
+                ULONG un_phys = (ULONG)reserved_blksize / 512;
                 UBYTE *scr = (UBYTE *)AllocVec(reserved_blksize, MEMF_PUBLIC);
                 if (scr) {
                     ULONG inr = pfs_getl(cluster_buf,
                                          PFS_RB_BITMAPINDEX + 4 * uii);
-                    if (inr != 0 &&
+                    if (inr != 0 && inr < cur_disksize &&
                         pfs_read_cluster(bd,
                             (part_lbase + inr) * phys_per_lblock,
                             scr, un_phys) &&
                         pfs_getw(scr, 0) == 0x4D49 /* 'MI' */) {
                         ULONG bmnr = pfs_getl(scr,
                                         12 + 4 * (useq % idxperblk));
-                        if (bmnr != 0 &&
+                        if (bmnr != 0 && bmnr < cur_disksize &&
                             pfs_read_cluster(bd,
                                 (part_lbase + bmnr) * phys_per_lblock,
                                 scr, un_phys) &&
@@ -570,75 +676,8 @@ BOOL PFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
         }
 
         /* ---------------------------------------------------------------- */
-        /* Phase 5 - update rootblock fields in the cluster buffer          */
+        /* Build success message                                            */
         /* ---------------------------------------------------------------- */
-        /* disksize is written UNCONDITIONALLY (2026-07-20; used to be
-           MODE_SIZEFIELD-gated).  pfs3 ignores the field once the flag is
-           clear, but AmiPart's own SHRINKINFO/SHRINK read it as the
-           volume size - a second grow after the flag was cleared (by a
-           previous grow or a shrink) left it stale and skewed every later
-           size calculation.  Found by the grow/shrink fuzz loop. */
-        pfs_setl(cluster_buf, PFS_RB_DISKSIZE, new_disksize);
-        pfs_setl(cluster_buf, PFS_RB_BLOCKSFREE, blocksfree + delta_blocks);
-
-        /* ---------------------------------------------------------------- */
-        /* Phase 6 - write updated cluster BEFORE any Inhibit               */
-        /*                                                                   */
-        /* UAE/Amiberry sets the device write-extent to zero while          */
-        /* Inhibit(DOSTRUE) is active (to prevent double-writes while PFS   */
-        /* is flushing).  Every TD_WRITE64 issued after Inhibit(DOSTRUE)    */
-        /* therefore fails with "UAEHF SCSI: out of bounds" because         */
-        /* start+length > 0.  Writing BEFORE Inhibit avoids this.           */
-        /* ---------------------------------------------------------------- */
-        PFS_PROGRESS(GS(MSG_PFS_WRITING_CLUSTER));
-        if (!pfs_write_cluster(bd, part_abs, cluster_buf, cluster_phys)) {
-            snprintf(err_buf, ENGINE_ERRBUF_SIZE,
-                    GS(MSG_PFS_CANNOT_WRITE),
-                    pi->drive_name);
-            goto done;
-        }
-
-        /* ---------------------------------------------------------------- */
-        /* Phase 7 - clear MODE_SIZEFIELD (second write, still pre-Inhibit) */
-        /* ---------------------------------------------------------------- */
-        if (options & PFS_MODE_SIZEFIELD) {
-            pfs_setl(cluster_buf, PFS_RB_OPTIONS,
-                     options & ~(ULONG)PFS_MODE_SIZEFIELD);
-            if (!pfs_write_cluster(bd, part_abs, cluster_buf, cluster_phys)) {
-                PFS_PROGRESS(GS(MSG_PFS_SIZEFIELD_CLEAR_FAIL));
-            }
-        }
-
-        /* ---------------------------------------------------------------- */
-        /* Phase 8 - Inhibit(TRUE) + Inhibit(FALSE) to flush PFS cache      */
-        /*           and force a re-read of our updated rootblock.           */
-        /*                                                                   */
-        /* PFS3's GetCurrentRoot() is called on Inhibit(DOSFALSE), which    */
-        /* re-reads the rootblock from disk and picks up our new values.    */
-        /* Without this, PFS keeps its stale in-memory rootblock and will   */
-        /* eventually write it back to disk, losing our blocksfree change.  */
-        /*                                                                   */
-        /* Delay(50) first so Workbench's brief DosList write lock          */
-        /* (taken when the confirmation dialog was dismissed) has time to   */
-        /* release; otherwise ACTION_INHIBIT deadlocks.                     */
-        /* ---------------------------------------------------------------- */
-        PFS_PROGRESS(GS(MSG_PFS_FLUSHING_CACHE));
-        Delay(50);
-        if (pi->drive_name[0]) {
-            DP_SNPRINTF(inh_name, "%s:", pi->drive_name);
-            if (Inhibit((STRPTR)inh_name, DOSTRUE)) {
-                did_inhibit = TRUE;
-            }
-        }
-
-        /* ---------------------------------------------------------------- */
-        /* Build success message (must fit in caller's 256-byte err_buf)   */
-        /* Includes a raw hex dump of original rootblock bytes 52-91 so   */
-        /* field offsets can be verified against the actual disk layout.   */
-        /* Worst-case length: ~210 chars - fits in 256.                    */
-        /* ---------------------------------------------------------------- */
-        /* cyl_diff × bpc = delta_blocks; bpc derived from PFS3 disksize,
-           not DosEnvec geometry, so it matches PFS3's native block units */
         snprintf(err_buf, ENGINE_ERRBUF_SIZE,
                 GS(MSG_PFS_SUCCESS),
                 (unsigned long)cyl_diff,
@@ -654,8 +693,8 @@ BOOL PFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
 
 done:
     /* Inhibit(DOSFALSE): tells PFS to resume and re-read the rootblock
-       from disk (GetCurrentRoot), picking up our new blocksfree/disksize.
-       Only called when writes succeeded (did_inhibit implies write_ok here). */
+       from disk (GetCurrentRoot), picking up our new blocksfree/disksize -
+       or, after a failure, the unchanged one. */
     if (did_inhibit)
         Inhibit((STRPTR)inh_name, DOSFALSE);
     if (cluster_buf)  FreeVec(cluster_buf);
@@ -732,10 +771,21 @@ BOOL PFS_ShrinkInfo(struct BlockDev *bd, const struct RDBInfo *rdb,
                 (unsigned)reserved_blksize);
         return FALSE;
     }
-    if (disksize == 0) {
-        snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PFS_METADATA_CORRUPT),
-                (unsigned long)0, (unsigned long)0, pi->drive_name);
-        return FALSE;
+    /* The volume is as large as its partition (see VOLUME SIZE at the top
+       of this file): the scan below has to cover the whole envelope.  The
+       rootblock's disksize, which this used to trust, may be 0 or stale
+       once MODE_SIZEFIELD is clear - blocks the handler allocated beyond
+       it were then missing from the report. */
+    {
+        ULONG env = 0;
+        if (!pfs_env_blocks(pi->low_cyl, pi->high_cyl, heads, sectors, &env)) {
+            snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PFS_INVALID_GEOMETRY),
+                    (unsigned long)heads, (unsigned long)sectors);
+            return FALSE;
+        }
+        if (!pfs_size_ok(options, disksize, env, err_buf))
+            return FALSE;
+        disksize = env;
     }
 
     ULONG bitmapstart = lastreserved + 1;
@@ -764,7 +814,7 @@ BOOL PFS_ShrinkInfo(struct BlockDev *bd, const struct RDBInfo *rdb,
         }
     }
 
-    UWORD n_phys = (UWORD)(reserved_blksize / 512);
+    ULONG n_phys = (ULONG)reserved_blksize / 512;
     idx_buf = (UBYTE *)AllocVec(reserved_blksize, MEMF_PUBLIC | MEMF_CLEAR);
     bm_buf  = (UBYTE *)AllocVec(reserved_blksize, MEMF_PUBLIC | MEMF_CLEAR);
     if (!idx_buf || !bm_buf) {
@@ -889,12 +939,15 @@ done:
 /* shrink may reference blocks beyond the new end - undeleting such a */
 /* file fails with a read error, but nothing is corrupted.            */
 /*                                                                     */
-/* Write order: seal first (marking used is always safe), rootblock   */
-/* cluster last; both BEFORE any Inhibit (UAE zeroes the device       */
-/* write-extent during Inhibit(DOSTRUE) - see the grow's Phase 6      */
-/* comment).  Rollback: originals of the sealed bitmap block and the  */
-/* rootblock cluster are saved and written back on any failure.  The  */
-/* RDB write (by the caller, only after success) is the commit point. */
+/* Order: Inhibit, read the rootblock sector, gate, then ONE write of   */
+/* that sector (disksize, blocksfree, roving_ptr, MODE_SIZEFIELD        */
+/* cleared), read back and compared; Inhibit released.  That write is   */
+/* the commit point: before it nothing on the disk has changed, a       */
+/* failed write puts the saved sector back and returns FALSE.  The old  */
+/* and new size are the old and new partition envelope, not the         */
+/* rootblock's disksize (see VOLUME SIZE at the top of this file), so   */
+/* the gate covers every block the handler could have allocated.        */
+/* The caller writes the RDB after a TRUE return.                       */
 /* ================================================================== */
 
 #define PFS_RB_ROVING 76   /* ULONG roving_ptr (bytes 76-79) */
@@ -905,12 +958,12 @@ BOOL PFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
                          FFS_ProgressFn progress_fn, void *progress_ud)
 {
 #define PFS_SPROG(msg) do { if (progress_fn) progress_fn(progress_ud,(msg)); } while(0)
-    UBYTE  first_sector[512];
-    UBYTE *cluster_buf = NULL, *original_buf = NULL;
+    UBYTE *cluster_buf = NULL;   /* 3 x 512: rootblock sector 0 (work copy),
+                                    the original, scratch */
+    UBYTE *original_buf, *verify_buf;
     UBYTE *idx_buf = NULL, *bm_buf = NULL;
     BOOL   ok = FALSE, did_inhibit = FALSE;
-    BOOL   cluster_written = FALSE;
-    UWORD  n_phys = 0, cluster_phys = 0;
+    ULONG  n_phys = 0;
     char   inh_name[44];
 
     ULONG heads   = pi->heads   > 0 ? pi->heads   : rdb->heads;
@@ -926,55 +979,65 @@ BOOL PFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     ULONG part_lbase      = pi->low_cyl * heads * sectors;
     ULONG part_abs        = (part_lbase + rb_lblock) * phys_per_lblock;
 
-    /* ---- Phase 1/2: read + validate the rootblock first sector ---- */
-    PFS_SPROG(GS(MSG_PFS_READING_ROOTBLOCK));
-    if (!BlockDev_ReadBlock(bd, part_abs, first_sector)) {
-        snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PFS_CANNOT_READ_ROOTBLOCK),
-                (unsigned long)part_abs);
+    /* Old and new size = old and new partition envelope (see VOLUME SIZE
+       at the top of this file). */
+    ULONG old_env = 0, new_env = 0;
+    if (!pfs_env_blocks(pi->low_cyl, old_high_cyl, heads, sectors, &old_env) ||
+        !pfs_env_blocks(pi->low_cyl, pi->high_cyl, heads, sectors, &new_env) ||
+        new_env >= old_env) {
+        snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_SHR_TOO_SMALL_FMT),
+                (unsigned long)new_env);
         return FALSE;
     }
+
+    cluster_buf = (UBYTE *)AllocVec(3 * 512, MEMF_PUBLIC);
+    if (!cluster_buf) {
+        snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PFS_OUT_OF_MEMORY),
+                (unsigned long)(3 * 512));
+        return FALSE;
+    }
+    original_buf = cluster_buf + 512;
+    verify_buf   = cluster_buf + 1024;
+
+    /* ---- Phase 1: Inhibit FIRST, then read the flushed rootblock ---- */
+    PFS_SPROG(GS(MSG_PFS_FLUSHING_CACHE));
+    if (!pfs_inhibit(pi, inh_name, sizeof(inh_name), &did_inhibit, err_buf))
+        goto done;
+
+    PFS_SPROG(GS(MSG_PFS_READING_ROOTBLOCK));
+    if (!BlockDev_ReadBlock(bd, part_abs, cluster_buf)) {
+        snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PFS_CANNOT_READ_ROOTBLOCK),
+                (unsigned long)part_abs);
+        goto done;
+    }
+    memcpy(original_buf, cluster_buf, 512);
     {
-        ULONG disktype = pfs_getl(first_sector, PFS_RB_DISKTYPE);
+        ULONG disktype = pfs_getl(cluster_buf, PFS_RB_DISKTYPE);
         if (disktype != PFS_ID_PFS1 && disktype != PFS_ID_PFS2) {
             snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PFS_NOT_ROOTBLOCK),
                     (unsigned long)disktype,
                     (unsigned long)PFS_ID_PFS1,
                     (unsigned long)PFS_ID_PFS2);
-            return FALSE;
+            goto done;
         }
     }
-    UWORD rblkcluster      = pfs_getw(first_sector, PFS_RB_RBLKCLUSTER);
-    UWORD reserved_blksize = pfs_getw(first_sector, PFS_RB_RESERVED_BLKSIZE);
+    UWORD rblkcluster      = pfs_getw(cluster_buf, PFS_RB_RBLKCLUSTER);
+    UWORD reserved_blksize = pfs_getw(cluster_buf, PFS_RB_RESERVED_BLKSIZE);
     if (rblkcluster == 0 || reserved_blksize < 512 ||
         (reserved_blksize % 512) != 0) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PFS_UNEXPECTED_BLKSIZE),
                 (unsigned)reserved_blksize);
-        return FALSE;
+        goto done;
     }
 
-    /* ---- Phase 3: read + save the full rootblock cluster ---- */
-    PFS_SPROG(GS(MSG_PFS_READING_CLUSTER));
-    cluster_phys = (UWORD)((ULONG)rblkcluster * phys_per_lblock);
-    {
-        ULONG cluster_bytes = (ULONG)cluster_phys * 512;
-        cluster_buf  = (UBYTE *)AllocVec(cluster_bytes, MEMF_PUBLIC);
-        original_buf = (UBYTE *)AllocVec(cluster_bytes, MEMF_PUBLIC);
-        idx_buf      = (UBYTE *)AllocVec(reserved_blksize, MEMF_PUBLIC | MEMF_CLEAR);
-        bm_buf       = (UBYTE *)AllocVec(reserved_blksize, MEMF_PUBLIC | MEMF_CLEAR);
-        if (!cluster_buf || !original_buf || !idx_buf || !bm_buf) {
-            snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PFS_OUT_OF_MEMORY),
-                    (unsigned long)cluster_bytes);
-            goto done;
-        }
-        if (!pfs_read_cluster(bd, part_abs, cluster_buf, cluster_phys)) {
-            snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PFS_CANNOT_READ_CLUSTER),
-                    (unsigned)cluster_phys, (unsigned long)part_abs);
-            goto done;
-        }
-        for (ULONG i = 0; i < cluster_bytes; i++)
-            original_buf[i] = cluster_buf[i];
+    idx_buf = (UBYTE *)AllocVec(reserved_blksize, MEMF_PUBLIC | MEMF_CLEAR);
+    bm_buf  = (UBYTE *)AllocVec(reserved_blksize, MEMF_PUBLIC | MEMF_CLEAR);
+    if (!idx_buf || !bm_buf) {
+        snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PFS_OUT_OF_MEMORY),
+                (unsigned long)reserved_blksize);
+        goto done;
     }
-    n_phys = (UWORD)(reserved_blksize / 512);
+    n_phys = (ULONG)reserved_blksize / 512;
 
     {
         ULONG options      = pfs_getl(cluster_buf, PFS_RB_OPTIONS);
@@ -983,36 +1046,19 @@ BOOL PFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
         ULONG cur_disksize = pfs_getl(cluster_buf, PFS_RB_DISKSIZE);
         ULONG roving       = pfs_getl(cluster_buf, PFS_RB_ROVING);
 
-        /* ---- Phase 4: derive the new size in PFS3's own units ----
-           bpc from the on-disk disksize, exactly like the grow - immune
-           to DosEnvec-vs-format geometry mismatches. */
-        ULONG old_ncyl = (old_high_cyl >= pi->low_cyl)
-                         ? (old_high_cyl - pi->low_cyl + 1) : 1;
-        ULONG cyl_diff = old_high_cyl - pi->high_cyl;
-        if (cur_disksize == 0 || old_ncyl == 0 || cyl_diff == 0) {
-            snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PFS_METADATA_CORRUPT),
-                    (unsigned long)blocksfree, (unsigned long)cur_disksize,
-                    pi->drive_name);
+        /* ---- Phase 4: sizes ----
+           The rootblock's disksize is checked, not trusted: with
+           MODE_SIZEFIELD clear it may be 0 or stale, and a value smaller
+           than the real volume made the gate below skip blocks the handler
+           had allocated - the shrink then cut them off. */
+        if (!pfs_size_ok(options, cur_disksize, old_env, err_buf))
             goto done;
-        }
-        ULONG bpc          = cur_disksize / old_ncyl;
-        ULONG delta_blocks = cyl_diff * bpc;
-        ULONG new_disksize = (delta_blocks < cur_disksize)
-                             ? cur_disksize - delta_blocks : 0;
-        /* Hard envelope clamp, same rationale as the SFS shrink: bpc
-           floors, so a non-cylinder-aligned disksize could shrink to a
-           value larger than the new partition envelope.  Never let the
-           filesystem exceed the RDB geometry. */
-        {
-            ULONG env = (pi->high_cyl - pi->low_cyl + 1) * heads * sectors;
-            if (new_disksize > env) {
-                delta_blocks += new_disksize - env;
-                new_disksize  = env;
-            }
-        }
+        cur_disksize = old_env;
+        ULONG new_disksize = new_env;
+        ULONG delta_blocks = old_env - new_env;
         ULONG bitmapstart  = lastreserved + 1;
 
-        if (bpc == 0 || new_disksize <= bitmapstart + 1) {
+        if (bitmapstart >= cur_disksize || new_disksize <= bitmapstart + 1) {
             snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_SHR_TOO_SMALL_FMT),
                     (unsigned long)new_disksize);
             goto done;
@@ -1118,52 +1164,33 @@ BOOL PFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
            pfs3 volume; PFS_GrowPartition additionally REPAIRS volumes that
            were sealed by the old shrink (see its unseal pass). */
 
-        /* ---- Phase 6: update + write the rootblock cluster ---- */
+        /* ---- Phase 6: update the rootblock sector, write it ONCE ----
+           MODE_SIZEFIELD is cleared in the same write, exactly like the
+           grow: the live handler's dg_TotalSectors still reflects the OLD
+           RDB until reboot, so the mount-time "disksize == dg_TotalSectors"
+           check must be disarmed. */
         PFS_SPROG(GS(MSG_PFS_PROG_SHR_ROOT));
         pfs_setl(cluster_buf, PFS_RB_DISKSIZE, new_disksize);
         pfs_setl(cluster_buf, PFS_RB_BLOCKSFREE, blocksfree - delta_blocks);
         if (roving / longsperbmb >= new_num_bmb)
             pfs_setl(cluster_buf, PFS_RB_ROVING, 0);
+        pfs_setl(cluster_buf, PFS_RB_OPTIONS,
+                 options & ~(ULONG)PFS_MODE_SIZEFIELD);
 
-        if (!pfs_write_cluster(bd, part_abs, cluster_buf, cluster_phys)) {
+        if (!pfs_commit_root(bd, part_abs, cluster_buf, original_buf,
+                             verify_buf)) {
             snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_PFS_CANNOT_WRITE), pi->drive_name);
             goto done;
         }
-        cluster_written = TRUE;
-
-        /* Second write clears MODE_SIZEFIELD, exactly like the grow: the
-           live handler's dg_TotalSectors still reflects the OLD RDB until
-           reboot, so the mount-time "disksize == dg_TotalSectors" check
-           must be disarmed. */
-        if (options & PFS_MODE_SIZEFIELD) {
-            pfs_setl(cluster_buf, PFS_RB_OPTIONS,
-                     options & ~(ULONG)PFS_MODE_SIZEFIELD);
-            if (!pfs_write_cluster(bd, part_abs, cluster_buf, cluster_phys))
-                PFS_SPROG(GS(MSG_PFS_SIZEFIELD_CLEAR_FAIL));
-        }
-
-        /* ---- Phase 7: flush PFS cache (grow's exact pattern) ---- */
-        PFS_SPROG(GS(MSG_PFS_FLUSHING_CACHE));
-        Delay(50);
-        if (pi->drive_name[0]) {
-            DP_SNPRINTF(inh_name, "%s:", pi->drive_name);
-            if (Inhibit((STRPTR)inh_name, DOSTRUE))
-                did_inhibit = TRUE;
-        }
+        /* committed; on success err_buf is empty (no warning to give) */
+        err_buf[0] = '\0';
         ok = TRUE;
     }
 
 done:
-    if (!ok) {
-        /* Roll back everything we wrote (no Inhibit is active on any
-           failure path, so these writes are safe). */
-        if (cluster_written)
-            (void)pfs_write_cluster(bd, part_abs, original_buf, cluster_phys);
-    }
     if (did_inhibit)
         Inhibit((STRPTR)inh_name, DOSFALSE);
     if (cluster_buf)  FreeVec(cluster_buf);
-    if (original_buf) FreeVec(original_buf);
     if (idx_buf)      FreeVec(idx_buf);
     if (bm_buf)       FreeVec(bm_buf);
     return ok;

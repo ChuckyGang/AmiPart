@@ -26,15 +26,28 @@
  *    - Write updated start root at block 0  (seqnum = max+2 -> authoritative).
  *    - Delay(50) + Inhibit(TRUE)+Inhibit(FALSE) to flush SFS cache.
  *
+ * SIZE:
+ *    SmartFilesystem mounts a volume only when the root's totalblocks is
+ *    EXACTLY the block count it derives from the DosEnvec, and its lastbyte
+ *    is the end of the partition.  Both are therefore computed from the new
+ *    partition envelope in device blocks (sfs_envelope below), never from a
+ *    blocks-per-cylinder value: that is fractional for many geometries
+ *    (16x63 with 16K blocks, 15x63 or 255x63 with 1K blocks) and the
+ *    rounding error used to end up in the root block.
+ *
  * WRITE ORDER:
- *    All writes before Inhibit.  UAE/Amiberry zeroes device write-extent
- *    during Inhibit(DOSTRUE); writes after that fail "out of bounds".
+ *    Inhibit first (so the handler has flushed and its sequence number on
+ *    disk is final), then every read and write, then - on failure - the
+ *    rollback, and only then is the Inhibit released.
+ *
+ * COMMIT POINT: the start-root write (block 0, highest sequence number).
  *
  * REVERSIBILITY:
  *    Strategy A: original existing bitmap blocks are saved before writing.
  *    Strategy B: all new writes go to the extended area; old structure is
- *    untouched until the final start-root write.  Rolling back the start
- *    root restores the original structure completely.
+ *    untouched until the final start-root write.  A start-root write that
+ *    fails part-way is repaired from the saved copy.  After the commit
+ *    point nothing can fail the grow any more.
  *
  * REFERENCES (SFS source, /home/john/Downloads/SFS/Smartfilesystem/Sources):
  *   fs/blockstructure.h  - fsRootBlock, fsBlockHeader layout
@@ -182,6 +195,39 @@ static void sfs_bm_mark_range(UBYTE *bmb, ULONG base, ULONG bpbm,
 }
 
 /* ------------------------------------------------------------------ */
+/* Partition envelope.                                                  */
+/* SFS derives its size from the DosEnvec: blocks_total = device blocks */
+/* of the partition / device blocks per SFS block (rounded DOWN), and   */
+/* the root's lastbyte = firstbyte + the partition's size in bytes      */
+/* (the internal formatter writes the same, byte for byte like the      */
+/* real handler).  *env_sfs = that block count for cylinders            */
+/* low..high_cyl, *env_bytes = the envelope's size in bytes.  FALSE     */
+/* when the range is empty or the count does not fit 32 bits.           */
+/* ------------------------------------------------------------------ */
+static BOOL sfs_envelope(const struct RDBInfo *rdb, const struct PartInfo *pi,
+                         ULONG high_cyl, ULONG sfs_phys,
+                         ULONG *env_sfs, UQUAD *env_bytes)
+{
+    struct PartInfo t = *pi;
+    UQUAD start, end, n;
+    t.high_cyl = high_cyl;
+    start = RDB_PartStartBlock(rdb, &t);
+    end   = RDB_PartEndBlock(rdb, &t);
+    if (high_cyl < pi->low_cyl || end <= start || sfs_phys == 0) return FALSE;
+    n = (end - start) / sfs_phys;
+    if (n == 0 || n > 0xFFFFFFFFUL) return FALSE;
+    *env_sfs = (ULONG)n;
+    if (env_bytes) *env_bytes = (end - start) * 512;
+    return TRUE;
+}
+
+/* Append to an engine message (err_buf holds ENGINE_ERRBUF_SIZE bytes). */
+static void sfs_msg_append(char *err_buf, const char *text)
+{
+    ULONG len = (ULONG)strlen(err_buf);
+    if (len + 1 < ENGINE_ERRBUF_SIZE)
+        snprintf(err_buf + len, ENGINE_ERRBUF_SIZE - len, "%s", text);
+}
 
 BOOL SFS_IsSupportedType(ULONG dostype)
 {
@@ -219,7 +265,7 @@ BOOL SFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
 
     BOOL   ok             = FALSE;
     BOOL   did_inhibit    = FALSE;
-    int    root0_written  = 0;
+    int    root0_written  = 0;  /* 1 = a start-root write was ATTEMPTED */
     int    old_end_inv    = 0;  /* 1 = old end root successfully invalidated */
     ULONG  ri_free_counted = 0; /* free block count from bitmap (for OBJC update) */
     int    objc_updated   = 0; /* 1 = fsRootInfo.freeblocks updated in OBJC block */
@@ -234,7 +280,6 @@ BOOL SFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
 
     /* Root block fields */
     ULONG  totalblocks;
-    ULONG  lastbyteh, lastbyte_lo;
     ULONG  bitmapbase = 0, rootobj;
     UWORD  seq_start, seq_end, new_seqnum;
     BOOL   end_root_valid;
@@ -345,8 +390,6 @@ BOOL SFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     }
 
     totalblocks = sfs_getl(buf_root0, SFS_RB_TOTALBLOCKS);
-    lastbyteh   = sfs_getl(buf_root0, SFS_RB_LASTBYTEH);
-    lastbyte_lo = sfs_getl(buf_root0, SFS_RB_LASTBYTE);
     bitmapbase  = sfs_getl(buf_root0, SFS_RB_BITMAPBASE);
     rootobj     = sfs_getl(buf_root0, SFS_RB_ROOTOBJ);
     seq_start   = sfs_getw(buf_root0, SFS_RB_SEQNUM);
@@ -380,35 +423,76 @@ BOOL SFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     /* ---------------------------------------------------------------- */
     old_ncyl = (old_high_cyl >= pi->low_cyl) ? (old_high_cyl - pi->low_cyl + 1) : 1;
     cyl_diff = pi->high_cyl - old_high_cyl;
+    /* blocks per cylinder: only for the diagnostic text.  It is fractional
+       for many geometries and must never be used to compute a size. */
     bpc = (old_ncyl > 0 && totalblocks > 0) ? (totalblocks / old_ncyl)
                                              : (heads * sectors);
     if (bpc == 0) bpc = 1;
-    delta_sfs      = cyl_diff * bpc;
-    new_totalblocks = totalblocks + delta_sfs;
-    /* Clone: force the exact destination block count so the root's total
-       matches what SFS derives from the DosEnvec at mount (an EXACT check). */
-    if (new_total_ovr != 0) {
-        /* The caller named the exact size.  The cylinder arithmetic above is
-           meaningless for it (a clone passes a dummy old_high_cyl), so it
-           must never be used as a fallback. */
-        if (new_total_ovr == totalblocks) {
-            /* already the right size: nothing was changed, so the volume
-               need not stay locked until reboot */
-            if (did_inhibit) { Inhibit((STRPTR)inh_name, DOSFALSE); did_inhibit = FALSE; }
-            ok = TRUE;
-            goto done;
-        }
-        if (new_total_ovr < totalblocks) {
-            snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_SFS_TOTALBLOCKS_SMALL),
-                     (unsigned long)new_total_ovr);
-            goto done;
-        }
-        new_totalblocks = new_total_ovr;
-        delta_sfs       = new_totalblocks - totalblocks;
-    }
     {
-        UQUAD old_lb = ((UQUAD)lastbyteh << 32) | (UQUAD)lastbyte_lo;
-        UQUAD new_lb = old_lb + (UQUAD)delta_sfs * (UQUAD)sfs_blocksize;
+        ULONG env_sfs = 0, old_env_sfs = 0;
+        UQUAD env_bytes = 0, new_lb;
+
+        /* The new size is the new partition envelope, exactly as the
+           handler will compute it at mount. */
+        if (!sfs_envelope(rdb, pi, pi->high_cyl, sfs_phys, &env_sfs, &env_bytes)) {
+            snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_SFS_INVALID_GEOMETRY),
+                    (unsigned long)heads, (unsigned long)sectors);
+            goto done;
+        }
+        new_totalblocks = env_sfs;
+
+        if (new_total_ovr != 0) {
+            /* Clone: the caller named the exact size (it passes a dummy
+               old_high_cyl, so nothing here may depend on that).  It must
+               still fit the partition - the end root is written at
+               new_totalblocks-1. */
+            if (new_total_ovr == totalblocks) {
+                /* already the right size: nothing was changed, so the volume
+                   need not stay locked until reboot */
+                if (did_inhibit) { Inhibit((STRPTR)inh_name, DOSFALSE); did_inhibit = FALSE; }
+                ok = TRUE;
+                goto done;
+            }
+            if (new_total_ovr < totalblocks) {
+                snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_SFS_TOTALBLOCKS_SMALL),
+                         (unsigned long)new_total_ovr);
+                goto done;
+            }
+            if (new_total_ovr > env_sfs || totalblocks > env_sfs) {
+                snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                         "SFS size (%lu blocks) is larger than the partition (%lu blocks).",
+                         (unsigned long)(new_total_ovr > env_sfs ? new_total_ovr
+                                                                 : totalblocks),
+                         (unsigned long)env_sfs);
+                goto done;
+            }
+            new_totalblocks = new_total_ovr;
+        } else {
+            /* Sanity: the filesystem must fit the partition it is in now.
+               (It may be smaller - an earlier grow with a fractional
+               blocks-per-cylinder value under-added - and is then brought
+               to the exact size here.) */
+            if (!sfs_envelope(rdb, pi, old_high_cyl, sfs_phys, &old_env_sfs, NULL) ||
+                totalblocks > old_env_sfs) {
+                snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                         "SFS size (%lu blocks) is larger than the partition (%lu blocks).",
+                         (unsigned long)totalblocks, (unsigned long)old_env_sfs);
+                goto done;
+            }
+            if (new_totalblocks <= totalblocks) {
+                snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                         "New size (%lu blocks) is not larger than the filesystem (%lu blocks).",
+                         (unsigned long)new_totalblocks, (unsigned long)totalblocks);
+                goto done;
+            }
+        }
+        delta_sfs = new_totalblocks - totalblocks;
+
+        /* lastbyte = end of the partition: firstbyte + envelope bytes.
+           (Not old lastbyte + delta * blocksize - with a fractional number
+           of SFS blocks per cylinder that is off by part of a block.) */
+        new_lb = (((UQUAD)sfs_getl(buf_root0, SFS_RB_FIRSTBYTEH) << 32) |
+                  (UQUAD)sfs_getl(buf_root0, SFS_RB_FIRSTBYTE)) + env_bytes;
         new_lastbyteh   = (ULONG)(new_lb >> 32);
         new_lastbyte_lo = (ULONG)(new_lb & 0xFFFFFFFFUL);
     }
@@ -423,6 +507,16 @@ BOOL SFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     old_bmb_count = (totalblocks     + blocks_inbitmap - 1) / blocks_inbitmap;
     new_bmb_count = (new_totalblocks + blocks_inbitmap - 1) / blocks_inbitmap;
     num_new_bmb   = (new_bmb_count > old_bmb_count) ? (new_bmb_count - old_bmb_count) : 0;
+
+    /* Root fields that become read and write targets below: the bitmap
+       must lie inside the volume, after the start root and before the end
+       root. */
+    if (bitmapbase == 0 || bitmapbase >= totalblocks - 1 ||
+        old_bmb_count > totalblocks - 1 - bitmapbase) {
+        snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_SFS_BAD_BMB),
+                (unsigned long)bitmapbase);
+        goto done;
+    }
 
     /* Default: bitmapbase unchanged in root blocks */
     new_bitmapbase_for_root = bitmapbase;
@@ -632,6 +726,15 @@ BOOL SFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
                                 (unsigned long)(bitmapbase+k));
                         goto done;
                     }
+                    /* Only a real, intact bitmap block may be copied: the
+                       copy gets a fresh checksum, which would make damaged
+                       or foreign content look valid. */
+                    if (sfs_getl(buf_bmb_read, SFS_RB_ID) != SFS_BITMAP_ID ||
+                        !sfs_verify_checksum(buf_bmb_read, sfs_blocksize)) {
+                        snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_SFS_BAD_BMB),
+                                (unsigned long)(bitmapbase+k));
+                        goto done;
+                    }
                     /* copy data portion only */
                     for (j = SFS_BM_HEADER_SIZE; j < sfs_blocksize; j++)
                         buf_bmb_work[j] = buf_bmb_read[j];
@@ -782,11 +885,15 @@ BOOL SFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     sfs_setl(buf_root0, SFS_RB_BITMAPBASE,  new_bitmapbase_for_root);
     sfs_setw(buf_root0, SFS_RB_SEQNUM, (UWORD)(new_seqnum + 2));
     sfs_set_checksum(buf_root0, sfs_blocksize);
+    /* COMMIT POINT.  Flagged before the write: a block of several sectors
+       can fail part-way, and the rollback must then repair it. */
+    root0_written = 1;
     if (!sfs_write_block(bd, phys_base, 0, sfs_phys, buf_root0)) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_SFS_CANNOT_WRITE_START_ROOT), pi->drive_name);
         goto done;
     }
-    root0_written = 1;
+
+    /* ================= COMMITTED - nothing below fails the grow ======= */
 
     /* ---------------------------------------------------------------- */
     /* Invalidate old end root (totalblocks-1).                          */
@@ -855,7 +962,8 @@ BOOL SFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
 
         if (k2 == new_bmb_count) {
             /* Read rootobjectcontainer block, patch freeblocks, write back */
-            if (sfs_read_block(bd, phys_base, rootobj, sfs_phys, buf_bmb_read) &&
+            if (rootobj != 0 && rootobj < totalblocks &&
+                sfs_read_block(bd, phys_base, rootobj, sfs_phys, buf_bmb_read) &&
                 sfs_verify_checksum(buf_bmb_read, sfs_blocksize) &&
                 sfs_getl(buf_bmb_read, 0) == SFS_OBJC_ID) {
                 objc_old_free = sfs_getl(buf_bmb_read, freeblocks_off);
@@ -944,29 +1052,49 @@ BOOL SFS_GrowPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
                     (unsigned long)ri_free_counted);
         }
     }
+    /* A best-effort step after the commit point did not go through: the
+       grow stands, the user is told. */
+    if (!(old_end_inv & 1) || !objc_updated) {
+        static const char w[] =
+            "WARNING: free-block count or old root block not updated - run SFScheck.";
+        sfs_msg_append(err_buf, "\n");
+        sfs_msg_append(err_buf, w);
+        SFS_PROGRESS(w);
+    }
 
     ok = TRUE;
 
 done:
+    /* Rollback FIRST, while the handler is still inhibited: once it is
+       released it may read (and write) the volume again, and must not find
+       it half rolled back. */
+    if (!ok) {
+        BOOL undone = TRUE;
+        /* natural placement: restore modified existing bitmap blocks.
+           (Relocation: the new bitmap blocks lie in the extended area and
+           need no rollback - the old start root stays authoritative.) */
+        if (!use_relocation) {
+            for (mi = num_mod - 1; mi >= 0; mi--)
+                if (mod_written[mi] && mod_orig[mi] &&
+                    !sfs_write_block(bd, phys_base, bitmapbase + mod_idx[mi],
+                                     sfs_phys, mod_orig[mi]))
+                    undone = FALSE;
+        }
+        /* a start-root write that failed part-way: put the old one back */
+        if (root0_written && buf_orig0 &&
+            !sfs_write_block(bd, phys_base, 0, sfs_phys, buf_orig0))
+            undone = FALSE;
+        if (!undone)
+            sfs_msg_append(err_buf,
+                "\nWARNING: could not undo all changes - check the volume.");
+    }
+
     /* On success: leave partition INHIBITED so SFS cannot flush its stale
        in-memory root (old totalblocks) and overwrite our updated root block
        before the user reboots.  On cold boot SFS re-reads from disk and
        picks up our new root (highest sequencenumber).
        On failure: release inhibit so the partition is accessible again. */
     if (!ok && did_inhibit) Inhibit((STRPTR)inh_name, DOSFALSE);
-
-    /* Rollback for natural placement: restore modified existing bitmap blocks */
-    if (!ok && !use_relocation) {
-        for (mi = num_mod - 1; mi >= 0; mi--)
-            if (mod_written[mi] && mod_orig[mi])
-                sfs_write_block(bd, phys_base, bitmapbase + mod_idx[mi],
-                                sfs_phys, mod_orig[mi]);
-        /* Rollback relocation: new bitmap blocks in extended area don't need
-           rollback - restoring start root (below) makes old structure authoritative */
-    }
-    /* Always restore start root if it was overwritten */
-    if (!ok && root0_written && buf_orig0)
-        sfs_write_block(bd, phys_base, 0, sfs_phys, buf_orig0);
 
     if (buf_root0)    FreeVec(buf_root0);
     if (buf_orig0)    FreeVec(buf_orig0);
@@ -1202,7 +1330,10 @@ BOOL SFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     int    mod_written[SFS_SHR_MAX_MOD];
     ULONG  num_mod = 0;
     BOOL   ok = FALSE, did_inhibit = FALSE;
-    int    root0_written = 0;
+    int    root0_tried = 0;      /* a start-root write was attempted */
+    ULONG  bitmapbase = 0;       /* set once the root is read; used at done: */
+    int    root0_written = 0;    /* ... and succeeded: COMMITTED      */
+    int    post_fail = 0;        /* a best-effort write after it failed */
     char   inh_name[44];
     ULONG  i, k;
 
@@ -1279,12 +1410,15 @@ BOOL SFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
                 (unsigned long)sfs_getl(buf_root0, SFS_RB_OWNBLOCK)); goto done;
     }
     ULONG totalblocks = sfs_getl(buf_root0, SFS_RB_TOTALBLOCKS);
-    ULONG lastbyteh   = sfs_getl(buf_root0, SFS_RB_LASTBYTEH);
-    ULONG lastbyte_lo = sfs_getl(buf_root0, SFS_RB_LASTBYTE);
-    ULONG bitmapbase  = sfs_getl(buf_root0, SFS_RB_BITMAPBASE);
+    bitmapbase        = sfs_getl(buf_root0, SFS_RB_BITMAPBASE);
     ULONG rootobj     = sfs_getl(buf_root0, SFS_RB_ROOTOBJ);
     UWORD seq_start   = sfs_getw(buf_root0, SFS_RB_SEQNUM);
     for (k = 0; k < sfs_blocksize; k++) buf_orig0[k] = buf_root0[k];
+    if (totalblocks < 2) {
+        snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_SFS_TOTALBLOCKS_SMALL),
+                (unsigned long)totalblocks);
+        goto done;
+    }
 
     /* ---- old end root -> seqnum base (same rule as grow) ---- */
     SFS_SPROG(GS(MSG_SFS_READING_END_ROOT));
@@ -1300,38 +1434,34 @@ BOOL SFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     }
 
     /* ---- sizes ---- */
-    ULONG old_ncyl = (old_high_cyl >= pi->low_cyl)
-                     ? (old_high_cyl - pi->low_cyl + 1) : 1;
-    ULONG cyl_diff = old_high_cyl - pi->high_cyl;
-    ULONG bpc      = (old_ncyl > 0 && totalblocks > 0)
-                     ? (totalblocks / old_ncyl) : 0;
-    if (bpc == 0 || cyl_diff == 0) {
+    /* The new size is the new partition envelope, exactly as the handler
+       computes it at mount (see SIZE at the top of this file) - not a
+       blocks-per-cylinder product, which is fractional for many geometries
+       (2026-07-20: the fuzz loop caught a shrink that left the end root
+       beyond the shrunk partition that way). */
+    ULONG new_totalblocks = 0, old_env_sfs = 0;
+    UQUAD env_bytes = 0;
+    if (old_high_cyl <= pi->high_cyl ||
+        !sfs_envelope(rdb, pi, pi->high_cyl, sfs_phys, &new_totalblocks,
+                      &env_bytes) ||
+        !sfs_envelope(rdb, pi, old_high_cyl, sfs_phys, &old_env_sfs, NULL) ||
+        new_totalblocks >= totalblocks) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_SFS_TOTALBLOCKS_SMALL),
                 (unsigned long)totalblocks);
         goto done;
     }
-    ULONG delta_sfs       = cyl_diff * bpc;
-    ULONG new_totalblocks = (delta_sfs < totalblocks)
-                            ? totalblocks - delta_sfs : 0;
-    /* HARD ENVELOPE CLAMP (2026-07-20, found by the fuzz loop): bpc =
-       totalblocks/ncyl FLOORS, so with fractional SFS-blocks-per-cylinder
-       (e.g. 63 sectors x 1024-byte blocks = 31.5) the bpc-derived shrink
-       removes LESS than the envelope loses - leaving totalblocks (and the
-       end root written at new_totalblocks-1!) beyond the shrunk partition,
-       i.e. writing outside the envelope.  The RDB geometry defines the
-       partition: never let the filesystem exceed it.  (Grow is safe: the
-       same flooring under-ADDS there.) */
-    {
-        UQUAD env_dev = (UQUAD)(pi->high_cyl - pi->low_cyl + 1) *
-                        heads * sectors * phys_per_lb;
-        ULONG env_sfs = (ULONG)(env_dev / sfs_phys);
-        if (new_totalblocks > env_sfs) new_totalblocks = env_sfs;
-        delta_sfs = totalblocks - new_totalblocks;
+    /* the filesystem must fit the partition it is in now */
+    if (totalblocks > old_env_sfs) {
+        snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                 "SFS size (%lu blocks) is larger than the partition (%lu blocks).",
+                 (unsigned long)totalblocks, (unsigned long)old_env_sfs);
+        goto done;
     }
+    /* lastbyte = end of the partition: firstbyte + envelope bytes */
     ULONG new_lastbyteh, new_lastbyte_lo;
     {
-        UQUAD old_lb = ((UQUAD)lastbyteh << 32) | (UQUAD)lastbyte_lo;
-        UQUAD new_lb = old_lb - (UQUAD)delta_sfs * (UQUAD)sfs_blocksize;
+        UQUAD new_lb = (((UQUAD)sfs_getl(buf_root0, SFS_RB_FIRSTBYTEH) << 32) |
+                        (UQUAD)sfs_getl(buf_root0, SFS_RB_FIRSTBYTE)) + env_bytes;
         new_lastbyteh   = (ULONG)(new_lb >> 32);
         new_lastbyte_lo = (ULONG)(new_lb & 0xFFFFFFFFUL);
     }
@@ -1340,6 +1470,13 @@ BOOL SFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     ULONG old_bmb = (totalblocks     + bib - 1) / bib;
     ULONG new_bmb = (new_totalblocks + bib - 1) / bib;
 
+    /* the bitmap must lie inside the volume, between the two roots */
+    if (bitmapbase == 0 || bitmapbase >= totalblocks - 1 ||
+        old_bmb > totalblocks - 1 - bitmapbase) {
+        snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_SI_BM_BAD_FMT),
+                (unsigned long)bitmapbase);
+        goto done;
+    }
     if (new_totalblocks < 8 || new_totalblocks <= bitmapbase + new_bmb) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_FFS_SHR_TOO_SMALL_FMT),
                 (unsigned long)new_totalblocks);
@@ -1469,13 +1606,18 @@ BOOL SFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
     sfs_setl(buf_root0, SFS_RB_LASTBYTE,    new_lastbyte_lo);
     sfs_setw(buf_root0, SFS_RB_SEQNUM, (UWORD)(new_seqnum + 2));
     sfs_set_checksum(buf_root0, sfs_blocksize);
+    root0_tried = 1;
     if (!sfs_write_block(bd, phys_base, 0, sfs_phys, buf_root0)) {
         snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_SFS_CANNOT_WRITE_START_ROOT), pi->drive_name);
         goto done;
     }
     root0_written = 1;
 
-    /* ================= COMMITTED - everything below is best-effort ==== */
+    /* ================= COMMITTED - everything below is best-effort ====
+       From here on the function returns TRUE whatever happens: the volume
+       on disk IS the shrunk one, and the caller has to write the partition
+       table to match.  Trouble is reported as a warning. */
+    err_buf[0] = '\0';
 
     /* free the truncated bitmap blocks (they were metadata, now space) */
     if (old_bmb > new_bmb) {
@@ -1487,8 +1629,9 @@ BOOL SFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
         }
         for (i = 0; i < num_mod; i++) {
             sfs_set_checksum(mod_buf[i], sfs_blocksize);
-            (void)sfs_write_block(bd, phys_base, bitmapbase + mod_idx[i],
-                                  sfs_phys, mod_buf[i]);
+            if (!sfs_write_block(bd, phys_base, bitmapbase + mod_idx[i],
+                                 sfs_phys, mod_buf[i]))
+                post_fail = 1;
         }
     }
 
@@ -1496,7 +1639,8 @@ BOOL SFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
        ported from the grow (non-fatal) */
     SFS_SPROG(GS(MSG_SFS_INVALIDATING_OLD_ROOT));
     for (k = 0; k < sfs_blocksize; k++) buf_work[k] = 0;
-    (void)sfs_write_block(bd, phys_base, totalblocks - 1, sfs_phys, buf_work);
+    if (!sfs_write_block(bd, phys_base, totalblocks - 1, sfs_phys, buf_work))
+        post_fail = 1;
     if (bitmapbase > 0 && (bitmapbase - 1) != (totalblocks - 1) &&
         (bitmapbase - 1) != (new_totalblocks - 1)) {
         ULONG older = bitmapbase - 1;
@@ -1533,29 +1677,44 @@ BOOL SFS_ShrinkPartition(struct BlockDev *bd, const struct RDBInfo *rdb,
                 sfs_getl(buf_read, 0) == SFS_OBJC_ID) {
                 sfs_setl(buf_read, freeblocks_off, counted);
                 sfs_set_checksum(buf_read, sfs_blocksize);
-                (void)sfs_write_block(bd, phys_base, rootobj, sfs_phys,
-                                      buf_read);
+                if (!sfs_write_block(bd, phys_base, rootobj, sfs_phys,
+                                     buf_read))
+                    post_fail = 1;
             }
         }
     }
 
-    /* readback verify the commit */
+    /* readback verify the commit - a warning, not a failure (see above) */
     SFS_SPROG(GS(MSG_SFS_VERIFYING_WRITES));
     if (!sfs_read_block(bd, phys_base, 0, sfs_phys, buf_read) ||
         sfs_getl(buf_read, SFS_RB_TOTALBLOCKS) != new_totalblocks) {
-        snprintf(err_buf, ENGINE_ERRBUF_SIZE, GS(MSG_SFS_CANNOT_WRITE_START_ROOT), pi->drive_name);
-        goto done;
+        snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                 "WARNING: the new SFS root block could not be read back - run SFScheck.");
+        SFS_SPROG(err_buf);
+    } else if (post_fail) {
+        snprintf(err_buf, ENGINE_ERRBUF_SIZE,
+                 "WARNING: free-block count or old root block not updated - run SFScheck.");
+        SFS_SPROG(err_buf);
     }
 
     ok = TRUE;
 
 done:
     if (!ok && !root0_written) {
+        BOOL undone = TRUE;
         /* roll back the pre-commit bitmap edits */
         for (i = 0; i < num_mod; i++)
-            if (mod_written[i] && mod_orig[i])
-                (void)sfs_write_block(bd, phys_base, bitmapbase + mod_idx[i],
-                                      sfs_phys, mod_orig[i]);
+            if (mod_written[i] && mod_orig[i] &&
+                !sfs_write_block(bd, phys_base, bitmapbase + mod_idx[i],
+                                 sfs_phys, mod_orig[i]))
+                undone = FALSE;
+        /* a start-root write that failed part-way: put the old one back */
+        if (root0_tried && buf_orig0 &&
+            !sfs_write_block(bd, phys_base, 0, sfs_phys, buf_orig0))
+            undone = FALSE;
+        if (!undone)
+            sfs_msg_append(err_buf,
+                "\nWARNING: could not undo all changes - check the volume.");
     }
     if (did_inhibit) {
         /* flush cycle like the grow: Delay then release */
