@@ -5198,3 +5198,6 @@ Replacing the existing filesystem entry for %s.\n
 MSG_ADDFS_KEEP_CODE
 No FILE given: the handler code already in the RDB is kept.\n
 ;
+MSG_NF_PFS_TOO_SMALL_FMT
+PFS3: partition too small for the internal formatter (%lu reserved blocks needed, %lu there). Use fewer DELDIR blocks or a larger partition.
+;

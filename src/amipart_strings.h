@@ -1684,8 +1684,9 @@
 #define MSG_ADDFS_NOT_LOADFILE       1678
 #define MSG_ADDFS_REPLACING_FMT      1679
 #define MSG_ADDFS_KEEP_CODE          1680
+#define MSG_NF_PFS_TOO_SMALL_FMT     1681
 
-#define MSG_COUNT 1681
+#define MSG_COUNT 1682
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3378,5 +3379,6 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1678 MSG_ADDFS_NOT_LOADFILE */ "FILE is not an AmigaDOS load file (no hunk header $000003F3): not a filesystem handler.",
     /* 1679 MSG_ADDFS_REPLACING_FMT */ "Replacing the existing filesystem entry for %s.\n",
     /* 1680 MSG_ADDFS_KEEP_CODE */ "No FILE given: the handler code already in the RDB is kept.\n",
+    /* 1681 MSG_NF_PFS_TOO_SMALL_FMT */ "PFS3: partition too small for the internal formatter (%lu reserved blocks needed, %lu there). Use fewer DELDIR blocks or a larger partition.",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

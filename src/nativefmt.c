@@ -671,6 +671,25 @@ static BOOL pfs_format(struct BlockDev *bd, const struct RDBInfo *rdb,
     ra.fnsize = (pi->fnsize >= 30 && pi->fnsize <= PFS_FNSIZE_AMIPART)
                 ? pi->fnsize : PFS_FNSIZE_AMIPART;
 
+    /* Every reserved block the format takes, counted BEFORE the first
+       write: bitmap index + bitmap blocks, super / index / anode / root
+       directory block, the deldir blocks and the second copy of the
+       rootblock extension (the third reuses the first).  A small partition
+       with many deldir blocks does not have them; an allocation that then
+       returned 0 was used as a block number (and freed: a write outside
+       the reserved bitmap). */
+    ndel = pi->deldir_blocks ? pi->deldir_blocks : 2;
+    if (ndel > PFS_MAXDELDIR) ndel = PFS_MAXDELDIR;
+    {
+        UQUAD need = (UQUAD)no_mi + no_bmb + (supermode ? 1 : 0) + 3 + ndel + 1;
+        if (need > (UQUAD)res.free) {
+            if (errbuf && errlen)
+                snprintf(errbuf, errlen, GS(MSG_NF_PFS_TOO_SMALL_FMT),
+                         (unsigned long)need, (unsigned long)res.free);
+            goto done;
+        }
+    }
+
     /* Wipe the boot sectors first (no PFS signature on a half-written disk). */
     memset(buf, 0, resblksize);
     if (!write_sectors(bd, part_abs, 0, 2, buf)) goto write_fail;
@@ -680,9 +699,11 @@ static BOOL pfs_format(struct BlockDev *bd, const struct RDBInfo *rdb,
     for (mi = 0; mi < no_mi; mi++) {
         ULONG s;
         mi_blk[mi] = pfs_res_alloc(&res);
+        if (!mi_blk[mi]) goto res_fail;
         pfs_hdr(ibuf, resblksize, PFS_BMIBLKID, 1, mi);
         for (s = 0; s < ipb && seq < no_bmb; s++, seq++) {
             ULONG bm = pfs_res_alloc(&res);
+            if (!bm) goto res_fail;
             putl(ibuf, 12 + 4 * s, bm);
             pfs_hdr(buf, resblksize, PFS_BMBLKID, 1, seq);
             for (k = 0; k < longsperbmb; k++) putl(buf, 12 + 4 * k, 0xFFFFFFFFUL);
@@ -696,9 +717,7 @@ static BOOL pfs_format(struct BlockDev *bd, const struct RDBInfo *rdb,
     ib = pfs_res_alloc(&res);
     ab = pfs_res_alloc(&res);
     db = pfs_res_alloc(&res);            /* MakeRootDir */
-    if (!ib || !ab || !db || (supermode && !sb)) {
-        set_err(errbuf, errlen, GS(MSG_NF_PFS_TOO_LARGE)); goto done;
-    }
+    if (!ib || !ab || !db || (supermode && !sb)) goto res_fail;
     if (supermode) {
         pfs_hdr(buf, resblksize, PFS_SBLKID, 1, 0);
         putl(buf, 12, ib);
@@ -729,13 +748,12 @@ static BOOL pfs_format(struct BlockDev *bd, const struct RDBInfo *rdb,
     if (!write_sectors(bd, part_abs, ext0, rescluster, buf)) goto write_fail;
 
     /* ---- SetDeldir(n) -> commit 2 (datestamp 2) ---- */
-    ndel = pi->deldir_blocks ? pi->deldir_blocks : 2;
-    if (ndel > PFS_MAXDELDIR) ndel = PFS_MAXDELDIR;
-    for (i = 0; i < ndel; i++) {
+    for (i = 0; i < ndel; i++) {         /* ndel: set with the count above */
         dd_blk[i] = pfs_res_alloc(&res);
-        if (!dd_blk[i]) { set_err(errbuf, errlen, GS(MSG_NF_PFS_TOO_LARGE)); goto done; }
+        if (!dd_blk[i]) goto res_fail;
     }
     ext1 = pfs_res_alloc(&res);          /* MakeBlockDirty(rext): copy-on-write */
+    if (!ext1) goto res_fail;
     for (i = 0; i < ndel; i++) {
         pfs_hdr(buf, resblksize, PFS_DELDIRID, 2, i);
         putl(buf, 22, PFS_DELENTRY_PROT);
@@ -752,6 +770,7 @@ static BOOL pfs_format(struct BlockDev *bd, const struct RDBInfo *rdb,
 
     /* ---- final commit 3 (datestamp 3): extension moves once more ---- */
     ext2 = pfs_res_alloc(&res);
+    if (!ext2) goto res_fail;
     pfs_res_free(&res, ext1);
     ra.datestamp  = 3;
     ra.res_roving = res.roving;
@@ -798,6 +817,11 @@ static BOOL pfs_format(struct BlockDev *bd, const struct RDBInfo *rdb,
     ok = TRUE;
     goto done;
 
+res_fail:                                /* reserved area used up */
+    if (errbuf && errlen)
+        snprintf(errbuf, errlen, GS(MSG_NF_PFS_TOO_SMALL_FMT),
+                 (unsigned long)res.free + 1, (unsigned long)res.free);
+    goto done;
 write_fail:
     set_err(errbuf, errlen, GS(MSG_NF_WRITE_FAIL_PFS));
 done:

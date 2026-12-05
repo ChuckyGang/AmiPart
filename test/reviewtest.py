@@ -1696,6 +1696,27 @@ def group_badinput(d):
               "want %s 16x63, got %s; %s" % (want, got, out[-400:]))
     attempt("badinput: RESCUE nested RDSK", i_nested)
 
+    # ---- J: PFS3 formatter on a partition too small for its deldir ------
+    def j_pfs():
+        z = os.path.join(d, "j.hdf")
+        if os.path.exists(z):
+            os.remove(z)
+        rc, out = cli(d, "j.hdf", "CREATE SIZE=4M INIT NEW FORCE")
+        patch_rdsk(z, cyls=256, secs=32, heads=1, lo=1, hi=255, cylblocks=32, blkhi=31)
+        rc, out = cli(d, "j.hdf",
+                      "ADDPART NAME=DH0 LOW=2 HIGH=26 TYPE=PFS3 VOLNAME=T DELDIR=25 FORCE")
+        check("ADDPART PFS3 DELDIR=25 on 800 sectors: refused with a message, no crash",
+              0 < rc < 128 and "too small" in out, "rc=%d %s" % (rc, out[-300:]))
+        with open(z, "rb") as f:
+            f.seek(64 * 512)
+            boot = f.read(4)
+        check("the refused PFS3 format wrote nothing to the partition",
+              boot == bytes(4), repr(boot))
+        rc, out = cli(d, "j.hdf",
+                      "ADDPART NAME=DH1 LOW=30 HIGH=250 TYPE=PFS3 VOLNAME=U DELDIR=2 FORCE")
+        check("ADDPART PFS3 DELDIR=2 on 7072 sectors still formats", rc == 0, out[-300:])
+    attempt("badinput: PFS3 format reserved blocks", j_pfs)
+
 
 def main():
     if not os.path.exists(CLI):
