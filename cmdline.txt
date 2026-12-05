@@ -680,8 +680,17 @@ ADDPART NAME=<n> LOW=<cyl|START|NEXT|size> HIGH=<cyl|END|+size>
          [FNSIZE=<n>] [SAFE]
   Add a partition entry to the in-memory RDB.
   TYPE defaults to DOS3 (0x444F5303) if not specified.
-  TYPE can be a hex value (0x444F5303 or $444F5303) or a short
-  DOS-type string: DOS3, PDS3, SFS0, PFS3, etc. (3 chars + digit).
+  TYPE is a short name - DOS, PFS, PDS, SFS or AFS plus one digit, in
+  any case (DOS3, pfs3, PDS3, SFS0) - or a hex value with exactly 8
+  digits (0x444F5303 or $444F5303) for every other DosType.  Anything
+  else ("0xZZ", "XYZ1", 7 hex digits) is an error.
+
+  Numbers are checked strictly, the same on the command line and in a
+  script: BOOTPRI -128 to 127, BLOCKSIZE a power of two from 512 to
+  32768, DELDIR 0 to 32, FNSIZE 30 to 107, each with nothing after the
+  digits.  A size (HIGH=+size, LOW=size, GROW, SHRINK, CREATE SIZE) is
+  digits with an optional K, M or G; a size too large to be represented
+  is an error, never a smaller number.
 
   LOW=START   First available cylinder from the beginning of the usable
               area (lo_cyl), skipping any partitions already there.
@@ -767,7 +776,10 @@ ADDPART NAME=<n> LOW=<cyl|START|NEXT|size> HIGH=<cyl|END|+size>
 ADDFS TYPE=<dostype> [VERSION=<hex>] [FILE=<path>] [STACKSIZE=<n>]
   Add or replace a filesystem header (FSHD/LSEG blocks).
   FILE loads a filesystem binary (e.g. L:pfs3aio) as LSEG blocks.
-  VERSION is a 32-bit hex version word (e.g. 0x00130000 for v19.0).
+  VERSION is a 32-bit version word: 0x or $ and 1 to 8 hex digits (e.g.
+  0x00130000 for v19.0), or a decimal number.  STACKSIZE is a decimal
+  number of bytes, at least 1 (default 4096).  A value that is not a
+  number is an error.  TYPE: see ADDPART.
   Requires WRITE to commit to disk.
 
 PARTCLONE <src> TO=<dst> [TODEV=<device>:<unit>]

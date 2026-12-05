@@ -32,7 +32,8 @@
  *   CLOSE
  *
  * Lines beginning with # or ; are comments.  Blank lines are ignored.
- * TYPE accepts: DOS0-DOS9, PDS0-PDS9, SFS0-SFS9, or 0xNNNNNNNN / $NNNNNNNN.
+ * TYPE accepts: DOS/PFS/PDS/SFS/AFS + digit (any case), or 0x / $ and exactly
+ * 8 hex digits (Arg_DosType).
  */
 
 #include <exec/types.h>
@@ -266,30 +267,150 @@ static BOOL has_flag(char **tok, UWORD ntok, const char *flag)
     return FALSE;
 }
 
-/*
- * Parse a dostype string.
- * Accepts: 0xNNNNNNNN, $NNNNNNNN, or 3-letter+digit (e.g. DOS3, PDS3).
- */
-static BOOL parse_dostype(const char *s, ULONG *out)
+/* ------------------------------------------------------------------ */
+/* Shared argument parsers (see script.h) - also used by cli.c          */
+/* ------------------------------------------------------------------ */
+
+BOOL Arg_Dec(const char *s, ULONG *out)
 {
-    UWORD len;
+    UQUAD v = 0;
+    const char *p = s;
+    if (!p || *p < '0' || *p > '9') return FALSE;
+    while (*p >= '0' && *p <= '9') {
+        v = v * 10 + (UQUAD)(*p++ - '0');
+        if (v > 0xFFFFFFFFULL) return FALSE;     /* also stops a 64-bit wrap */
+    }
+    if (*p != '\0') return FALSE;
+    *out = (ULONG)v;
+    return TRUE;
+}
+
+BOOL Arg_Range(const char *s, LONG lo, LONG hi, LONG *out)
+{
+    BOOL  neg = FALSE;
+    ULONG mag;
+    LONG  v;
+    if (!s) return FALSE;
+    if (*s == '-') { neg = TRUE; s++; }
+    else if (*s == '+') s++;
+    if (!Arg_Dec(s, &mag) || mag > 0x7FFFFFFFUL) return FALSE;
+    v = neg ? -(LONG)mag : (LONG)mag;
+    if (v < lo || v > hi) return FALSE;
+    *out = v;
+    return TRUE;
+}
+
+/* exactly `mind`..`maxd` hex digits and nothing else */
+static BOOL arg_hex(const char *s, UWORD mind, UWORD maxd, ULONG *out)
+{
+    ULONG v = 0;
+    UWORD n = 0;
+    for (; *s; s++, n++) {
+        char c = *s;
+        ULONG dgt;
+        if      (c >= '0' && c <= '9') dgt = (ULONG)(c - '0');
+        else if (c >= 'A' && c <= 'F') dgt = (ULONG)(c - 'A' + 10);
+        else if (c >= 'a' && c <= 'f') dgt = (ULONG)(c - 'a' + 10);
+        else return FALSE;
+        if (n >= maxd) return FALSE;
+        v = (v << 4) | dgt;
+    }
+    if (n < mind) return FALSE;
+    *out = v;
+    return TRUE;
+}
+
+BOOL Arg_DosType(const char *s, ULONG *out)
+{
+    static const char known[][4] = { "DOS", "PFS", "PDS", "SFS", "AFS" };
+    char  up[3];
+    UWORD i;
+
     if (!s || !s[0]) return FALSE;
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) return arg_hex(s + 2, 8, 8, out);
+    if (s[0] == '$')                                 return arg_hex(s + 1, 8, 8, out);
 
-    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
-        { *out = strtoul(s + 2, NULL, 16); return TRUE; }
-    if (s[0] == '$')
-        { *out = strtoul(s + 1, NULL, 16); return TRUE; }
-
-    /* 3-char prefix + 1 decimal digit */
-    len = (UWORD)strlen(s);
-    if (len == 4 && s[3] >= '0' && s[3] <= '9') {
-        *out = ((ULONG)(UBYTE)s[0] << 24)
-             | ((ULONG)(UBYTE)s[1] << 16)
-             | ((ULONG)(UBYTE)s[2] <<  8)
-             | ((ULONG)(s[3] - '0'));
-        return TRUE;
+    if (strlen(s) != 4 || s[3] < '0' || s[3] > '9') return FALSE;
+    for (i = 0; i < 3; i++) {
+        char c = s[i];
+        if (c >= 'a' && c <= 'z') c -= 32;
+        up[i] = c;
+    }
+    for (i = 0; i < sizeof(known) / sizeof(known[0]); i++) {
+        if (up[0] == known[i][0] && up[1] == known[i][1] && up[2] == known[i][2]) {
+            *out = ((ULONG)(UBYTE)up[0] << 24) | ((ULONG)(UBYTE)up[1] << 16)
+                 | ((ULONG)(UBYTE)up[2] <<  8) | (ULONG)(s[3] - '0');
+            return TRUE;
+        }
     }
     return FALSE;
+}
+
+BOOL Arg_Version(const char *s, ULONG *out)
+{
+    if (!s || !s[0]) return FALSE;
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) return arg_hex(s + 2, 1, 8, out);
+    if (s[0] == '$')                                 return arg_hex(s + 1, 1, 8, out);
+    return Arg_Dec(s, out);
+}
+
+BOOL Arg_SizeBytes(const char *s, UQUAD *out)
+{
+    UQUAD val = 0, mul = 1;
+    if (!s || *s < '0' || *s > '9') return FALSE;
+    while (*s >= '0' && *s <= '9') {
+        UQUAD d = (UQUAD)(*s++ - '0');
+        if (val > (0xFFFFFFFFFFFFFFFFULL - d) / 10) return FALSE;   /* would wrap */
+        val = val * 10 + d;
+    }
+    if      (*s == 'K' || *s == 'k') { mul = 1024ULL; s++; }
+    else if (*s == 'M' || *s == 'm') { mul = 1024ULL * 1024ULL; s++; }
+    else if (*s == 'G' || *s == 'g') { mul = 1024ULL * 1024ULL * 1024ULL; s++; }
+    /* Anything left over ("1.5G", "4OM", "10MB") is a typo, not a size. */
+    if (*s) return FALSE;
+    if (val > 0xFFFFFFFFFFFFFFFFULL / mul) return FALSE;            /* would wrap */
+    *out = val * mul;
+    return TRUE;
+}
+
+BOOL Arg_LowCyl(const char *s, ULONG heads, ULONG sectors, ULONG *out)
+{
+    const char *p = s;
+    UQUAD bytes, cylsize, cyl;
+
+    if (!p || *p < '0' || *p > '9') return FALSE;
+    while (*p >= '0' && *p <= '9') p++;
+    if (*p == '\0') return Arg_Dec(s, out);      /* bare number: a cylinder */
+    if (!Arg_SizeBytes(s, &bytes)) return FALSE;
+    cylsize = (UQUAD)heads * sectors * 512UL;
+    if (cylsize == 0) return FALSE;
+    cyl = bytes / cylsize;
+    if (cyl > 0xFFFFFFFFULL) return FALSE;       /* never truncate to 32 bits */
+    *out = (ULONG)cyl;
+    return TRUE;
+}
+
+BOOL Arg_HighCyl(const char *s, ULONG low, ULONG hi_cyl,
+                 ULONG heads, ULONG sectors, ULONG *out)
+{
+    if (!s) return FALSE;
+    if ((s[0] == 'E' || s[0] == 'e') && (s[1] == 'N' || s[1] == 'n') &&
+        (s[2] == 'D' || s[2] == 'd') && s[3] == '\0') {
+        *out = hi_cyl;
+        return TRUE;
+    }
+    if (s[0] == '+') {
+        UQUAD bytes, cyls;
+        if (!Arg_SizeBytes(s + 1, &bytes)) return FALSE;
+        if (heads == 0 || sectors == 0) return FALSE;
+        cyls = bytes / ((UQUAD)heads * sectors * 512UL);
+        if (cyls == 0) return FALSE;
+        /* low + cyls - 1 must stay a 32-bit cylinder number */
+        if (cyls - 1 > (UQUAD)(0xFFFFFFFFUL - low)) return FALSE;
+        *out = low + (ULONG)(cyls - 1);
+        return TRUE;
+    }
+    return Arg_Dec(s, out);
 }
 
 /*
@@ -302,22 +423,12 @@ static BOOL parse_dostype(const char *s, ULONG *out)
    junk, and fit in 32 bits.  Stops a typo like "1O24" parsing silently as 1. */
 static BOOL parse_dec_strict(const char *s, ULONG *out)
 {
-    UQUAD v = 0;
-    const char *p = s;
-    if (!p || *p < '0' || *p > '9') return FALSE;
-    while (*p >= '0' && *p <= '9') v = v * 10 + (UQUAD)(*p++ - '0');
-    if (*p != '\0') return FALSE;
-    if (v > 0xFFFFFFFFULL) return FALSE;
-    *out = (ULONG)v;
-    return TRUE;
+    return Arg_Dec(s, out);
 }
 
 static BOOL parse_low(const char *s, struct RDBInfo *rdb,
                       const struct MBRInfo *mbr, ULONG *out)
 {
-    const char *p;
-    UQUAD val;
-
     if (ci_eq(s, "START")) {
         /* First free cylinder from lo_cyl, skipping any existing partitions */
         ULONG cyl = rdb->lo_cyl;
@@ -355,28 +466,7 @@ static BOOL parse_low(const char *s, struct RDBInfo *rdb,
 
     /* NNN[KMG] -> byte offset converted to the cylinder containing it.
      * A bare number (no suffix) stays a literal cylinder, as before. */
-    p = s;
-    val = 0;
-    if (*p < '0' || *p > '9') return FALSE;
-    while (*p >= '0' && *p <= '9') val = val * 10 + (UQUAD)(*p++ - '0');
-    if (*p == 'K' || *p == 'k' || *p == 'M' || *p == 'm' ||
-        *p == 'G' || *p == 'g') {
-        UQUAD bytes = val;
-        ULONG cylsize;
-        if      (*p == 'K' || *p == 'k') bytes *= 1024UL;
-        else if (*p == 'M' || *p == 'm') bytes *= 1024UL * 1024UL;
-        else                             bytes *= 1024UL * 1024UL * 1024UL;
-        p++;
-        if (*p != '\0') return FALSE;        /* trailing junk after suffix */
-        cylsize = (ULONG)rdb->heads * rdb->sectors * 512UL;
-        if (cylsize == 0) return FALSE;
-        *out = (ULONG)(bytes / cylsize);
-        return TRUE;
-    }
-    if (*p != '\0') return FALSE;            /* trailing junk after digits */
-    if (val > 0xFFFFFFFFULL) return FALSE;
-    *out = (ULONG)val;
-    return TRUE;
+    return Arg_LowCyl(s, rdb->heads, rdb->sectors, out);
 }
 
 /*
@@ -390,45 +480,17 @@ static BOOL parse_low(const char *s, struct RDBInfo *rdb,
 static BOOL parse_high(const char *s, ULONG low, ULONG hi_cyl,
                        ULONG heads, ULONG sectors, ULONG *out)
 {
-    if (ci_eq(s, "END")) {
-        *out = hi_cyl;
-        return TRUE;
-    }
-    if (s[0] == '+') {
-        const char *p = s + 1;
-        UQUAD val = 0;
-        UQUAD bytes;
-        ULONG cyls;
-        if (*p < '0' || *p > '9') return FALSE;
-        while (*p >= '0' && *p <= '9') val = val * 10 + (UQUAD)(*p++ - '0');
-        bytes = val;
-        if      (*p == 'K' || *p == 'k') { bytes *= 1024UL; p++; }
-        else if (*p == 'M' || *p == 'm') { bytes *= 1024UL * 1024UL; p++; }
-        else if (*p == 'G' || *p == 'g') { bytes *= 1024UL * 1024UL * 1024UL; p++; }
-        if (*p != '\0') return FALSE;        /* trailing junk */
-        if (heads == 0 || sectors == 0) return FALSE;
-        cyls = (ULONG)(bytes / ((UQUAD)heads * sectors * 512UL));
-        if (cyls == 0) return FALSE;
-        *out = low + cyls - 1;
-        return TRUE;
-    }
-    return parse_dec_strict(s, out);
+    return Arg_HighCyl(s, low, hi_cyl, heads, sectors, out);
 }
 
 /* parse_size_bytes - accept a bare number or n[KMG] suffix as a byte count.
  * Returns 0 on failure (since 0-byte images are also invalid). */
 static UQUAD parse_size_bytes(const char *s)
 {
-    UQUAD val = 0;
-    if (!s || *s < '0' || *s > '9') return 0;
-    while (*s >= '0' && *s <= '9') val = val * 10 + (UQUAD)(*s++ - '0');
-    if      (*s == 'K' || *s == 'k') { val *= 1024UL; s++; }
-    else if (*s == 'M' || *s == 'm') { val *= 1024UL * 1024UL; s++; }
-    else if (*s == 'G' || *s == 'g') { val *= 1024UL * 1024UL * 1024UL; s++; }
-    /* Anything left over ("1.5G", "4OM", "10MB") is a typo, not a size: the
-       callers treat 0 as "bad size" rather than act on the digits alone. */
-    if (*s) return 0;
-    return val;
+    UQUAD val;
+    /* Junk ("1.5G", "4OM", "10MB") or a number too large for 64 bits: the
+       callers treat 0 as "bad size" rather than act on part of it. */
+    return Arg_SizeBytes(s, &val) ? val : 0;
 }
 
 /* valid_block_size - TRUE for a power of two in [512, 32768].
@@ -855,12 +917,37 @@ static LONG do_addpart(ULONG ln, char **tok, UWORD ntok)
 
     /* TYPE (optional) */
     v = kwarg(tok, ntok, "TYPE");
-    if (v && !parse_dostype(v, &dostype))
-        { sc_err(ln, GS(MSG_SCR_ADDPART_BAD_TYPE)); return RETURN_ERROR; }
+    if (v && !Arg_DosType(v, &dostype)) {
+        DP_SNPRINTF(s_msg, GS(MSG_ARG_TYPE_FMT), v);
+        sc_err(ln, s_msg); return RETURN_ERROR;
+    }
 
     /* BOOTPRI (optional) - implies BOOTABLE */
     v = kwarg(tok, ntok, "BOOTPRI");
-    if (v) { bootpri = strtol(v, NULL, 10); bootable = TRUE; }
+    if (v) {
+        if (!Arg_Range(v, -128, 127, &bootpri)) {
+            DP_SNPRINTF(s_msg, GS(MSG_ARG_RANGE_FMT), "BOOTPRI", -128L, 127L, v);
+            sc_err(ln, s_msg); return RETURN_ERROR;
+        }
+        bootable = TRUE;
+    }
+
+    /* DELDIR / FNSIZE (optional): checked here, before the partition is
+       added; applied further down */
+    v = kwarg(tok, ntok, "DELDIR");
+    if (v) {
+        LONG n;
+        if (!Arg_Range(v, 0, 32, &n)) {
+            DP_SNPRINTF(s_msg, GS(MSG_ARG_RANGE_FMT), "DELDIR", 0L, 32L, v);
+            sc_err(ln, s_msg); return RETURN_ERROR;
+        }
+    }
+    v = kwarg(tok, ntok, "FNSIZE");
+    if (v) {
+        LONG n;
+        if (!Arg_Range(v, 30, 107, &n))
+            { sc_err(ln, GS(MSG_SCR_FNSIZE_RANGE)); return RETURN_ERROR; }
+    }
 
     /* BOOTABLE flag (optional) - can also be set independently */
     if (has_flag(tok, ntok, "BOOTABLE")) bootable = TRUE;
@@ -871,7 +958,7 @@ static LONG do_addpart(ULONG ln, char **tok, UWORD ntok)
     /* BLOCKSIZE (optional) - filesystem block size; defaults to 512 */
     v = kwarg(tok, ntok, "BLOCKSIZE");
     if (v) {
-        blocksize = strtoul(v, NULL, 10);
+        if (!parse_dec_strict(v, &blocksize)) blocksize = 0;
         if (!valid_block_size(blocksize))
             { sc_err(ln, GS(MSG_SCR_ADDPART_BAD_BLKSIZE)); return RETURN_ERROR; }
     }
@@ -990,11 +1077,12 @@ static LONG do_addpart(ULONG ln, char **tok, UWORD ntok)
         sc_warn(ln, GS(MSG_SCR_SAFE_NEEDS_VOLNAME));
 
     /* DELDIR (optional) - PFS3 only: deldir blocks to enable after the
-       quick-format (needs VOLNAME; silently capped at 32). */
+       quick-format (needs VOLNAME; 0-32, checked above). */
     v = kwarg(tok, ntok, "DELDIR");
-    if (v && v[0]) {
-        ULONG n = strtoul(v, NULL, 10);
-        pi->deldir_blocks = (UBYTE)(n > 32 ? 32 : n);
+    if (v) {
+        LONG n = 0;
+        Arg_Range(v, 0, 32, &n);        /* validated above */
+        pi->deldir_blocks = (UBYTE)n;
         if (!pi->want_format)
             sc_warn(ln, GS(MSG_SCR_DELDIR_NEEDS_VOLNAME));
     }
@@ -1002,10 +1090,9 @@ static LONG do_addpart(ULONG ln, char **tok, UWORD ntok)
     /* FNSIZE (optional) - PFS3 only: maximum filename size to format with,
        30-107 (default 107; needs VOLNAME). */
     v = kwarg(tok, ntok, "FNSIZE");
-    if (v && v[0]) {
-        ULONG n = strtoul(v, NULL, 10);
-        if (n < 30 || n > 107)
-            { sc_err(ln, GS(MSG_SCR_FNSIZE_RANGE)); return RETURN_ERROR; }
+    if (v) {
+        LONG n = 0;
+        Arg_Range(v, 30, 107, &n);      /* validated above */
         pi->fnsize = (UBYTE)n;
         if (!pi->want_format)
             sc_warn(ln, GS(MSG_SCR_FNSIZE_NEEDS_VOLNAME));
@@ -1808,27 +1895,31 @@ static LONG do_addfs(ULONG ln, char **tok, UWORD ntok)
 
     /* TYPE (required) */
     v = kwarg(tok, ntok, "TYPE");
-    if (!v || !parse_dostype(v, &dostype))
+    if (!v)
         { sc_err(ln, GS(MSG_SCR_ADDFS_NEED_TYPE)); return RETURN_ERROR; }
+    if (!Arg_DosType(v, &dostype)) {
+        DP_SNPRINTF(s_msg, GS(MSG_ARG_TYPE_FMT), v);
+        sc_err(ln, s_msg); return RETURN_ERROR;
+    }
 
     /* VERSION (optional) */
     v = kwarg(tok, ntok, "VERSION");
-    if (v) {
-        if      (v[0] == '0' && (v[1] == 'x' || v[1] == 'X'))
-            version = strtoul(v + 2, NULL, 16);
-        else if (v[0] == '$')
-            version = strtoul(v + 1, NULL, 16);
-        else
-            version = strtoul(v, NULL, 10);
+    if (v && !Arg_Version(v, &version)) {
+        DP_SNPRINTF(s_msg, GS(MSG_ARG_VERSION_FMT), v);
+        sc_err(ln, s_msg); return RETURN_ERROR;
     }
 
-    /* STACKSIZE (optional) */
+    /* STACKSIZE (optional).  A 0 stack would stop the filesystem handler
+       from starting, and a mistyped one must not quietly become the
+       default. */
     v = kwarg(tok, ntok, "STACKSIZE");
     if (v) {
-        ULONG ss;
-        /* Ignore a non-numeric or zero STACKSIZE: a 0 stack would stop the
-           filesystem handler from starting.  Keep the safe 4096 default. */
-        if (parse_dec_strict(v, &ss) && ss > 0) stack_size = ss;
+        LONG ss;
+        if (!Arg_Range(v, 1, 0x7FFFFFFFL, &ss)) {
+            DP_SNPRINTF(s_msg, GS(MSG_ARG_RANGE_FMT), "STACKSIZE", 1L, 0x7FFFFFFFL, v);
+            sc_err(ln, s_msg); return RETURN_ERROR;
+        }
+        stack_size = (ULONG)ss;
     }
 
     fi = &s_st->rdb.filesystems[s_st->rdb.num_fs];
@@ -2016,20 +2107,21 @@ static LONG do_grow(ULONG ln, char **tok, UWORD ntok)
         new_hi = gap_max;
     } else {
         UQUAD bytes = parse_size_bytes(sizestr);
-        ULONG add_cyls;
+        UQUAD add_cyls;                 /* 64 bit: never cut to 32 and wrapped */
         if (bytes == 0) {
             DP_SNPRINTF(s_msg, GS(MSG_SCR_GROW_BAD_SIZE_FMT), sizestr);
             sc_puts(s_msg);
             return RETURN_ERROR;
         }
-        add_cyls = (ULONG)(bytes / ((UQUAD)blks_cyl * 512UL));
+        add_cyls = bytes / ((UQUAD)blks_cyl * 512UL);
         if (add_cyls == 0) {
             DP_SNPRINTF(s_msg, GS(MSG_SCR_GROW_BAD_SIZE_FMT), sizestr);
             sc_puts(s_msg);
             return RETURN_ERROR;
         }
-        new_hi = old_hi + add_cyls;
-        if (new_hi > gap_max) {
+        if (add_cyls <= (UQUAD)(gap_max - old_hi)) {
+            new_hi = old_hi + (ULONG)add_cyls;
+        } else {
             /* Requested more than there is - clamp to the maximum. */
             new_hi = gap_max;
             FormatSize((UQUAD)(new_hi - old_hi) * blks_cyl * 512UL, szbuf);
@@ -2274,18 +2366,23 @@ static LONG do_shrink(ULONG ln, char **tok, UWORD ntok)
             return RETURN_ERROR;
         }
         if (relative) {
-            ULONG rem_cyls = (ULONG)(bytes / cylbytes);
+            UQUAD rem_cyls = bytes / cylbytes;      /* 64 bit: no truncation */
             if (rem_cyls == 0) {
                 DP_SNPRINTF(s_msg, GS(MSG_SHR_BAD_SIZE_FMT), sizestr);
                 sc_puts(s_msg);
                 return RETURN_ERROR;
             }
-            new_hi = (rem_cyls < old_hi - pi->low_cyl) ? old_hi - rem_cyls
-                                                       : min_high;
+            new_hi = (rem_cyls < (UQUAD)(old_hi - pi->low_cyl))
+                     ? old_hi - (ULONG)rem_cyls : min_high;
         } else {
-            ULONG new_ncyl = (ULONG)((bytes + cylbytes - 1) / cylbytes);
+            UQUAD new_ncyl = bytes / cylbytes + ((bytes % cylbytes) ? 1 : 0);
             if (new_ncyl == 0) new_ncyl = 1;
-            new_hi = pi->low_cyl + new_ncyl - 1;
+            /* a target at or above the present size (also one too large
+               for 32 bits) is not a shrink */
+            if (new_ncyl > (UQUAD)(old_hi - pi->low_cyl))
+                new_hi = old_hi;
+            else
+                new_hi = pi->low_cyl + (ULONG)new_ncyl - 1;
             if (new_hi >= old_hi) {
                 DP_SNPRINTF(s_msg, GS(MSG_SHR_NOT_SMALLER_FMT),
                         pi->drive_name);

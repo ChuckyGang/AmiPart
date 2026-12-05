@@ -1009,6 +1009,14 @@ def group_pcparts(d):
 # Group: bad input is refused before anything is written
 # =====================================================================
 
+def has_block(path, tag, name=None):
+    """Block number of the first <tag> block (PART: with that name), or None."""
+    try:
+        return find_block(path, tag, name)[0]
+    except RuntimeError:
+        return None
+
+
 def cli_in(d, img, args, stdin_text):
     """Like cli() but with text on standard input (answers to Y/N)."""
     p = subprocess.run([CLI, "IMAGE=" + img] + args.split(), cwd=d,
@@ -1355,6 +1363,155 @@ def group_badinput(d):
               p.returncode != 0 and "(Y/N)" in p.stdout and data(t) == before,
               p.stdout[-400:])
     attempt("badinput: DRYRUN", e_dryrun)
+
+    # ---- F: TYPE, numbers and sizes are parsed strictly ----------------
+    def f_args():
+        def blank():
+            if os.path.exists(t):
+                os.remove(t)
+            rc, out = script(d, ["CREATE FILE t.hdf SIZE=20M", "INIT NEW", "WRITE"])
+            if rc != 0:
+                raise RuntimeError(out[-300:])
+
+        def both(words):
+            """ADDPART with <words> by CLI and by script: (ok, dostype) each."""
+            res = []
+            for how in ("cli", "script"):
+                blank()
+                if how == "cli":
+                    rc, out = cli(d, "t.hdf", "ADDPART NAME=DH0 LOW=START HIGH=END "
+                                  + words + " FORCE")
+                else:
+                    rc, out = script(d, ["OPEN FILE:t.hdf 0",
+                                         "ADDPART NAME=DH0 LOW=START HIGH=END " + words,
+                                         "WRITE"])
+                blk = has_block(t, b"PART", "DH0")
+                dt = None
+                if blk is not None:
+                    dt = part_env(t, "DH0")["dostype"]
+                res.append((rc == 0 and blk is not None, dt, out))
+            return res
+
+        good = [("TYPE=pfs3", 0x50465303), ("TYPE=PFS3", 0x50465303),
+                ("TYPE=dos1", 0x444F5301), ("TYPE=Sfs0", 0x53465300),
+                ("TYPE=pds3", 0x50445303), ("TYPE=0x444F5307", 0x444F5307),
+                ("TYPE=$50465303", 0x50465303), ("TYPE=0x4c4e5800", 0x4C4E5800),
+                ("BOOTPRI=-128", 0x444F5303), ("BOOTPRI=127", 0x444F5303),
+                ("BLOCKSIZE=1024", 0x444F5303)]
+        for words, want in good:
+            r = both(words)
+            check("ADDPART %s: accepted by CLI and script, DosType 0x%08X" % (words, want),
+                  all(ok and dt == want for ok, dt, _ in r),
+                  " | ".join("%s %s" % (ok, dt) for ok, dt, _ in r))
+        bad = ["TYPE=0xZZ", "TYPE=0x", "TYPE=0x4446", "TYPE=0x444F53030", "TYPE=$12G45678",
+               "TYPE=XYZ1", "TYPE=DOSX", "TYPE=DOS", "TYPE=DOS33",
+               "BOOTPRI=abc", "BOOTPRI=5x", "BOOTPRI=128", "BOOTPRI=-129",
+               "BOOTPRI=99999999999999999999", "BLOCKSIZE=1024x", "BLOCKSIZE=1000",
+               "BLOCKSIZE=4294967808", "VOLNAME=A DELDIR=33", "VOLNAME=A DELDIR=2x",
+               "VOLNAME=A DELDIR=-1", "VOLNAME=A FNSIZE=29", "VOLNAME=A FNSIZE=108",
+               "VOLNAME=A FNSIZE=64abc", "VOLNAME=A FNSIZE=4294967360"]
+        for words in bad:
+            r = both(words)
+            check("ADDPART %s: refused by CLI and script, no partition" % words,
+                  all(not ok and dt is None for ok, dt, _ in r),
+                  " | ".join("%s %s %s" % (ok, dt, o[-120:]) for ok, dt, o in r))
+        # LOW / HIGH sizes do not wrap or truncate
+        for words in ("LOW=START HIGH=+99999999999999999999G",
+                      "LOW=START HIGH=+18446744073709551616",
+                      "LOW=START HIGH=+17179869184G",
+                      "LOW=18446744073709551617 HIGH=END",
+                      "LOW=4294967297 HIGH=END",
+                      "LOW=9007199254740992K HIGH=END",
+                      "LOW=START HIGH=4294967296"):
+            blank()
+            rc1, out1 = cli(d, "t.hdf", "ADDPART NAME=DH0 " + words + " FORCE")
+            n1 = has_block(t, b"PART", "DH0")
+            blank()
+            rc2, out2 = script(d, ["OPEN FILE:t.hdf 0", "ADDPART NAME=DH0 " + words, "WRITE"])
+            n2 = has_block(t, b"PART", "DH0")
+            check("ADDPART %s: refused by CLI and script" % words,
+                  rc1 != 0 and rc2 != 0 and n1 is None and n2 is None,
+                  out1[-150:] + " | " + out2[-150:])
+        # ADDFS numbers
+        with open(os.path.join(d, "fs.bin"), "wb") as f:
+            f.write(struct.pack(">IIIII", 0x3F3, 0, 1, 0, 0) + struct.pack(">I", 1)
+                    + struct.pack(">III", 0x3E9, 1, 0x4E754E75) + struct.pack(">I", 0x3F2))
+        for words in ("TYPE=0xZZ", "TYPE=pfs", "TYPE=PFS3 VERSION=0xZZ",
+                      "TYPE=PFS3 VERSION=0x123456789", "TYPE=PFS3 VERSION=19.4",
+                      "TYPE=PFS3 STACKSIZE=0", "TYPE=PFS3 STACKSIZE=4k",
+                      "TYPE=PFS3 STACKSIZE=99999999999"):
+            blank()
+            before = data(t)
+            rc1, out1 = cli(d, "t.hdf", "ADDFS FILE=fs.bin " + words + " FORCE")
+            a1 = data(t) == before
+            rc2, out2 = script(d, ["OPEN FILE:t.hdf 0", "ADDFS FILE=fs.bin " + words, "WRITE"])
+            check("ADDFS %s: refused by CLI and script, nothing written" % words,
+                  rc1 != 0 and rc2 != 0 and a1 and data(t) == before,
+                  out1[-150:] + " | " + out2[-150:])
+        blank()
+        rc1, out1 = cli(d, "t.hdf", "ADDFS FILE=fs.bin TYPE=pfs3 VERSION=0x00130004 STACKSIZE=8192 FORCE")
+        b1 = has_block(t, b"FSHD")
+        blank()
+        rc2, out2 = script(d, ["OPEN FILE:t.hdf 0",
+                               "ADDFS FILE=fs.bin TYPE=pfs3 VERSION=0x00130004 STACKSIZE=8192",
+                               "WRITE"])
+        b2 = has_block(t, b"FSHD")
+        ok = rc1 == 0 and rc2 == 0 and b1 is not None and b2 is not None
+        if ok:
+            raw = data(t)[b2 * 512:(b2 + 1) * 512]
+            ok = (struct.unpack_from(">I", raw, 32)[0] == 0x50465303
+                  and struct.unpack_from(">I", raw, 36)[0] == 0x00130004)
+        check("ADDFS TYPE=pfs3 VERSION=0x00130004: PFS\\3 and the version in the FSHD",
+              ok, out1[-150:] + " | " + out2[-150:])
+        # unit number that does not fit 32 bits
+        p = subprocess.run([CLI, "DEV=nosuch.device:4294967296", "INFO"], cwd=d,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        check("CLI DEV=nosuch.device:4294967296: unit refused, not wrapped to 0",
+              p.returncode != 0 and "unit 0" not in p.stdout, p.stdout[-200:])
+    attempt("badinput: TYPE and numbers", f_args)
+
+    def f_resize():
+        # GROW / SHRINK sizes that would be cut to 32 bits
+        def two():
+            if os.path.exists(t):
+                os.remove(t)
+            rc, out = script(d, ["CREATE FILE t.hdf SIZE=40M", "INIT NEW",
+                                 "ADDPART NAME=DH0 LOW=START HIGH=+10M TYPE=DOS3 VOLNAME=A",
+                                 "WRITE"])
+            if rc != 0:
+                raise RuntimeError(out[-300:])
+        cyl = 16 * 63 * 512
+        two()
+        lo0, hi0 = part_cyls(t, "DH0")
+        for size in (str(cyl * (2 ** 32 - 1)), str(cyl * (2 ** 32 - 5)),
+                     "99999999999999999999G", "18446744073709551616"):
+            for how in ("cli", "script"):
+                two()
+                if how == "cli":
+                    rc, out = cli(d, "t.hdf", "GROW DH0 %s FORCE" % size)
+                else:
+                    rc, out = script(d, ["OPEN FILE:t.hdf 0", "GROW DH0 " + size])
+                lo, hi = part_cyls(t, "DH0")
+                check("%s GROW DH0 %s: never ends below the old end" % (how, size[:24]),
+                      lo == lo0 and hi >= hi0 and (rc == 0) == (hi > hi0),
+                      "rc=%d %d-%d (was %d-%d) %s" % (rc, lo, hi, lo0, hi0, out[-200:]))
+        for size in ("-" + str(cyl * (2 ** 32 + 2)), str(cyl * (2 ** 32 + 3)),
+                     "-99999999999999999999G"):
+            for how in ("cli", "script"):
+                two()
+                before = data(t)
+                if how == "cli":
+                    rc, out = cli(d, "t.hdf", "SHRINK=DH0 SIZE=%s FORCE" % size)
+                else:
+                    rc, out = script(d, ["OPEN FILE:t.hdf 0", "SHRINK DH0 " + size])
+                lo, hi = part_cyls(t, "DH0")
+                # a relative amount larger than the partition means "to the
+                # minimum" (documented); a target above the size is no shrink;
+                # neither may act on the number cut to 32 bits (2 or 3 cyls)
+                check("%s SHRINK DH0 %s: not acted on as a 32-bit remainder" % (how, size[:24]),
+                      lo == lo0 and hi not in (hi0 - 2, lo0 + 2),
+                      "rc=%d %d-%d (was %d-%d) %s" % (rc, lo, hi, lo0, hi0, out[-200:]))
+    attempt("badinput: GROW / SHRINK sizes", f_resize)
 
 
 def main():

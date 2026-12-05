@@ -5180,3 +5180,12 @@ MSG_SCR_WORD_TWICE_FMT
 MSG_CLI_DRYRUN_NEEDS_SCRIPT
 DRYRUN only works together with SCRIPT=<file>. Nothing was done.\n
 ;
+MSG_ARG_TYPE_FMT
+TYPE "%s" is not valid. Use DOS0-DOS9, PFS0-PFS9, PDS0-PDS9, SFS0-SFS9, AFS0-AFS9, or 0x and 8 hex digits (0x444F5303).
+;
+MSG_ARG_RANGE_FMT
+%s must be a whole number from %ld to %ld, not "%s".
+;
+MSG_ARG_VERSION_FMT
+VERSION "%s" is not valid. Use 0x and 1 to 8 hex digits (0x00130004), or a decimal number.
+;

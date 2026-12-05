@@ -1678,8 +1678,11 @@
 #define MSG_SCR_UNKNOWN_WORD_FMT     1672
 #define MSG_SCR_WORD_TWICE_FMT       1673
 #define MSG_CLI_DRYRUN_NEEDS_SCRIPT  1674
+#define MSG_ARG_TYPE_FMT             1675
+#define MSG_ARG_RANGE_FMT            1676
+#define MSG_ARG_VERSION_FMT          1677
 
-#define MSG_COUNT 1675
+#define MSG_COUNT 1678
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3366,5 +3369,8 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1672 MSG_SCR_UNKNOWN_WORD_FMT */ "Unknown word \"%s\" for %s.",
     /* 1673 MSG_SCR_WORD_TWICE_FMT */ "\"%s\" is given twice.",
     /* 1674 MSG_CLI_DRYRUN_NEEDS_SCRIPT */ "DRYRUN only works together with SCRIPT=<file>. Nothing was done.\n",
+    /* 1675 MSG_ARG_TYPE_FMT */ "TYPE \"%s\" is not valid. Use DOS0-DOS9, PFS0-PFS9, PDS0-PDS9, SFS0-SFS9, AFS0-AFS9, or 0x and 8 hex digits (0x444F5303).",
+    /* 1676 MSG_ARG_RANGE_FMT */ "%s must be a whole number from %ld to %ld, not \"%s\".",
+    /* 1677 MSG_ARG_VERSION_FMT */ "VERSION \"%s\" is not valid. Use 0x and 1 to 8 hex digits (0x00130004), or a decimal number.",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */
