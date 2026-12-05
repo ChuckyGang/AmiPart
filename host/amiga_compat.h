@@ -60,6 +60,9 @@ typedef intptr_t SIPTR;
 #define MODE_NEWFILE   1006
 #define MODE_READWRITE 1004
 #define OFFSET_BEGINNING (-1)
+#ifndef ERROR_SEEK_ERROR
+#define ERROR_SEEK_ERROR 219   /* dos/dos.h */
+#endif
 #define OFFSET_CURRENT   0
 #define OFFSET_END       1
 
