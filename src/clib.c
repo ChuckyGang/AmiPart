@@ -141,6 +141,10 @@ static int do_fmt(char *buf, size_t size, const char *fmt, va_list ap)
         int is_long = 0;
         if (*f == 'l') { is_long = 1; f++; }
 
+        /* a format ending in '%' (or in a half-written "%-5l"): stop at
+           the terminator instead of stepping over it and reading on */
+        if (*f == '\0') { PUT('%'); break; }
+
         char spec = *f++;
 
         if (spec == '%') { PUT('%'); continue; }

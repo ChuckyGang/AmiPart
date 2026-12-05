@@ -24,6 +24,8 @@ struct ClearPlan {
                          /* dir sit inside the zeroed area (data loss)  */
     BOOL  tail_uncertain;/* GPT on a driver without READ CAPACITY: the  */
                          /* size is cylinder-rounded, backup may be missed */
+    BOOL  tail_over;     /* GPT on a disk of more than 2^32-1 blocks: the */
+                         /* backup is out of reach and is not erased      */
 };
 
 /* Work out what to zero.  rdb/mbr may be NULL or invalid (then only the

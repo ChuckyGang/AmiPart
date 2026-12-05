@@ -1717,6 +1717,46 @@ def group_badinput(d):
         check("ADDPART PFS3 DELDIR=2 on 7072 sectors still formats", rc == 0, out[-300:])
     attempt("badinput: PFS3 format reserved blocks", j_pfs)
 
+    # ---- K: more than 2^32-1 blocks (sparse image, 2 TB + 512 MB) ------
+    def k_over2tb():
+        z = os.path.join(d, "big.hdf")
+        nblk = (1 << 32) + 0x100000
+        spot = (0x100000 - 33) * 512          # where a 32-bit total puts the tail
+        mark = b"\xA5" * (33 * 512)
+        try:
+            with open(z, "wb") as f:
+                f.truncate(nblk * 512)
+                b = bytearray(512)
+                b[446 + 4] = 0xEE
+                b[510] = 0x55
+                b[511] = 0xAA
+                f.write(b)
+                f.seek(spot)
+                f.write(mark)
+        except OSError as e:
+            print("SKIP  over-2TB tests (no sparse file here: %s)" % e)
+            if os.path.exists(z):
+                os.remove(z)
+            return
+        try:
+            rc, out = cli(d, "big.hdf", "CLEARRDB FORCE")
+            with open(z, "rb") as f:
+                f.seek(spot)
+                kept = f.read(len(mark)) == mark
+                f.seek(0)
+                head = f.read(512)
+            check("CLEARRDB on a GPT disk over 2 TB: head cleared, no blocks zeroed "
+                  "at the 32-bit-truncated end, and it says the backup GPT stays",
+                  rc == 0 and kept and head == bytes(512) and "NOT erased" in out,
+                  "rc=%d kept=%s %s" % (rc, kept, out[-300:]))
+            for words in ("BADBLOCKS", "RESCUE"):
+                rc, out = cli(d, "big.hdf", words)
+                check("%s on a disk over 2 TB: refused, not a partial scan called complete" % words,
+                      rc == 10 and "2 TB" in out, "rc=%d %s" % (rc, out[-300:]))
+        finally:
+            os.remove(z)
+    attempt("badinput: disks over 2 TB", k_over2tb)
+
 
 def main():
     if not os.path.exists(CLI):

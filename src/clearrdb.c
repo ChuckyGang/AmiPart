@@ -40,7 +40,12 @@ void ClearRDB_Plan(struct BlockDev *bd, const struct RDBInfo *rdb,
                    const struct MBRInfo *mbr, struct ClearPlan *plan)
 {
     ULONG bs    = (bd && bd->block_size) ? bd->block_size : 512;
-    ULONG total = (bd) ? (ULONG)(bd->total_bytes / bs) : 0;
+    UQUAD total64 = (bd) ? bd->total_bytes / bs : 0;
+    /* block numbers are 32 bits here: past that the end of the disk cannot
+       be addressed, and a truncated total would point the tail wipe into
+       the middle of the disk */
+    BOOL  over  = (BOOL)(total64 > 0xFFFFFFFFULL);
+    ULONG total = over ? 0xFFFFFFFFUL : (ULONG)total64;
     ULONG head  = RDB_SCAN_LIMIT;
 
     memset(plan, 0, sizeof(*plan));
@@ -70,7 +75,11 @@ void ClearRDB_Plan(struct BlockDev *bd, const struct RDBInfo *rdb,
         plan->tail_uncertain = (BOOL)(bd && bd->backend == BD_DEVICE &&
                                       bd->rc_total_blocks == 0);
         if (head < CLEARRDB_GPT_BLOCKS) head = CLEARRDB_GPT_BLOCKS;
-        if (total > CLEARRDB_GPT_TAIL + CLEARRDB_GPT_BLOCKS) {
+        if (over) {
+            /* backup GPT out of reach: say so, wipe nothing there */
+            plan->tail_uncertain = FALSE;
+            plan->tail_over      = TRUE;
+        } else if (total > CLEARRDB_GPT_TAIL + CLEARRDB_GPT_BLOCKS) {
             plan->tail_start  = total - CLEARRDB_GPT_TAIL;
             plan->tail_blocks = CLEARRDB_GPT_TAIL;
         }

@@ -1685,8 +1685,10 @@
 #define MSG_ADDFS_REPLACING_FMT      1679
 #define MSG_ADDFS_KEEP_CODE          1680
 #define MSG_NF_PFS_TOO_SMALL_FMT     1681
+#define MSG_CLR_TAIL_2TB_NOTE        1682
+#define MSG_CLI_CLEARRDB_TAIL_2TB    1683
 
-#define MSG_COUNT 1682
+#define MSG_COUNT 1684
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3380,5 +3382,7 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1679 MSG_ADDFS_REPLACING_FMT */ "Replacing the existing filesystem entry for %s.\n",
     /* 1680 MSG_ADDFS_KEEP_CODE */ "No FILE given: the handler code already in the RDB is kept.\n",
     /* 1681 MSG_NF_PFS_TOO_SMALL_FMT */ "PFS3: partition too small for the internal formatter (%lu reserved blocks needed, %lu there). Use fewer DELDIR blocks or a larger partition.",
+    /* 1682 MSG_CLR_TAIL_2TB_NOTE */ "\n\nThe disk is larger than 2 TB: the backup GPT at\nits end is out of reach and is NOT erased.\nRemove it on a PC afterwards.",
+    /* 1683 MSG_CLI_CLEARRDB_TAIL_2TB */ "CLEARRDB: disk larger than 2 TB - the backup GPT at its end is out of\nreach and is NOT erased; remove it on a PC afterwards.\n",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

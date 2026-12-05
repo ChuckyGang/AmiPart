@@ -5201,3 +5201,9 @@ No FILE given: the handler code already in the RDB is kept.\n
 MSG_NF_PFS_TOO_SMALL_FMT
 PFS3: partition too small for the internal formatter (%lu reserved blocks needed, %lu there). Use fewer DELDIR blocks or a larger partition.
 ;
+MSG_CLR_TAIL_2TB_NOTE
+\n\nThe disk is larger than 2 TB: the backup GPT at\nits end is out of reach and is NOT erased.\nRemove it on a PC afterwards.
+;
+MSG_CLI_CLEARRDB_TAIL_2TB
+CLEARRDB: disk larger than 2 TB - the backup GPT at its end is out of\nreach and is NOT erased; remove it on a PC afterwards.\n
+;

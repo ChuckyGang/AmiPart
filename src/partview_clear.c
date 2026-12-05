@@ -56,8 +56,9 @@ BOOL offer_clear_rdb(struct Window *win, struct BlockDev *bd,
 
     DP_SNPRINTF(body, GS(MSG_CLR_WARN_BODY_FMT), bd->devname,
                 (unsigned long)bd->unit, (unsigned long)(plan.head_blocks - 1),
-                plan.gpt ? (plan.tail_uncertain ? GS(MSG_CLR_TAIL_NOTE)
-                                                : GS(MSG_CLR_GPT_NOTE)) : "",
+                plan.gpt ? (plan.tail_over ? GS(MSG_CLR_TAIL_2TB_NOTE)
+                            : plan.tail_uncertain ? GS(MSG_CLR_TAIL_NOTE)
+                                                  : GS(MSG_CLR_GPT_NOTE)) : "",
                 plan.superfloppy ? GS(MSG_CLR_SUPERFLOPPY_NOTE) : "");
     es.es_TextFormat = (UBYTE *)"%s";
     es.es_GadgetFormat = (UBYTE *)GS(MSG_IMG_CONTINUE_CANCEL);

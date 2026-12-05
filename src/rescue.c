@@ -871,8 +871,13 @@ BOOL Rescue_Scan(struct BlockDev *bd, BOOL deep,
         strncpy(err, GS(MSG_RS_ERR_512), 95); err[95] = '\0';
         return FALSE;
     }
-    total = (bd->total_bytes / 512 > 0xFFFFFFFFULL)
-          ? 0xFFFFFFFFUL : (ULONG)(bd->total_bytes / 512);
+    if (bd->total_bytes / 512 > 0xFFFFFFFFULL) {
+        /* scanning the first 2 TB and reporting it as the whole disk would
+           be a wrong answer: refuse */
+        strncpy(err, GS(MSG_IC_OVER_2TB), 95); err[95] = '\0';
+        return FALSE;
+    }
+    total = (ULONG)(bd->total_bytes / 512);
     if (total == 0) {
         strncpy(err, GS(MSG_CLI_BBSCAN_NO_SIZE), 95); err[95] = '\0';
         return FALSE;

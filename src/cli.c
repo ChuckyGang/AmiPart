@@ -839,6 +839,7 @@ static LONG cmd_clearrdb(const char *devname, ULONG unit, BOOL force)
     cli_puts(outbuf);
     if (plan.superfloppy)    cli_puts(GS(MSG_CLI_CLEARRDB_SUPERFLOPPY));
     if (plan.tail_uncertain) cli_puts(GS(MSG_CLI_CLEARRDB_TAIL_NOTE));
+    if (plan.tail_over)      cli_puts(GS(MSG_CLI_CLEARRDB_TAIL_2TB));
 
     if (!ask_yn(GS(MSG_CLI_CLEARRDB_CONFIRM), force)) {
         cli_puts(GS(MSG_CLI_ABORTED_NO_CHANGES));
@@ -3527,6 +3528,13 @@ static LONG cmd_badblock(const char *devname, ULONG unit)
     bd = cli_open_target(devname, unit);
     if (!bd) return RETURN_ERROR;
 
+    if (bd->block_size > 0 &&
+        bd->total_bytes / bd->block_size > 0xFFFFFFFFULL) {
+        /* a truncated count would scan part of the disk and call it all */
+        cli_puts(GS(MSG_IC_OVER_2TB)); cli_puts("\n");
+        BlockDev_Close(bd);
+        return RETURN_ERROR;
+    }
     total = (bd->block_size > 0)
           ? (ULONG)(bd->total_bytes / bd->block_size) : 0;
     if (total == 0) {

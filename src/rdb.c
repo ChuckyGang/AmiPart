@@ -650,6 +650,20 @@ static BOOL rd_cmdread(struct BlockDev *bd, ULONG blocknum, void *buf)
     return DoIO((struct IORequest *)&bd->iotd) == 0;
 }
 
+#ifndef AMIPART_HOST
+/* Byte offset of a block run in an image file.  dos.library Seek takes a
+   LONG: a run that does not lie wholly below 2 GB is refused instead of
+   wrapping round to another place in the file. */
+static BOOL file_off(const struct BlockDev *bd, ULONG start, ULONG count,
+                     LONG *off)
+{
+    UQUAD end = ((UQUAD)start + count) * bd->block_size;
+    if (end > 0x7FFFFFFFULL) return FALSE;
+    *off = (LONG)(start * bd->block_size);
+    return TRUE;
+}
+#endif
+
 BOOL BlockDev_ReadBlock(struct BlockDev *bd, ULONG blocknum, void *buf)
 {
     /* File backend: dos.library Seek + Read.
@@ -660,7 +674,8 @@ BOOL BlockDev_ReadBlock(struct BlockDev *bd, ULONG blocknum, void *buf)
         return HostFilePRead(bd->fh, buf, bd->block_size,
                              (UQUAD)blocknum * bd->block_size) == (LONG)bd->block_size;
 #else
-        LONG off = (LONG)(blocknum * bd->block_size);
+        LONG off;
+        if (!file_off(bd, blocknum, 1, &off)) return FALSE;
         if (Seek(bd->fh, off, OFFSET_BEGINNING) < 0) return FALSE;
         return (Read(bd->fh, buf, bd->block_size) == (LONG)bd->block_size);
 #endif
@@ -756,7 +771,11 @@ BOOL BlockDev_WriteBlock(struct BlockDev *bd, ULONG blocknum, const void *buf)
         }
         return TRUE;
 #else
-        LONG off = (LONG)(blocknum * bd->block_size);
+        LONG off;
+        if (!file_off(bd, blocknum, 1, &off)) {
+            bd->last_io_err = (BYTE)ERROR_SEEK_ERROR;
+            return FALSE;
+        }
         if (Seek(bd->fh, off, OFFSET_BEGINNING) < 0) {
             bd->last_io_err = (BYTE)IoErr();
             return FALSE;
@@ -880,7 +899,8 @@ BOOL BlockDev_ReadBlocks(struct BlockDev *bd, ULONG start, ULONG count, void *bu
         return HostFilePRead(bd->fh, buf, count * bd->block_size,
                              (UQUAD)start * bd->block_size) == (LONG)(count * bd->block_size);
 #else
-        LONG off = (LONG)(start * bd->block_size);
+        LONG off;
+        if (!file_off(bd, start, count, &off)) return FALSE;
         if (Seek(bd->fh, off, OFFSET_BEGINNING) < 0) return FALSE;
         return Read(bd->fh, buf, (LONG)(count * bd->block_size)) == (LONG)(count * bd->block_size);
 #endif
@@ -907,7 +927,10 @@ BOOL BlockDev_WriteBlocks(struct BlockDev *bd, ULONG start, ULONG count, const v
         }
         return TRUE;
 #else
-        LONG off = (LONG)(start * bd->block_size);
+        LONG off;
+        if (!file_off(bd, start, count, &off)) {
+            bd->last_io_err = (BYTE)ERROR_SEEK_ERROR; return FALSE;
+        }
         if (Seek(bd->fh, off, OFFSET_BEGINNING) < 0) { bd->last_io_err = (BYTE)IoErr(); return FALSE; }
         if (Write(bd->fh, (APTR)buf, (LONG)(count * bd->block_size)) != (LONG)(count * bd->block_size)) {
             bd->last_io_err = (BYTE)IoErr(); return FALSE;

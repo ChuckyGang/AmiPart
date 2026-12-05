@@ -2756,6 +2756,7 @@ static LONG do_clearrdb(ULONG ln)
     ClearRDB_Plan(s_st->bd, s_st->rdb_ready ? &s_st->rdb : NULL, &s_st->s_mbr, &plan);
     if (plan.superfloppy)    sc_puts(GS(MSG_CLI_CLEARRDB_SUPERFLOPPY));
     if (plan.tail_uncertain) sc_puts(GS(MSG_CLI_CLEARRDB_TAIL_NOTE));
+    if (plan.tail_over)      sc_puts(GS(MSG_CLI_CLEARRDB_TAIL_2TB));
 
     if (s_st->dryrun) {
         snprintf(s_msg, sizeof(s_msg), GS(MSG_SCR_CLEARRDB_DRYRUN_FMT),
