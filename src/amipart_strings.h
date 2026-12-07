@@ -1757,8 +1757,11 @@
 #define MSG_MBRUNSHARE_CONFIRM_FMT   1751
 #define MSG_INFO_MIRROR_NOTE_FMT     1752
 #define MSG_INFO_MIRROR_PENDING      1753
+#define MSG_MBR_RESIZE_TITLE         1754
+#define MSG_MBR_RESIZE_WARN_FMT      1755
+#define MSG_MBR_RESIZE_GADGETS       1756
 
-#define MSG_COUNT 1754
+#define MSG_COUNT 1757
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -1985,7 +1988,7 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 212 MSG_PV_INFO_LINE1 */ "Device: %s/%lu    Size: %s",
     /* 213 MSG_PV_INFO_GEOMETRY_FMT */ "Geometry: %lu x %lu x %lu  (CYL x HD x SEC)",
     /* 214 MSG_PV_INFO_GEOM_UNKNOWN */ "Geometry: unknown",
-    /* 215 MSG_PV_INFO_RDB_FMT */ "RDB: %u partition%s         Free: %s",
+    /* 215 MSG_PV_INFO_RDB_FMT */ "RDB: %u partition%s      Free: %s",
     /* 216 MSG_PV_INFO_RDB_NOTFOUND */ "RDB: Not found",
     /* 217 MSG_PV_MENU_ABOUT */ "About...",
     /* 218 MSG_PV_MENU_ADVANCED */ "Advanced",
@@ -3524,5 +3527,8 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1751 MSG_MBRUNSHARE_CONFIRM_FMT */ "Take %s out of the PC partition table (MBR)?",
     /* 1752 MSG_INFO_MIRROR_NOTE_FMT */ "      also listed in the PC partition table (MBR)%s\n",
     /* 1753 MSG_INFO_MIRROR_PENDING */ " - not written yet",
+    /* 1754 MSG_MBR_RESIZE_TITLE */ "Resize PC Partition",
+    /* 1755 MSG_MBR_RESIZE_WARN_FMT */ "Resize %s (%s) from %s to %s?\n\nOnly the entry in the PC partition table (MBR) is changed.\nThe filesystem inside is NOT resized: the data in this\npartition WILL BE LOST and it must be formatted again.\n\nThe partition table is written to disk immediately.",
+    /* 1756 MSG_MBR_RESIZE_GADGETS */ "Resize|Cancel",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

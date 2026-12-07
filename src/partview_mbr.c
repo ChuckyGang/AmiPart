@@ -758,6 +758,133 @@ void offer_add_mbr_part(struct Window *win, struct BlockDev *bd,
 }
 
 /* ------------------------------------------------------------------ */
+/* Resizing a PC partition                                              */
+/*                                                                      */
+/* Only the table entry changes; AmiPart has no PC filesystem resizer,  */
+/* so the filesystem inside no longer fits its partition.  Every path   */
+/* that changes the blocks of an existing entry asks first.             */
+/* ------------------------------------------------------------------ */
+
+static BOOL mbr_confirm_resize(struct Window *win, const struct MBRPart *mp,
+                               UBYTE slot, ULONG new_size)
+{
+    static char body[512];
+    struct EasyStruct es;
+    char tname[16], name[8], sz1[20], sz2[20];
+
+    MBR_TypeName(mp->type, tname);
+    snprintf(name, sizeof(name), "MBR%u", (unsigned)slot + 1);
+    FormatSize((UQUAD)mp->lba_size * 512UL, sz1);
+    FormatSize((UQUAD)new_size * 512UL, sz2);
+    DP_SNPRINTF(body, GS(MSG_MBR_RESIZE_WARN_FMT), name, tname, sz1, sz2);
+
+    es.es_StructSize   = sizeof(es);
+    es.es_Flags        = 0;
+    es.es_Title        = (UBYTE *)GS(MSG_MBR_RESIZE_TITLE);
+    es.es_TextFormat   = (UBYTE *)"%s";
+    es.es_GadgetFormat = (UBYTE *)GS(MSG_MBR_RESIZE_GADGETS);
+    return (BOOL)(EasyRequest(win, &es, NULL, (IPTR)body) == 1);
+}
+
+BOOL pv_mbr_resize_bounds(const struct BlockDev *bd, const struct MBRInfo *mbr,
+                          const struct RDBInfo *rdb, UBYTE slot,
+                          ULONG *lo_out, ULONG *hi_out, ULONG *max_out)
+{
+    const struct MBRPart *mp;
+    ULONG heads, sectors, lo, hi, max, last;
+    UWORD i;
+
+    if (!mbr || !mbr->valid || slot >= MBR_MAX_PARTS) return FALSE;
+    if (!rdb || !rdb->valid || rdb->heads == 0 || rdb->sectors == 0) return FALSE;
+    mp = &mbr->parts[slot];
+    if (!mp->present || mp->mirror || mp->lba_size == 0) return FALSE;
+
+    heads = rdb->heads; sectors = rdb->sectors;
+    lo = MBR_LBAToCyl(mp->lba_start, heads, sectors);
+    MBR_PartCyls(mp, (UQUAD)heads * sectors, NULL, &hi, NULL);
+    if (hi < lo) return FALSE;
+
+    /* the end of the disk: the RDB's cylinder count and the device itself */
+    max = (rdb->cylinders > 0) ? rdb->cylinders - 1 : rdb->hi_cyl;
+    if (bd && bd->total_bytes >= 512) {
+        last = MBR_LastCyl(heads, sectors, bd->total_bytes / 512);
+        if (last < max) max = last;
+    }
+    /* the next partition above, Amiga or PC */
+    for (i = 0; i < rdb->num_parts; i++) {
+        ULONG plo, phi;
+        RDB_PartRdbCyls(rdb, &rdb->parts[i], &plo, &phi);
+        if (plo > hi && plo - 1 < max) max = plo - 1;
+    }
+    for (i = 0; i < MBR_MAX_PARTS; i++) {
+        ULONG olo;
+        if (i == slot || !mbr->parts[i].present || mbr->parts[i].mirror) continue;
+        olo = MBR_LBAToCyl(mbr->parts[i].lba_start, heads, sectors);
+        if (olo > hi && olo - 1 < max) max = olo - 1;
+    }
+    if (max < hi) max = hi;          /* already past a limit: shrink only */
+    /* the entry must still fit in 32 bits */
+    while (max > hi && MBR_RangePastEnd(max, heads, sectors, 0)) max--;
+
+    if (lo_out)  *lo_out  = lo;
+    if (hi_out)  *hi_out  = hi;
+    if (max_out) *max_out = max;
+    return TRUE;
+}
+
+ULONG pv_mbr_size_for_hi(const struct MBRPart *mp, const struct RDBInfo *rdb,
+                         ULONG new_hi)
+{
+    return MBR_CylToLBA(new_hi + 1, rdb->heads, rdb->sectors) - mp->lba_start;
+}
+
+BOOL offer_resize_mbr_part(struct Window *win, struct BlockDev *bd,
+                           struct MBRInfo *mbr, const struct RDBInfo *rdb,
+                           UBYTE slot, ULONG new_hi)
+{
+    struct EasyStruct es;
+    struct MBRPart backup;
+    ULONG lo, hi, max, new_size;
+
+    if (!pv_mbr_resize_bounds(bd, mbr, rdb, slot, &lo, &hi, &max)) return FALSE;
+    if (new_hi == hi || new_hi < lo || new_hi > max) return FALSE;
+
+    es.es_StructSize   = sizeof(es);
+    es.es_Flags        = 0;
+    es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+
+    /* block 0 is written here and now - not over a table still to be written */
+    if (rdb->mbr_init_pending) {
+        es.es_Title      = (UBYTE *)AMIPART_VERTITLE;
+        es.es_TextFormat = (UBYTE *)GS(MSG_PV_WRITE_FIRST_BODY);
+        EasyRequest(win, &es, NULL);
+        return FALSE;
+    }
+    /* growing: the added cylinders must be free (same rules as Add/Edit) */
+    if (new_hi > hi && MBR_RangeConflicts(hi + 1, new_hi, rdb, mbr, slot)) {
+        es.es_Title      = (UBYTE *)AMIPART_VERTITLE;
+        es.es_TextFormat = (UBYTE *)GS(MSG_MBR_OVERLAP);
+        EasyRequest(win, &es, NULL);
+        return FALSE;
+    }
+
+    new_size = pv_mbr_size_for_hi(&mbr->parts[slot], rdb, new_hi);
+    if (new_size == 0) return FALSE;
+    if (!mbr_confirm_resize(win, &mbr->parts[slot], slot, new_size)) return FALSE;
+
+    backup = mbr->parts[slot];
+    mbr->parts[slot].lba_size = new_size;
+    if (!MBR_Write(bd, mbr)) {
+        mbr->parts[slot] = backup;
+        es.es_Title      = (UBYTE *)GS(MSG_ERROR_TITLE);
+        es.es_TextFormat = (UBYTE *)GS(MSG_MBR_WRITE_FAIL);
+        EasyRequest(win, &es, NULL);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/* ------------------------------------------------------------------ */
 /* offer_edit_mbr_part                                                  */
 /* ------------------------------------------------------------------ */
 
@@ -793,6 +920,12 @@ void offer_edit_mbr_part(struct Window *win, struct BlockDev *bd,
             result.lba_size  = backup.lba_size;
         }
     }
+
+    /* Another start or size: the filesystem inside does not follow. */
+    if ((result.lba_start != backup.lba_start ||
+         result.lba_size  != backup.lba_size) &&
+        !mbr_confirm_resize(win, &backup, slot, result.lba_size))
+        return;
 
     snprintf(result.name, sizeof(result.name), "MBR%u", slot + 1);
     mbr->parts[slot] = result;

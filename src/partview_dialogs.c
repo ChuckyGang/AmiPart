@@ -48,6 +48,19 @@ static const struct { const char *name; ULONG dostype; } builtin_fs[] = {
 };
 #define NUM_BUILTIN_FS 6
 
+/* PC partition types offered for a NEW partition on a disk that has a PC
+   partition table (MBR) beside the RDB.  Such a partition is an ordinary
+   RDB partition - so the Amiga side knows its blocks are taken - that is
+   also listed in the PC table on the same blocks (PartInfo.mbr_mirror);
+   both tables are written by Write.  Nothing is formatted. */
+static const struct { const char *name; ULONG dostype; UBYTE mbrtype; } pc_fs[] = {
+    { "FAT32 (PC)",      0x46415401UL, MBRT_FAT32LBA },   /* FAT\1 */
+    { "FAT16 (PC)",      0x46415401UL, MBRT_FAT16    },
+    { "Linux (PC)",      0x4C4E5800UL, MBRT_LINUX    },   /* LNX\0 */
+    { "Linux Swap (PC)", 0x53575000UL, MBRT_LINSWAP  },   /* SWP\0 */
+};
+#define NUM_PC_FS 4
+
 /* Returns a human-readable filesystem name: built-in friendly name if known,
    otherwise falls back to FormatDosType (e.g. "PFS\3").  buf >= 16 bytes. */
 void FriendlyDosType(ULONG dostype, char *buf)
@@ -665,11 +678,13 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
     BOOL            re_new       = (BOOL)(!is_new && pi->is_new);
 
     /* Dynamic filesystem list: built-ins + whatever is in the RDB FSHD list */
-#define MAX_DLG_FS (NUM_BUILTIN_FS + MAX_FILESYSTEMS + 1)
+#define MAX_DLG_FS (NUM_BUILTIN_FS + MAX_FILESYSTEMS + 1 + NUM_PC_FS)
     char       dlg_fs_names[MAX_DLG_FS][16];
     const char *dlg_fs_labels[MAX_DLG_FS + 1];
     ULONG       dlg_fs_dostypes[MAX_DLG_FS];
+    UBYTE       dlg_fs_mbrtype[MAX_DLG_FS];   /* != 0: a PC type (pc_fs[]) */
     UWORD       dlg_num_fs = 0;
+    UWORD       dlg_num_amiga_fs;             /* entries before the PC types */
     {
         UWORD bi, fi, k;
         /* Built-in filesystems */
@@ -734,10 +749,28 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                 dlg_num_fs++;
             }
         }
+        for (k = 0; k < dlg_num_fs; k++) dlg_fs_mbrtype[k] = 0;
+        dlg_num_amiga_fs = dlg_num_fs;
+        /* PC types: a new partition, and a PC table to list it in (block 0
+           free for it: the RDB starts at block 1 or later) */
+        if ((is_new || pi->is_new) && rdb->rdb_block_lo >= 1 &&
+            pv_mbr() && pv_mbr()->valid) {
+            for (k = 0; k < NUM_PC_FS && dlg_num_fs < MAX_DLG_FS; k++) {
+                dlg_fs_labels[dlg_num_fs]   = pc_fs[k].name;
+                dlg_fs_dostypes[dlg_num_fs] = pc_fs[k].dostype;
+                dlg_fs_mbrtype[dlg_num_fs]  = pc_fs[k].mbrtype;
+                dlg_num_fs++;
+            }
+        }
         dlg_fs_labels[dlg_num_fs] = NULL;
-        /* Find index matching current dos_type */
+        /* Find index matching current dos_type - for a partition added as a
+           PC type and edited again before Write, its PC entry */
         for (k = 0; k < dlg_num_fs; k++)
             if (dlg_fs_dostypes[k] == pi->dos_type) { cur_fs = k; break; }
+        if (pi->is_new && pi->mbr_mirror == PART_MBR_NEW && pi->mbr_type)
+            for (k = dlg_num_amiga_fs; k < dlg_num_fs; k++)
+                if (dlg_fs_dostypes[k] == pi->dos_type &&
+                    dlg_fs_mbrtype[k]  == pi->mbr_type) { cur_fs = k; break; }
     }
     {
         /* "Block Size" in the dialog is the FFS LOGICAL block size, i.e.
@@ -1136,6 +1169,17 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                             st[0].ti_Data = (ULONG)!FN_ENABLED(cur_fs);
                             GT_SetGadgetAttrsA(fnsize_gad, win, NULL, st);
                         }
+                        /* a PC type is never formatted here */
+                        if (volname_gad) {
+                            struct TagItem st[] = { { GA_Disabled, 0 },
+                                                    { TAG_DONE, 0 } };
+                            st[0].ti_Data = (ULONG)(dlg_fs_mbrtype[cur_fs] != 0);
+                            GT_SetGadgetAttrsA(volname_gad, win, NULL, st);
+                            if (noformat_gad)
+                                GT_SetGadgetAttrsA(noformat_gad, win, NULL, st);
+                            /* ...and has no Amiga device name (named on OK) */
+                            GT_SetGadgetAttrsA(name_gad, win, NULL, st);
+                        }
                         break;
                     case PDLG_STARTCYL:
                     case PDLG_ENDCYL:
@@ -1173,6 +1217,33 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                             char *nb = (char *)nsi->Buffer;
                             UWORD nl = (UWORD)strlen(nb), q;
                             BOOL  bad;
+                            /* A PC type gets no Amiga device name: it is
+                               called MBR<n> like the other PC partitions
+                               (the RDB entry needs a name, and a unique one).
+                               Kept if it already has such a name. */
+                            if (is_new && dlg_fs_mbrtype[cur_fs] &&
+                                !(pi->mbr_mirror == PART_MBR_NEW &&
+                                  pi->drive_name[0] == 'M' && pi->drive_name[1] == 'B' &&
+                                  pi->drive_name[2] == 'R' &&
+                                  strcmp(nb, pi->drive_name) == 0)) {
+                                const struct MBRInfo *pm = pv_mbr();
+                                UWORD n;
+                                for (n = 1; n < 100; n++) {
+                                    BOOL used = FALSE;
+                                    char cand[8];
+                                    snprintf(cand, sizeof(cand), "MBR%u", (unsigned)n);
+                                    for (q = 0; q < rdb->num_parts; q++)
+                                        if (&rdb->parts[q] != pi &&
+                                            strcmp(rdb->parts[q].drive_name, cand) == 0)
+                                            used = TRUE;
+                                    if (pm && pm->valid && n <= MBR_MAX_PARTS &&
+                                        pm->parts[n - 1].present &&
+                                        !pm->parts[n - 1].mirror)
+                                        used = TRUE;
+                                    if (!used) { strcpy(nb, cand); break; }
+                                }
+                                nl = (UWORD)strlen(nb);
+                            }
                             while (nl > 0 && nb[nl - 1] == ':') nb[--nl] = '\0';
                             bad = (nl == 0);
                             for (q = 0; q < rdb->num_parts && !bad; q++) {
@@ -1441,6 +1512,30 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                                 if (pd_num((const char *)((struct StringInfo *)
                                         fnsize_gad->SpecialInfo)->Buffer, &fv))
                                     pi->fnsize = (UBYTE)fv;
+                            }
+                        }
+                        /* PC type: also listed in the PC partition table
+                           (Write picks a free entry).  Not formatted, not
+                           bootable; mounted by the Amiga only when a
+                           filesystem for its DosType is known here -
+                           otherwise the RDB entry just reserves the blocks. */
+                        if (is_new) {
+                            if (dlg_fs_mbrtype[cur_fs]) {
+                                BOOL  have_fs = FALSE;
+                                UWORD q;
+                                for (q = 0; q < dlg_num_amiga_fs; q++)
+                                    if (dlg_fs_dostypes[q] == pi->dos_type)
+                                        have_fs = TRUE;
+                                pi->mbr_mirror  = PART_MBR_NEW;
+                                pi->mbr_type    = dlg_fs_mbrtype[cur_fs];
+                                pi->want_format = 0;
+                                pi->volume_name[0] = '\0';
+                                pi->deldir_blocks  = 0;
+                                pi->flags &= ~1UL;               /* not bootable */
+                                if (!have_fs) pi->flags |= 2UL;  /* PBFF_NOMOUNT */
+                            } else if (pi->mbr_mirror == PART_MBR_NEW) {
+                                pi->mbr_mirror = 0;   /* changed back to an Amiga type */
+                                pi->mbr_type   = 0;
                             }
                         }
                         if (destructive) need_reboot = TRUE;

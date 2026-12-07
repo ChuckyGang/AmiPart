@@ -678,7 +678,7 @@ MSG_PV_INFO_GEOM_UNKNOWN
 Geometry: unknown
 ;
 MSG_PV_INFO_RDB_FMT
-RDB: %u partition%s         Free: %s
+RDB: %u partition%s      Free: %s
 ;
 MSG_PV_INFO_RDB_NOTFOUND
 RDB: Not found
@@ -5416,4 +5416,13 @@ MSG_INFO_MIRROR_NOTE_FMT
 ;
 MSG_INFO_MIRROR_PENDING
  - not written yet
+;
+MSG_MBR_RESIZE_TITLE
+Resize PC Partition
+;
+MSG_MBR_RESIZE_WARN_FMT
+Resize %s (%s) from %s to %s?\n\nOnly the entry in the PC partition table (MBR) is changed.\nThe filesystem inside is NOT resized: the data in this\npartition WILL BE LOST and it must be formatted again.\n\nThe partition table is written to disk immediately.
+;
+MSG_MBR_RESIZE_GADGETS
+Resize|Cancel
 ;

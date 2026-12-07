@@ -312,7 +312,11 @@ def main():
               and same(os.path.join(d, "t.hdf"), os.path.join(d, "c.hdf")),
               out[-900:] + info[-300:])
         check("shared partition: one row, tagged, no MBR row of its own",
-              "+MBR" in out and "MBR1" not in out.split("Write partition table")[-1],
+              # a FAT partition in both tables: PC type name and "MBR" in
+              # the boot column instead of "FAT\1 ... -128 +MBR"
+              "FAT16" in out.split("Write partition table")[-1]
+              and out.split("Write partition table")[-1].count("MBR\n") >= 1
+              and "MBR1" not in out.split("Write partition table")[-1],
               out[-900:])
         shutil.copy(os.path.join(d, "t.hdf"), os.path.join(d, "s.hdf"))
         rc, out = gui(d, open_image("t.hdf") + [

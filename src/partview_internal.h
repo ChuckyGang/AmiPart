@@ -179,6 +179,23 @@ void  offer_edit_mbr_part(struct Window *win, struct BlockDev *bd,
                           struct MBRInfo *mbr, const struct RDBInfo *rdb,
                           UBYTE slot);
 
+/* Resize an existing MBR partition by its end (the map drag).
+   pv_mbr_resize_bounds: the cylinders the entry in slot uses now and the
+   highest cylinder its end may be moved to (next partition / end of disk);
+   FALSE when the entry cannot be resized here (empty, shared with an Amiga
+   partition, no geometry).  pv_mbr_size_for_hi: its size in blocks when it
+   ends with cylinder new_hi (the start is kept exactly).
+   offer_resize_mbr_part: warn that the data inside is lost, then write
+   block 0; TRUE = written. */
+BOOL  pv_mbr_resize_bounds(const struct BlockDev *bd, const struct MBRInfo *mbr,
+                           const struct RDBInfo *rdb, UBYTE slot,
+                           ULONG *lo_out, ULONG *hi_out, ULONG *max_out);
+ULONG pv_mbr_size_for_hi (const struct MBRPart *mp, const struct RDBInfo *rdb,
+                           ULONG new_hi);
+BOOL  offer_resize_mbr_part(struct Window *win, struct BlockDev *bd,
+                           struct MBRInfo *mbr, const struct RDBInfo *rdb,
+                           UBYTE slot, ULONG new_hi);
+
 /* partview_clear.c - Advanced > Clear RDB and MBR...  TRUE = disk written. */
 BOOL  offer_clear_rdb(struct Window *win, struct BlockDev *bd,
                       const struct RDBInfo *rdb, const struct MBRInfo *mbr);

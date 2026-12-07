@@ -206,6 +206,14 @@ static UWORD s_unmount_count;
 static struct MBRInfo *s_mbr;
 const struct MBRInfo *pv_mbr(void) { return s_mbr; }
 
+/* An Amiga (RDB) partition that is really a PC one: listed in the PC
+   partition table too, with a filesystem that is not an Amiga one (FAT,
+   Linux...).  Shown the way PC partitions are. */
+static BOOL pv_part_is_pc(const struct PartInfo *pi)
+{
+    return (BOOL)(pi->mbr_mirror && MBR_MirrorTypeOK(MBRT_FAT32, pi->dos_type));
+}
+
 /* Disk map zoom: visible cylinder window (see mapview.h).  s_view_span 0 =
    whole disk.  Kept in cylinders so it survives window resizes. */
 static ULONG s_view_lo;
@@ -358,7 +366,8 @@ static ULONG lv_render(void)
         bytes  = (UQUAD)mp->lba_size * 512UL;
 
         /* Drive name: "MBR1".."MBR4" */
-        LV_TEXT(LVCOL_DRIVE, mp->name, strlen(mp->name));
+        /* right-aligned: not an Amiga device name */
+        LV_RIGHT(LVCOL_DRIVE, mp->name, strlen(mp->name));
 
         DP_SNPRINTF(tmp, "%lu", (unsigned long)lo_cyl);
         LV_RIGHT(LVCOL_LOCYL, tmp, strlen(tmp));
@@ -384,7 +393,9 @@ static ULONG lv_render(void)
             UWORD len = (UWORD)strlen(nm);
             UWORD cw  = lv_cols[LVCOL_DRIVE].w;
             while (len > 0 && (UWORD)TextLength(rp, nm, len) > cw) len--;
-            LV_TEXT(LVCOL_DRIVE, nm, len);
+            /* a PC partition's MBR<n>: right-aligned like the PC-only rows */
+            if (pv_part_is_pc(pi)) { LV_RIGHT(LVCOL_DRIVE, nm, len); }
+            else                   { LV_TEXT(LVCOL_DRIVE, nm, len); }
         }
 
         /* Lo Cyl */
@@ -399,6 +410,10 @@ static ULONG lv_render(void)
         {
             char dt[16];
             FriendlyDosType(pi->dos_type, dt);
+            /* a PC partition in both tables: what a PC calls it */
+            if (pv_part_is_pc(pi))
+                MBR_TypeName(pi->mbr_type ? pi->mbr_type
+                                          : MBR_DefaultType(lv_rdb, pi), dt);
             LV_TEXT(LVCOL_FS, dt, strlen(dt));
         }
 
@@ -419,6 +434,9 @@ static ULONG lv_render(void)
         DP_SNPRINTF(tmp, "%s%ld%s", (pi->flags & 1) ? "* " : "", (long)pi->boot_pri,
                     /* also listed in the PC partition table */
                     pi->mbr_mirror ? GS(MSG_PV_MIRROR_TAG) : "");
+        /* A PC partition: no boot priority to show, and "-128 +MBR" does
+           not fit the column - just say where else it is listed. */
+        if (pv_part_is_pc(pi)) DP_SNPRINTF(tmp, "%s", "MBR");
         LV_TEXT(LVCOL_BOOT, tmp, strlen(tmp));
     }
 
@@ -595,16 +613,28 @@ static void build_part_list(struct RDBInfo *rdb, WORD sel)
             FriendlyDosType(pi->dos_type, dt);
             FormatSize(bytes, sz);
             DP_SNPRINTF(boot, "%s%ld", (pi->flags & 1) ? "*" : "", (long)pi->boot_pri);
+            /* A PC partition (FAT, Linux...) listed in both tables: show
+               what a PC calls it, and "MBR" where the boot priority would
+               be - that means nothing here, and the +MBR tag after it does
+               not fit in the row. */
+            if (pv_part_is_pc(pi)) {
+                MBR_TypeName(pi->mbr_type ? pi->mbr_type
+                                          : MBR_DefaultType(rdb, pi), dt);
+                DP_SNPRINTF(boot, "%s", "MBR");
+            }
 
             snprintf(part_strs[n], sizeof(part_strs[n]),
-                    "%c %-7s %9lu %9lu  %-12s  %9s   %4s%s",
+                    pv_part_is_pc(pi)
+                        ? "%c %7s %9lu %9lu  %-12s  %9s   %4s%s"
+                        : "%c %-7s %9lu %9lu  %-12s  %9s   %4s%s",
                     ((WORD)n == sel && gui_gt_v39()) ? '>' : ' ',
                     nm,
                     (unsigned long)pi->low_cyl,
                     (unsigned long)pi->high_cyl,
                     dt, sz, boot,
                     /* also listed in the PC partition table */
-                    pi->mbr_mirror ? GS(MSG_PV_MIRROR_TAG) : "");
+                    (pi->mbr_mirror && !pv_part_is_pc(pi))
+                        ? GS(MSG_PV_MIRROR_TAG) : "");
 
             part_is_mbr[n]    = FALSE;
             part_mbr_slot[n]  = 0;
@@ -639,7 +669,7 @@ static void build_part_list(struct RDBInfo *rdb, WORD sel)
             /* kept although it lies on an Amiga partition: keep saying so.
                The same partition in both tables is marked as shared. */
             snprintf(part_strs[n], sizeof(part_strs[n]),
-                    "%c %-7s %9lu %9lu  %-12s  %9s   %s%s",
+                    "%c %7s %9lu %9lu  %-12s  %9s   %s%s",
                     ((WORD)n == sel && gui_gt_v39()) ? '>' : ' ',
                     mp->name,
                     (unsigned long)lo_cyl,
@@ -1195,6 +1225,16 @@ static void draw_map(struct Window *win, struct RDBInfo *rdb, WORD sel,
             SetAPen(rp, pen);
             SetDrMd(rp, JAM2);
             RectFill(rp, px1, my, px2-1, my+(WORD)mh-1);
+            /* a PC partition: hatched like the PC-only ones below */
+            if (pv_part_is_pc(pi)) {
+                WORD yy;
+                SetAPen(rp, (bg_pen >= 0) ? bg_pen : 0);
+                SetDrMd(rp, JAM1);
+                for (yy = my; yy <= my+(WORD)mh-1; yy += 2) {
+                    Move(rp, px1, yy);
+                    Draw(rp, px2-1, yy);
+                }
+            }
 
             /* Border */
             SetAPen(rp, s_border_pen);
@@ -1218,8 +1258,17 @@ static void draw_map(struct Window *win, struct RDBInfo *rdb, WORD sel,
                 WORD  txw    = rp->TxWidth ? (WORD)rp->TxWidth : 8;
                 WORD  max_c  = (pw - 4) / txw;
                 char  *nm    = pi->drive_name[0] ? pi->drive_name : GS(MSG_PV_NONE);
-                UWORD nlen   = strlen(nm);
+                char  pctn[12];
+                UWORD nlen;
                 WORD  block_top; /* top of two-line text block */
+
+                /* a PC partition: its type, like the PC-only bars */
+                if (pv_part_is_pc(pi)) {
+                    MBR_TypeName(pi->mbr_type ? pi->mbr_type
+                                              : MBR_DefaultType(rdb, pi), pctn);
+                    nm = pctn;
+                }
+                nlen = strlen(nm);
 
                 FormatSize(bytes2, sz);
                 slen = strlen(sz);
@@ -1390,6 +1439,20 @@ static void draw_drag_info(struct Window *win, const struct RDBInfo *rdb,
     draw_axis_strip(win, rdb, bx, by, bw, bh, info, TRUE);
 }
 
+/* The same line while the end of a PC (MBR) partition is dragged. */
+static void draw_mbr_drag_info(struct Window *win, const struct RDBInfo *rdb,
+                               UBYTE slot, ULONG lo, ULONG hi,
+                               WORD bx, WORD by, UWORD bw, UWORD bh)
+{
+    char info[64], name[8], sz[16];
+
+    snprintf(name, sizeof(name), "MBR%u", (unsigned)slot + 1);
+    FormatSize((UQUAD)s_mbr->parts[slot].lba_size * 512UL, sz);
+    snprintf(info, sizeof(info), GS(MSG_PV_DRAG_INFO_FMT),
+             name, (unsigned long)lo, (unsigned long)hi, sz);
+    draw_axis_strip(win, rdb, bx, by, bw, bh, info, TRUE);
+}
+
 /* ------------------------------------------------------------------ */
 /* New-partition drag overlay - drawn on top of the map during drag    */
 /* ------------------------------------------------------------------ */
@@ -1539,6 +1602,21 @@ static void draw_info(struct Window *win, const char *devname, ULONG unit,
         for (fi = 0; fi < rdb->num_parts; fi++) {
             ULONG used = rdb->parts[fi].high_cyl - rdb->parts[fi].low_cyl + 1;
             if (free_cyls >= used) free_cyls -= used;
+        }
+        /* PC-only partitions use cylinders too */
+        if (s_mbr && s_mbr->valid && rdb->heads > 0 && rdb->sectors > 0) {
+            for (fi = 0; fi < MBR_MAX_PARTS; fi++) {
+                ULONG mlo, mhi, used;
+                if (!s_mbr->parts[fi].present || s_mbr->parts[fi].mirror ||
+                    s_mbr->parts[fi].lba_size == 0) continue;
+                MBR_PartCyls(&s_mbr->parts[fi],
+                             (UQUAD)rdb->heads * rdb->sectors, &mlo, &mhi, NULL);
+                if (mlo < rdb->lo_cyl) mlo = rdb->lo_cyl;
+                if (mhi > rdb->hi_cyl) mhi = rdb->hi_cyl;
+                if (mhi < mlo) continue;
+                used = mhi - mlo + 1;
+                if (free_cyls >= used) free_cyls -= used;
+            }
         }
         { ULONG bsz = (rdb->blk_size > 0) ? rdb->blk_size : 512;
           FormatSize((UQUAD)free_cyls * rdb->heads * rdb->sectors * bsz, fsz); }
@@ -1938,6 +2016,22 @@ static int map_click_zone(const struct RDBInfo *rdb, const struct MapView *v,
     if (d_right <= ezone) return MAPZONE_RESIZE;
     if (d_left  <= ezone) return MAPZONE_LEFT;
     return MAPZONE_MOVE;
+}
+
+/* TRUE when the pointer is on the resize handle of the PC partition bar
+   lo..hi: the same right-edge zone an Amiga partition has. */
+static BOOL mbr_resize_zone(const struct MapView *v, ULONG lo, ULONG hi,
+                            WORD mouse_x)
+{
+    LONG lx_p    = MapView_X(v, lo);
+    LONG rx_p    = MapView_X(v, hi + 1);
+    LONG vis_l   = lx_p < v->mx ? v->mx : lx_p;
+    LONG vis_r   = rx_p > v->mx + (LONG)v->mw ? v->mx + (LONG)v->mw : rx_p;
+    LONG d_right = (rx_p - 1) - (LONG)mouse_x;
+    LONG ezone   = (vis_r - vis_l) / 8;
+    if (d_right < 0) d_right = 0;
+    if (ezone < DRAG_TOL) ezone = DRAG_TOL;
+    return (BOOL)(d_right <= ezone);
 }
 
 /* ------------------------------------------------------------------ */
@@ -3039,6 +3133,34 @@ static void pv_adopt_mbr(struct BlockDev *bd, const struct RDBInfo *rdb,
    in block 0's partition table as well, on the same blocks - or taken out
    again.  Only the table in memory changes; Write puts both on the disk and
    keeps them in step from then on.  TRUE = the table changed. */
+/* The partition just appended to rdb was added as a PC type (Add dialog):
+   check now that the PC table can take it - a free entry, no PC partition
+   on its blocks - rather than at Write.  FALSE: refused, said so, and the
+   partition taken out again. */
+static BOOL pv_new_pc_part_ok(struct Window *win, struct BlockDev *bd,
+                              struct RDBInfo *rdb)
+{
+    static char body[300];
+    char   why[200];
+    struct EasyStruct es;
+    struct PartInfo *pi;
+
+    if (!rdb || rdb->num_parts == 0) return TRUE;
+    pi = &rdb->parts[rdb->num_parts - 1];
+    if (pi->mbr_mirror != PART_MBR_NEW) return TRUE;
+    if (RDB_MirrorCheck(bd, rdb, why, sizeof(why))) return TRUE;
+
+    rdb->num_parts--;
+    DP_SNPRINTF(body, GS(MSG_PV_MIRROR_REFUSED_FMT), why);
+    es.es_StructSize   = sizeof(es);
+    es.es_Flags        = 0;
+    es.es_Title        = (UBYTE *)GS(MSG_PV_MIRROR_TITLE);
+    es.es_TextFormat   = (UBYTE *)"%s";
+    es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+    EasyRequest(win, &es, NULL, (IPTR)body);
+    return FALSE;
+}
+
 static BOOL pv_toggle_mbr_share(struct Window *win, struct BlockDev *bd,
                                 struct RDBInfo *rdb, WORD sel)
 {
@@ -3322,6 +3444,17 @@ BOOL partview_run(const char *devname, ULONG unit)
     ULONG drag_new_hi    = 0;
     ULONG drag_new_min   = 0;   /* free-space left boundary */
     ULONG drag_new_max   = 0;   /* free-space right boundary */
+
+    /* PC (MBR) partition end drag.  The entry in s_mbr follows the pointer
+       (lba_size) so the map shows it; the old size comes back on release
+       and the change is made by offer_resize_mbr_part() after its warning. */
+    WORD  drag_mbr_slot      = -1;  /* 0-3, -1 = not dragging */
+    ULONG drag_mbr_lo        = 0;   /* its first cylinder (fixed) */
+    ULONG drag_mbr_orig_hi   = 0;
+    ULONG drag_mbr_cur_hi    = 0;
+    ULONG drag_mbr_max_hi    = 0;
+    ULONG drag_mbr_orig_size = 0;   /* lba_size before the drag */
+    WORD  drag_mbr_anchor_x  = 0;
 
     /* Layout coordinates filled in below */
     WORD  ix = 0, iy = 0;  UWORD iw = 0;           /* info section  */
@@ -3935,11 +4068,18 @@ BOOL partview_run(const char *devname, ULONG unit)
                                 else if (zone == MAPZONE_LEFT) left_dlg_part = blk_in;
                                 else                           move_blk      = blk_in;
                             } else {
-                                /* Outside any RDB partition - check RDB edge then MBR bar */
-                                WORD ee = 0;
-                                WORD ep = hit_test_edge(rdb, &v2, mouse_x, &ee);
-                                if (ep >= 0 && ee == 1) resize_part = ep;
-                                else mbr_blk = hit_test_mbr_partition(rdb, &v2, mouse_x);
+                                /* Outside any RDB partition.  A PC (MBR) partition's
+                                   bar is that partition's, right up to its edges: a
+                                   click just inside it must never grab the edge of
+                                   the Amiga partition next to it (that started a
+                                   shrink of the neighbour).  Only free space next to
+                                   an Amiga partition's right edge is a resize handle. */
+                                mbr_blk = hit_test_mbr_partition(rdb, &v2, mouse_x);
+                                if (mbr_blk < 0) {
+                                    WORD ee = 0;
+                                    WORD ep = hit_test_edge(rdb, &v2, mouse_x, &ee);
+                                    if (ep >= 0 && ee == 1) resize_part = ep;
+                                }
                             }
 
                             if (resize_part >= 0) {
@@ -4060,10 +4200,27 @@ BOOL partview_run(const char *devname, ULONG unit)
                                     drag_move_anchor_cyl = rdb->parts[blk].low_cyl;
                                 }
                             } else if (mbr_blk >= 0 && s_mbr && s_mbr->valid) {
-                                /* Click inside an MBR partition bar: select + double-click to edit */
+                                /* Click inside an MBR partition bar: select; near its
+                                   right edge start a resize drag, else double-click
+                                   to edit */
+                                ULONG mlo = 0, mhi = 0, mmax = 0;
+                                UBYTE mslot = part_mbr_slot[mbr_blk];
                                 sel = mbr_blk;
                                 refresh_listview(win, lv_gad, rdb, sel);
                                 draw_map(win, rdb, sel, bx, by, bw, bh);
+                                if (pv_mbr_resize_bounds(bd, s_mbr, rdb, mslot,
+                                                         &mlo, &mhi, &mmax) &&
+                                    mbr_resize_zone(&v2, mlo, mhi, mouse_x)) {
+                                    drag_mbr_slot      = (WORD)mslot;
+                                    drag_mbr_lo        = mlo;
+                                    drag_mbr_orig_hi   = mhi;
+                                    drag_mbr_cur_hi    = mhi;
+                                    drag_mbr_max_hi    = mmax;
+                                    drag_mbr_orig_size = s_mbr->parts[mslot].lba_size;
+                                    drag_mbr_anchor_x  = mouse_x;
+                                    dbl_mbr_idx = -1;
+                                    dbl_part    = -1;
+                                } else
                                 if (mbr_blk == dbl_mbr_idx &&
                                     DoubleClick(dbl_mbr_sec, dbl_mbr_mic, ev_sec, ev_mic)) {
                                     dbl_mbr_idx = -1;
@@ -4081,10 +4238,15 @@ BOOL partview_run(const char *devname, ULONG unit)
                                     dbl_part    = -1;
                                 }
                             } else if (rdb->num_parts < MAX_PARTITIONS &&
-                                       rdb->heads > 0 && rdb->sectors > 0) {
+                                       rdb->heads > 0 && rdb->sectors > 0 &&
+                                       /* on the map itself: a click on the frame beside
+                                          it is clamped to the first/last cylinder, which
+                                          may be inside a partition */
+                                       mouse_x >= bx && mouse_x < bx + (WORD)bw) {
                                 /* Empty space (not inside any RDB or MBR bar) -
                                    start new-partition drag */
                                 ULONG start_cyl = MapView_Cyl(&v2, mouse_x);
+                                BOOL  start_in_use = FALSE;
                                 UWORD kk;
                                 if (start_cyl < rdb->lo_cyl) start_cyl = rdb->lo_cyl;
                                 if (start_cyl > rdb->hi_cyl) start_cyl = rdb->hi_cyl;
@@ -4098,6 +4260,9 @@ BOOL partview_run(const char *devname, ULONG unit)
                                     if (rdb->parts[kk].low_cyl > start_cyl &&
                                         rdb->parts[kk].low_cyl - 1 < drag_new_max)
                                         drag_new_max = rdb->parts[kk].low_cyl - 1;
+                                    if (rdb->parts[kk].low_cyl <= start_cyl &&
+                                        start_cyl <= rdb->parts[kk].high_cyl)
+                                        start_in_use = TRUE;
                                 }
                                 /* Exclude MBR cylinder ranges from drag bounds */
                                 if (s_mbr && s_mbr->valid) {
@@ -4115,10 +4280,14 @@ BOOL partview_run(const char *devname, ULONG unit)
                                                 drag_new_min = mhi + 1;
                                             if (mlo > start_cyl && mlo - 1 < drag_new_max)
                                                 drag_new_max = mlo - 1;
+                                            /* the click is on a cylinder this PC
+                                               partition uses: no free gap here */
+                                            if (mlo <= start_cyl && start_cyl <= mhi)
+                                                start_in_use = TRUE;
                                         }
                                     }
                                 }
-                                if (drag_new_min <= drag_new_max) {
+                                if (!start_in_use && drag_new_min <= drag_new_max) {
                                     ULONG ini_hi = start_cyl;
                                     if (ini_hi < drag_new_min) ini_hi = drag_new_min;
                                     if (ini_hi > drag_new_max) ini_hi = drag_new_max;
@@ -4134,7 +4303,27 @@ BOOL partview_run(const char *devname, ULONG unit)
                             }
                         }
                     } else if (code == SELECTUP) {
-                        if (drag_part >= 0) {
+                        if (drag_mbr_slot >= 0) {
+                            UBYTE mslot  = (UBYTE)drag_mbr_slot;
+                            ULONG new_hi = drag_mbr_cur_hi;
+                            struct MapView v2;
+                            drag_mbr_slot = -1;
+                            /* the old size back first: the change is made by
+                               offer_resize_mbr_part, after its warning */
+                            s_mbr->parts[mslot].lba_size = drag_mbr_orig_size;
+                            /* same pixel = no change (see the Amiga drag below) */
+                            pv_view(rdb, bx, bw, &v2);
+                            if (new_hi != drag_mbr_orig_hi &&
+                                MapView_X(&v2, new_hi + 1) !=
+                                MapView_X(&v2, drag_mbr_orig_hi + 1))
+                                offer_resize_mbr_part(win, bd, s_mbr, rdb,
+                                                      mslot, new_hi);
+                            refresh_listview(win, lv_gad, rdb, sel);
+                            draw_static(win, devname, unit, rdb, (bd ? bd->disk_brand : ""),
+                                        ix, iy, iw, bx, by, bw, bh,
+                                        hx, hy, hw, sel, lastdisk_gad, lastlun_gad);
+                            refresh_all_gadgets(win, glist);
+                        } else if (drag_part >= 0) {
                             WORD  confirmed_part = drag_part;
                             BOOL  visually_changed;
                             drag_part = -1;
@@ -4291,8 +4480,9 @@ BOOL partview_run(const char *devname, ULONG unit)
                                 new_pi.baud          = 0;
                                 new_pi.control       = 0;
                                 new_pi.dev_flags     = 0;
-                                if (partition_dialog(&new_pi, GS(MSG_PV_DLG_ADD_PART), rdb, TRUE, bd)) {
-                                    rdb->parts[rdb->num_parts++] = new_pi;
+                                if (partition_dialog(&new_pi, GS(MSG_PV_DLG_ADD_PART), rdb, TRUE, bd) &&
+                                    (rdb->parts[rdb->num_parts++] = new_pi,
+                                     pv_new_pc_part_ok(win, bd, rdb))) {
                                     dirty = TRUE;
                                     /* A new partition needs a reboot to mount -
                                        unless it will be quick-formatted (mounted
@@ -4342,6 +4532,33 @@ BOOL partview_run(const char *devname, ULONG unit)
                         /* Pan scroller knob being dragged (Code = new top) */
                         zoom_scrolled(rdb, bx, bw, code);
                         draw_map(win, rdb, sel, bx, by, bw, bh);
+                    } else if (drag_mbr_slot >= 0 && rdb && rdb->valid &&
+                               s_mbr && s_mbr->valid) {
+                        struct MapView v2;
+                        struct MBRPart *mp = &s_mbr->parts[drag_mbr_slot];
+                        LONG  dpx = (LONG)(mouse_x - drag_mbr_anchor_x);
+                        LONG  dcyl;
+                        ULONG new_hi;
+
+                        /* delta from the anchor, like the Amiga resize drag */
+                        pv_view(rdb, bx, bw, &v2);
+                        dcyl = (LONG)MapView_DeltaCyl(&v2,
+                                                      (ULONG)(dpx < 0 ? -dpx : dpx));
+                        if (dpx < 0) dcyl = -dcyl;
+                        if (dcyl < 0 && (ULONG)(-dcyl) > drag_mbr_orig_hi)
+                            new_hi = 0;
+                        else
+                            new_hi = (ULONG)((LONG)drag_mbr_orig_hi + dcyl);
+                        if (new_hi < drag_mbr_lo)     new_hi = drag_mbr_lo;
+                        if (new_hi > drag_mbr_max_hi) new_hi = drag_mbr_max_hi;
+
+                        drag_mbr_cur_hi = new_hi;
+                        mp->lba_size = (new_hi == drag_mbr_orig_hi)
+                                       ? drag_mbr_orig_size
+                                       : pv_mbr_size_for_hi(mp, rdb, new_hi);
+                        draw_map(win, rdb, sel, bx, by, bw, bh);
+                        draw_mbr_drag_info(win, rdb, (UBYTE)drag_mbr_slot,
+                                           drag_mbr_lo, new_hi, bx, by, bw, bh);
                     } else if (drag_part >= 0 && rdb && rdb->valid) {
                         struct MapView v2;
                         LONG  dpx   = (LONG)(mouse_x - drag_anchor_x);
@@ -4433,9 +4650,19 @@ BOOL partview_run(const char *devname, ULONG unit)
                                             == MAPZONE_RESIZE)
                                         want_resize = TRUE;
                                 } else {
-                                    WORD ee = 0;
-                                    WORD ep = hit_test_edge(rdb, &v2, mouse_x, &ee);
-                                    if (ep >= 0 && ee == 1) want_resize = TRUE;
+                                    WORD mb = hit_test_mbr_partition(rdb, &v2, mouse_x);
+                                    if (mb >= 0) {
+                                        /* a PC partition's bar: its own handle only */
+                                        ULONG mlo = 0, mhi = 0;
+                                        if (pv_mbr_resize_bounds(bd, s_mbr, rdb,
+                                                part_mbr_slot[mb], &mlo, &mhi, NULL) &&
+                                            mbr_resize_zone(&v2, mlo, mhi, mouse_x))
+                                            want_resize = TRUE;
+                                    } else {
+                                        WORD ee = 0;
+                                        WORD ep = hit_test_edge(rdb, &v2, mouse_x, &ee);
+                                        if (ep >= 0 && ee == 1) want_resize = TRUE;
+                                    }
                                 }
                             }
                             if (want_resize && !ptr_custom) {
@@ -4465,7 +4692,8 @@ BOOL partview_run(const char *devname, ULONG unit)
 
                 /* Zoom keys: + (or =) in, - out, 0 whole disk */
                 case IDCMP_VANILLAKEY:
-                    if (drag_part >= 0 || drag_move_part >= 0 || drag_new)
+                    if (drag_part >= 0 || drag_move_part >= 0 || drag_new ||
+                        drag_mbr_slot >= 0)
                         break;
                     if (code == '+' || code == '=' || code == '-') {
                         zoom_step(rdb, sel, bx, bw, (BOOL)(code != '-'));
@@ -4479,7 +4707,8 @@ BOOL partview_run(const char *devname, ULONG unit)
                 /* Mouse wheel over the map: zoom around the pointer */
                 case IDCMP_RAWKEY:
                     if ((code == NM_WHEEL_UP || code == NM_WHEEL_DOWN) &&
-                        !(drag_part >= 0 || drag_move_part >= 0 || drag_new) &&
+                        !(drag_part >= 0 || drag_move_part >= 0 || drag_new ||
+                          drag_mbr_slot >= 0) &&
                         mouse_x >= bx && mouse_x <= bx + (WORD)bw &&
                         mouse_y >= by && mouse_y <= by + (WORD)bh) {
                         zoom_at(rdb, bx, bw, mouse_x,
@@ -4844,8 +5073,9 @@ BOOL partview_run(const char *devname, ULONG unit)
                         new_pi.dev_flags     = 0;
                         /* flags: 0 = bootable */
 
-                        if (partition_dialog(&new_pi, GS(MSG_PV_DLG_ADD_PART), rdb, TRUE, bd)) {
-                            rdb->parts[rdb->num_parts++] = new_pi;
+                        if (partition_dialog(&new_pi, GS(MSG_PV_DLG_ADD_PART), rdb, TRUE, bd) &&
+                            (rdb->parts[rdb->num_parts++] = new_pi,
+                             pv_new_pc_part_ok(win, bd, rdb))) {
                             dirty = TRUE;
                             /* New partition needs a reboot to mount unless it
                                will be quick-formatted (mounted live). */
@@ -5022,7 +5252,12 @@ BOOL partview_run(const char *devname, ULONG unit)
                        map drag: the mouse-up goes elsewhere and the drag
                        would stay live, following the pointer on the next
                        visit.  Cancel it and put the old values back. */
-                    if (drag_part >= 0 || drag_move_part >= 0 || drag_new) {
+                    if (drag_part >= 0 || drag_move_part >= 0 || drag_new ||
+                        drag_mbr_slot >= 0) {
+                        if (drag_mbr_slot >= 0) {
+                            s_mbr->parts[drag_mbr_slot].lba_size = drag_mbr_orig_size;
+                            drag_mbr_slot = -1;
+                        }
                         if (drag_part >= 0) {
                             rdb->parts[drag_part].low_cyl  = drag_orig_lo;
                             rdb->parts[drag_part].high_cyl = drag_orig_hi;
@@ -5050,6 +5285,10 @@ BOOL partview_run(const char *devname, ULONG unit)
                     UWORD fh = pv_text_h(win);
 
                     /* Cancel any in-progress drag - restore partition to pre-drag state */
+                    if (drag_mbr_slot >= 0) {
+                        s_mbr->parts[drag_mbr_slot].lba_size = drag_mbr_orig_size;
+                        drag_mbr_slot = -1;
+                    }
                     if (drag_part >= 0) {
                         rdb->parts[drag_part].low_cyl  = drag_orig_lo;
                         rdb->parts[drag_part].high_cyl = drag_orig_hi;
