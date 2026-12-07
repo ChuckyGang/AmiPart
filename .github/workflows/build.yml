@@ -263,6 +263,11 @@ jobs:
           echo "LABEL=$LABEL" >> "$GITHUB_OUTPUT"
           echo "SLUG=$(echo "$LABEL" | tr ' ' '-')" >> "$GITHUB_OUTPUT"
           echo "TAGBASE=v$(echo "$LABEL" | tr ' ' '-' | tr 'A-Z' 'a-z')" >> "$GITHUB_OUTPUT"
+          # A label with a space ("1.1 RC1") is a release candidate: rolling
+          # "rc" pre-release.  A plain one ("1.0") is a final release, tagged
+          # v1.0 once - later pushes at the same version only add dated builds.
+          case "$LABEL" in *" "*) echo "FINAL=no"  >> "$GITHUB_OUTPUT" ;;
+                            *)    echo "FINAL=yes" >> "$GITHUB_OUTPUT" ;; esac
 
       - name: Create LHA archive
         run: |
@@ -283,6 +288,7 @@ jobs:
           ls -lh "$ARCHIVE"
 
       - name: Delete previous rolling release (if any)
+        if: steps.date.outputs.FINAL == 'no'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -293,6 +299,7 @@ jobs:
           done
 
       - name: Create release
+        if: steps.date.outputs.FINAL == 'no'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -322,10 +329,50 @@ jobs:
             "linux-gui-out/amipart-gui#amipart-gui-linux-x86_64" \
             "support/pfs3aio/LICENSE#pfs3aio-LICENSE.txt"
 
+      - name: Create final release
+        id: final
+        if: steps.date.outputs.FINAL == 'yes'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.date.outputs.TAGBASE }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG exists already - not replaced."
+            echo "CREATED=no" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          cat > notes.md <<EOF
+          AmiPart ${{ steps.date.outputs.LABEL }}, built from commit \`${{ github.sha }}\`.
+
+          **About the Linux GUI (\`amipart-gui-linux-x86_64\`):** it is an
+          experimental wrapper, a fun side project. It runs the Amiga GUI code
+          on Linux through a small compatibility layer, so yes, it looks very
+          Amiga-like, and that is by choice. The main goal of AmiPart is still
+          the Amiga program; the Linux GUI is not a native Linux application.
+          It needs the SDL2 runtime (\`sudo apt install libsdl2-2.0-0\`); make
+          the download executable with \`chmod +x\` first.
+
+          All builds contain pfs3aio 3.1 by Toni Wilen as the default filesystem
+          driver. This product includes software developed by Michiel Pelt; its
+          licence is attached as \`pfs3aio-LICENSE.txt\`.
+          EOF
+          gh release create "$TAG" \
+            --target "${{ github.sha }}" \
+            --title "AmiPart ${{ steps.date.outputs.LABEL }}" \
+            --notes-file notes.md \
+            --latest \
+            "AmiPart-${{ steps.date.outputs.SLUG }}-${{ steps.date.outputs.DATE }}.lha" \
+            "out/AmiPart.adf#AmiPart-autoboot.adf" \
+            "linux-out/amipart#amipart-linux-x86_64" \
+            "linux-gui-out/amipart-gui#amipart-gui-linux-x86_64" \
+            "support/pfs3aio/LICENSE#pfs3aio-LICENSE.txt"
+          echo "CREATED=yes" >> "$GITHUB_OUTPUT"
+
       # Keep every build reachable: the rolling "rc" release above is
       # replaced on each push, so a dated copy stays behind for users who
       # need to go back to an earlier build (issue #12).
       - name: Keep a dated copy of this build
+        if: steps.final.outputs.CREATED != 'yes'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

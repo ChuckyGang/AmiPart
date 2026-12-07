@@ -43,7 +43,19 @@ disk image files and raw disks.
    alongside the RDB partitions.
  * Overlap checking prevents MBR partitions from clashing with each other, with
    the RDB reserved area, or with any RDB partition.
+ * Add a PC partition straight from the normal Add dialog: on a disk with a
+   PC partition table the FileSystem list also offers FAT32 (PC), FAT16 (PC),
+   Linux (PC) and Linux Swap (PC).  Such a partition is entered in BOTH
+   tables (see "One partition in both tables" below), so the Amiga side
+   knows the space is taken; it is written with Write like any other
+   partition, is named MBR<n> instead of an Amiga device name, is never
+   formatted, and is only mounted by the Amiga when a filesystem for it is
+   present.
  * Edit or delete an MBR partition via the Edit / Delete buttons.
+ * Resize a PC partition by dragging the right edge of its bar in the map,
+   or by changing its cylinders in Edit.  Only the table entry changes: a
+   requester warns that the data inside WILL BE LOST before block 0 is
+   written.
  * Zero-out an MBR partition the same way as an RDB partition.
  * MBR writes are immediate (no separate "Write" step); the CLI and
    scripts ask Y/N first (FORCE answers yes).
@@ -62,7 +74,8 @@ disk image files and raw disks.
      partition from then on: resize, move, grow, shrink and delete change
      both tables in the same Write.  Taking it out of the PC table leaves
      the Amiga partition alone.
-   - Such a partition is one row in the list (marked +MBR), not two, and
+   - Such a partition is one row in the list (marked +MBR; a FAT or Linux
+     one shows its PC type, a hatched bar and MBR in the Boot column), not two, and
      its own MBR entry is never "a PC partition in the way" of it.
    - A disk prepared this way by another tool is recognised when it is
      opened (same blocks in both tables) and kept in sync as well; INFO
