@@ -75,7 +75,11 @@ jobs:
           if-no-files-found: error
 
   build-linux:
-    runs-on: ubuntu-latest
+    # Pinned, not ubuntu-latest: the newer image links start-up code marked
+    # "x86-64-v3 needed" into every binary, and the release then refuses to
+    # start on any CPU without AVX2 ("CPU ISA level is lower than required",
+    # issue #20).  The older image also asks for an older glibc.
+    runs-on: ubuntu-24.04
     needs: build            # the differential test below needs the m68k binary
 
     steps:
@@ -197,6 +201,16 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q libsdl2-dev
           make linux-gui
+
+      # The release binaries must run on any x86-64 CPU (issue #20).
+      - name: Check the binaries need no newer CPU
+        run: |
+          for f in host/amipart host/amipart-gui; do
+            if readelf -n "$f" | grep -q 'x86-64-v[234]'; then
+              echo "$f is marked as needing a newer CPU:"; readelf -n "$f" | grep 'ISA'
+              exit 1
+            fi
+          done
 
       - name: Linux GUI test (headless)
         run: python3 test/guitest.py
