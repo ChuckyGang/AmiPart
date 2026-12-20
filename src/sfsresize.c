@@ -49,7 +49,7 @@
  *    fails part-way is repaired from the saved copy.  After the commit
  *    point nothing can fail the grow any more.
  *
- * REFERENCES (SFS source, /home/john/Downloads/SFS/Smartfilesystem/Sources):
+ * REFERENCES (SmartFilesystem source distribution, Sources/):
  *   fs/blockstructure.h  - fsRootBlock, fsBlockHeader layout
  *   fs/bitmap.h          - fsBitmap, BITMAP_ID
  *   SFScheck/SFScheck.c  - checkrootblock, blocks_inbitmap formula

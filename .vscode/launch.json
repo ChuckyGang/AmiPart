@@ -8,7 +8,7 @@
             "name": "Amiga 1200",
             "config": "A1200",
             "program": "${workspaceFolder}/out/AmiPart",
-            "kickstart": "/home/john/amiga/roms/kick31.rom",
+            "kickstart": "${config:amiga.rom-paths.A1200}",
             "emuargs": [
                 "--hard_drive_2=${workspaceFolder}/test/test.hdf",
                 "--pointer_integration=1"

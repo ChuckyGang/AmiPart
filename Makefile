@@ -12,7 +12,7 @@
 
 # --- Toolchain root paths (overridable) --------------------------------------
 
-BARTMAN ?= /home/john/.vscode/extensions/bartmanabyss.amiga-debug-1.8.2/bin/linux
+BARTMAN ?= $(lastword $(sort $(wildcard $(HOME)/.vscode/extensions/bartmanabyss.amiga-debug-*/bin/linux)))
 AMIGA   ?= /opt/amiga
 
 # Auto-detect TOOLCHAIN if not specified: prefer Bartman when its extension

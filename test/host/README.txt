@@ -16,7 +16,7 @@ BYTE-IDENTICAL to the Amiga-written original:
 
   md5sum original.hdf written.hdf     # must match
 
-Descended from /home/john/Documents/Code/rdb-host-poc (which needed a
+Descended from an earlier rdb-host-poc experiment (which needed a
 block-swap hack and documented why that can't work in general - the
 refactor this harness tests is the fix).  amiga_compat.h/amiga_shim.c
 stub just enough AmigaOS API for rdb.c's BD_FILE backend; the exec
