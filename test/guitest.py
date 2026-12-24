@@ -349,6 +349,47 @@ def main():
                 if rc != 0:
                     bad.append("%d/%d rc=%d %s" % (m, i, rc, out[-200:]))
         check("all %d menu entries open" % sum(MENUS.values()), not bad, "; ".join(bad))
+        # ---- GPT disk: a protective MBR entry is not an oversized partition --
+        g = os.path.join(d, "g.hdf")
+
+        def pc_disk(*entries):
+            if os.path.exists(g):
+                os.remove(g)
+            cli(g, "CREATE SIZE=200M")
+            with open(g, "r+b") as f:
+                b = bytearray(512)
+                for i, (ptype, lba, size) in enumerate(entries):
+                    o = 446 + 16 * i
+                    b[o + 4] = ptype
+                    b[o + 8:o + 16] = lba.to_bytes(4, "little") + size.to_bytes(4, "little")
+                b[510:512] = b"\x55\xAA"
+                f.write(b)
+                if entries[0][0] == 0xEE:
+                    f.write(b"EFI PART")
+
+        def raw(n=1024):
+            with open(g, "rb") as f:
+                return f.read(n)
+
+        pc_disk((0xEE, 1, 0xFFFFFFFF))
+        before = raw()
+        r = cli(g, "INFO")
+        check("GPT disk: INFO lists the 0xEE entry, not as past the end",
+              "0xEE" in r.stdout and "PAST END" not in r.stdout, r.stdout)
+        rc, out = gui(d, open_image("g.hdf")[:-1] + [
+            "expect GPT partition table", "gadid 1", "expect g.hdf",
+            "gadid 3", "expect GPT partition table", "gadid 1",
+            "expect g.hdf", "dump"])
+        check("GPT disk: notice when opened, Add refused, no size warning",
+              rc == 0 and "Disk size mismatch" not in out and raw() == before, out[-800:])
+        for ptype, hint in ((0x76, True), (0x0C, False)):
+            pc_disk((ptype, 2048, 0x00FFFFFF))
+            rc, out = gui(d, open_image("g.hdf")[:-1] + [
+                "expect reach past its end", "dump", "gadid 1", "expect g.hdf"])
+            check("oversized type $%02x entry: warned, Emu68 hint %s"
+                  % (ptype, "shown" if hint else "not shown"),
+                  rc == 0 and ("Emu68" in out) == hint, out[-800:])
+
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

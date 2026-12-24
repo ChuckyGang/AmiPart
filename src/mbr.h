@@ -26,6 +26,8 @@
 #define MBRT_FAT32LBA   0x0C
 #define MBRT_LINSWAP    0x82
 #define MBRT_LINUX      0x83
+#define MBRT_EMU68      0x76   /* Emu68: becomes a unit of the entry's size */
+#define MBRT_GPT        0xEE   /* protective entry of a GPT disk */
 
 struct MBRPart {
     BOOL  present;       /* slot in use (type != MBRT_EMPTY) */
@@ -82,6 +84,10 @@ UBYTE MBR_ParseType(const char *name);
 struct RDBInfo;
 BOOL  MBR_RangeConflicts(ULONG lo, ULONG hi, const struct RDBInfo *rdb,
                          const struct MBRInfo *mbr, UBYTE own_slot);
+
+/* TRUE if the table has a GPT protective entry (type 0xEE): the real
+ * partition table is the GPT in blocks 1-33, which AmiPart does not read. */
+BOOL  MBR_HasGPT(const struct MBRInfo *mbr);
 
 /* TRUE if an MBR partition ending at cylinder hi (heads x sectors geometry)
  * would run past the end of the device - disk_blocks 512-byte blocks, 0 =

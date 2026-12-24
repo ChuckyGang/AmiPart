@@ -5426,3 +5426,9 @@ Resize %s (%s) from %s to %s?\n\nOnly the entry in the PC partition table (MBR) 
 MSG_MBR_RESIZE_GADGETS
 Resize|Cancel
 ;
+MSG_PV_GPT_TITLE
+GPT Disk
+;
+MSG_PV_GPT_BODY
+This disk has a GPT partition table (from a PC or NAS).\nAmiPart can't show or change its partitions.\n\nTo use it as an Amiga disk, first run\nAdvanced > Clear RDB and MBR.\nEverything on the disk will then be lost.
+;

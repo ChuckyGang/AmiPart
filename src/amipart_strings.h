@@ -1760,8 +1760,10 @@
 #define MSG_MBR_RESIZE_TITLE         1754
 #define MSG_MBR_RESIZE_WARN_FMT      1755
 #define MSG_MBR_RESIZE_GADGETS       1756
+#define MSG_PV_GPT_TITLE             1757
+#define MSG_PV_GPT_BODY              1758
 
-#define MSG_COUNT 1757
+#define MSG_COUNT 1759
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3530,5 +3532,7 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1754 MSG_MBR_RESIZE_TITLE */ "Resize PC Partition",
     /* 1755 MSG_MBR_RESIZE_WARN_FMT */ "Resize %s (%s) from %s to %s?\n\nOnly the entry in the PC partition table (MBR) is changed.\nThe filesystem inside is NOT resized: the data in this\npartition WILL BE LOST and it must be formatted again.\n\nThe partition table is written to disk immediately.",
     /* 1756 MSG_MBR_RESIZE_GADGETS */ "Resize|Cancel",
+    /* 1757 MSG_PV_GPT_TITLE */ "GPT Disk",
+    /* 1758 MSG_PV_GPT_BODY */ "This disk has a GPT partition table (from a PC or NAS).\nAmiPart can't show or change its partitions.\n\nTo use it as an Amiga disk, first run\nAdvanced > Clear RDB and MBR.\nEverything on the disk will then be lost.",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

@@ -3058,7 +3058,7 @@ static void warn_past_device_end(struct BlockDev *bd, const struct RDBInfo *rdb,
     char  line[96], sz[16];
     UQUAD dev_blocks;
     ULONG n = 0, len = 0;
-    BOOL  mbr_hit = FALSE;
+    BOOL  emu68_hit = FALSE;
     UWORD i;
 
     if (!bd || bd->total_bytes == 0) return;
@@ -3096,7 +3096,7 @@ static void warn_past_device_end(struct BlockDev *bd, const struct RDBInfo *rdb,
                         (unsigned long)mp->lba_start,
                         (unsigned long)(mp->lba_start + mp->lba_size - 1));
             PE_ADD();
-            mbr_hit = TRUE;
+            if (mp->type == MBRT_EMU68) emu68_hit = TRUE;
         }
     }
 #undef PE_ADD
@@ -3105,7 +3105,7 @@ static void warn_past_device_end(struct BlockDev *bd, const struct RDBInfo *rdb,
     FormatSize(bd->total_bytes, sz);
     DP_SNPRINTF(body, GS(MSG_PV_PAST_END_BODY_FMT), sz,
                 (unsigned long)(dev_blocks - 1), list,
-                mbr_hit ? GS(MSG_PV_PAST_END_MBR_HINT) : "");
+                emu68_hit ? GS(MSG_PV_PAST_END_MBR_HINT) : "");
     {
         struct EasyStruct es;
         es.es_StructSize   = sizeof(es);
@@ -3115,6 +3115,24 @@ static void warn_past_device_end(struct BlockDev *bd, const struct RDBInfo *rdb,
         es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
         EasyRequest(NULL, &es, NULL, (IPTR)body);
     }
+}
+
+/* A GPT disk without an RDB: say what it is and how to make it an Amiga
+   disk.  Shown when the disk is opened, and when Add is refused.  Returns
+   TRUE if the disk is one.  With an RDB nothing is said: clearing the disk
+   would be the wrong advice. */
+static BOOL pv_gpt_notice(struct Window *win, const struct RDBInfo *rdb,
+                          const struct MBRInfo *mbr)
+{
+    struct EasyStruct es;
+    if (rdb->valid || !MBR_HasGPT(mbr)) return FALSE;
+    es.es_StructSize   = sizeof(es);
+    es.es_Flags        = 0;
+    es.es_Title        = (UBYTE *)GS(MSG_PV_GPT_TITLE);
+    es.es_TextFormat   = (UBYTE *)"%s";
+    es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+    EasyRequest(win, &es, NULL, (IPTR)GS(MSG_PV_GPT_BODY));
+    return TRUE;
 }
 
 /* This session's copy of block 0's partition table has just been read:
@@ -3563,6 +3581,7 @@ BOOL partview_run(const char *devname, ULONG unit)
             s_mbr = &mbr_store;
         pv_adopt_mbr(bd, rdb, &mbr_store);
         warn_past_device_end(bd, rdb, s_mbr);
+        pv_gpt_notice(NULL, rdb, s_mbr);
         if (s_mbr) warn_mbr_overlap(bd, rdb, s_mbr);
     }
 
@@ -5020,6 +5039,8 @@ BOOL partview_run(const char *devname, ULONG unit)
                         BOOL  made_rdb = FALSE;
                         ULONG keep_c = rdb->cylinders, keep_h = rdb->heads,
                               keep_s = rdb->sectors, keep_f = rdb->flags;
+                        /* a new RDB at block 1 would land on the GPT header */
+                        if (pv_gpt_notice(win, rdb, s_mbr)) break;
                         if (!rdb->valid) {
                             made_rdb = TRUE;
                             if (rdb->cylinders == 0) break;

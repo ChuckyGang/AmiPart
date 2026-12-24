@@ -74,6 +74,15 @@ UBYTE MBR_Count(const struct MBRInfo *mbr)
     return n;
 }
 
+BOOL MBR_HasGPT(const struct MBRInfo *mbr)
+{
+    UBYTE i;
+    if (!mbr || !mbr->valid) return FALSE;
+    for (i = 0; i < MBR_MAX_PARTS; i++)
+        if (mbr->parts[i].present && mbr->parts[i].type == MBRT_GPT) return TRUE;
+    return FALSE;
+}
+
 /* ------------------------------------------------------------------ */
 /* MBR_CylToLBA / MBR_LBAToCyl                                         */
 /* ------------------------------------------------------------------ */
@@ -152,7 +161,9 @@ BOOL MBR_Read(struct BlockDev *bd, struct MBRInfo *mbr)
             if (total_blocks > 0 && (UQUAD)p->lba_start >= total_blocks) {
                 sane = FALSE; break;
             }
-            if (total_blocks > 0 &&
+            /* A GPT protective entry often says 0xFFFFFFFF blocks whatever
+               the disk size: normal, not a layout for a larger disk. */
+            if (total_blocks > 0 && p->type != MBRT_GPT &&
                 (UQUAD)p->lba_start + p->lba_size > total_blocks) {
                 p->past_end  = TRUE;
                 any_past_end = TRUE;
