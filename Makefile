@@ -170,7 +170,7 @@ FORCE:
 
 icon: $(program).info
 
-$(program).info: support/hdicon.png support/make_icon.py
+$(program).info: support/icon.png support/icon_sel.png support/make_icon.py
 	$(info Generating $@)
 	@python3 support/make_icon.py $@
 
