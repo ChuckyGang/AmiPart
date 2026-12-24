@@ -6,7 +6,7 @@ A native AmigaOS 2.x hard disk partition editor with full RDB (Rigid Disk Block)
 
 ## Download
 
-**[Latest release](https://github.com/ChuckyGang/AmiPart/releases/latest)** — including the executable, an autoboot ADF, a native Linux CLI binary, and the experimental Linux GUI binary. Click **Assets** on that page to see the downloadable files.
+**[Latest release](https://github.com/ChuckyGang/AmiPart)** — including the executable, an autoboot ADF, a native Linux CLI binary, and the experimental Linux GUI binary. Click **Releases** on that page, then **Assets**, to see the downloadable files.
 
 ## Linux CLI
 
@@ -182,7 +182,7 @@ SOFTWARE.
 AmiPart contains an unmodified copy of **pfs3aio** (PFS3 All-In-One, version
 3.1 / 19.2) by Toni Wilen, based on Professional File System III. It is the
 default filesystem driver offered by *Filesystems > Add*.
-Sources: <https://github.com/tonioni/pfs3aio>
+Sources: the project "pfs3aio" by tonioni on GitHub.
 
 This product includes software developed by Michiel Pelt.
 
