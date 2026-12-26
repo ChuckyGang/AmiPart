@@ -242,6 +242,13 @@ static BOOL mount_partition(struct BlockDev *bd, const struct RDBInfo *rdb,
 
     /* Attach the resolved handler (seglist etc.) - MakeDosNode leaves it blank. */
     apply_patch(node, &fp);
+    /* The ROM's own FFS has FileSysEntries that name no segment.  The boot code
+       fills it in for the partitions it finds; do the same here, as not every
+       dos.library does so when the handler is started. */
+    if (!node->dn_SegList && !node->dn_Handler &&
+        (pi->dos_type & 0xFFFFFF00UL) == 0x444F5300UL)
+        node->dn_SegList = ((struct RootNode *)
+            ((struct DosLibrary *)DOSBase)->dl_Root)->rn_FileHandlerSegment;
     /* Non-BCPL handlers (FFS etc.) need dn_GlobalVec = -1.  If the FileSysEntry
        didn't patch it, default it so CreateProc doesn't treat the handler as a
        BCPL segment and fail to start it. */
