@@ -637,6 +637,36 @@ static struct DosList *match_partition(struct DosList *head,
     return NULL;
 }
 
+/* Inhibit an FFS handler and tell whether its volume is free.  FFS keeps its
+ * locks and open files to itself while the disk is in the drive; only when it
+ * lets go of the volume does it show them: a volume nobody holds leaves the DOS
+ * list, one with locks stays there without a handler.
+ * TRUE: free, and the handler stays inhibited.  FALSE: held, or it refuses to
+ * be inhibited; it works on as before. */
+static BOOL ffs_inhibit_free(struct MsgPort *task)
+{
+    struct DosList *dl, *was = NULL;
+    BOOL held = FALSE;
+
+    dl = LockDosList(LDF_VOLUMES | LDF_READ);
+    while ((dl = NextDosEntry(dl, LDF_VOLUMES)) != NULL)
+        if (dl->dol_Task == task) {
+            was = dl;
+            if (dl->dol_misc.dol_volume.dol_LockList) held = TRUE;
+        }
+    UnLockDosList(LDF_VOLUMES | LDF_READ);
+    if (held) return FALSE;
+    if (!DoPkt(task, ACTION_INHIBIT, DOSTRUE, 0, 0, 0, 0)) return FALSE;
+    if (was) {
+        dl = LockDosList(LDF_VOLUMES | LDF_READ);
+        while ((dl = NextDosEntry(dl, LDF_VOLUMES)) != NULL)
+            if (dl == was) held = TRUE;
+        UnLockDosList(LDF_VOLUMES | LDF_READ);
+    }
+    if (held) DoPkt(task, ACTION_INHIBIT, DOSFALSE, 0, 0, 0, 0);
+    return (BOOL)!held;
+}
+
 /* UnmountPartition - take *our* partition offline before an offline grow.
  *
  * Unlike UnmountDevice (name-only), this matches the on-disk RDB name *on our
@@ -693,6 +723,15 @@ BOOL UnmountPartition(struct BlockDev *bd, const char *name,
         BOOL died = FALSE;
         for (tries = 0; tries < 8; tries++) {
             if (DoPkt(task, ACTION_DIE, 0, 0, 0, 0, 0)) { died = TRUE; break; }
+            /* The FFS of Kickstart 2.0 to 3.1 does not know the packet at all.
+               When nobody holds the volume, leave the handler inhibited: it has
+               let go of the disk and neither reads nor writes it.  Its process
+               stays, idle, until the next reset.  A volume written to a moment
+               ago is held by FFS itself for a few seconds, hence the retries. */
+            if (IoErr() == ERROR_ACTION_NOT_KNOWN && ffs_inhibit_free(task)) {
+                died = TRUE;
+                break;
+            }
             if (tries == 0 && progress) progress(ud, GS(MSG_QF_WAIT_SETTLE));
             Delay(25);          /* ~0.5s on PAL; up to ~4s total before giving up */
         }
