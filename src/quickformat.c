@@ -644,25 +644,53 @@ static struct DosList *match_partition(struct DosList *head,
     return NULL;
 }
 
+/* The volume a handler has in the DOS list now, NULL if none. */
+static struct DosList *volume_of(struct MsgPort *task, BOOL *locked)
+{
+    struct DosList *dl, *vol = NULL;
+
+    *locked = FALSE;
+    dl = LockDosList(LDF_VOLUMES | LDF_READ);
+    while ((dl = NextDosEntry(dl, LDF_VOLUMES)) != NULL)
+        if (dl->dol_Task == task) {
+            vol = dl;
+            if (dl->dol_misc.dol_volume.dol_LockList) *locked = TRUE;
+        }
+    UnLockDosList(LDF_VOLUMES | LDF_READ);
+    return vol;
+}
+
+/* id_DiskType as the handler reports it, 0 if it does not answer. */
+static ULONG disk_type_of(struct MsgPort *task)
+{
+    ULONG buf[(sizeof(struct InfoData) + 3) / 4 + 1];
+    struct InfoData *id = (struct InfoData *)(((ULONG)buf + 3) & ~3UL);
+
+    memset(buf, 0, sizeof(buf));
+    if (!DoPkt(task, ACTION_DISK_INFO, MKBADDR(id), 0, 0, 0, 0)) return 0;
+    return (ULONG)id->id_DiskType;
+}
+
 /* Inhibit an FFS handler and tell whether its volume is free.  FFS keeps its
  * locks and open files to itself while the disk is in the drive; only when it
  * lets go of the volume does it show them: a volume nobody holds leaves the DOS
  * list, one with locks stays there without a handler.
- * TRUE: free, and the handler stays inhibited.  FALSE: held, or it refuses to
- * be inhibited; it works on as before. */
+ * TRUE: free, and the handler stays inhibited.  FALSE: held, not to be told, or
+ * it refuses to be inhibited; it works on as before. */
 static BOOL ffs_inhibit_free(struct MsgPort *task)
 {
-    struct DosList *dl, *was = NULL;
-    BOOL held = FALSE;
+    struct DosList *dl, *was;
+    BOOL  held;
+    ULONG type = disk_type_of(task);
+    int   i;
 
-    dl = LockDosList(LDF_VOLUMES | LDF_READ);
-    while ((dl = NextDosEntry(dl, LDF_VOLUMES)) != NULL)
-        if (dl->dol_Task == task) {
-            was = dl;
-            if (dl->dol_misc.dol_volume.dol_LockList) held = TRUE;
-        }
-    UnLockDosList(LDF_VOLUMES | LDF_READ);
+    /* Inhibited already, e.g. after a NOUNMOUNT grow: its volume entry has no
+       dol_Task, so nobody can tell whether there are locks on it. */
+    if (type == 0 || type == 0x42555359UL /* 'BUSY' */) return FALSE;
+    was = volume_of(task, &held);
     if (held) return FALSE;
+    /* A DOS disk without a volume: FFS is still mounting it. */
+    if (!was && (type & 0xFFFFFF00UL) == 0x444F5300UL) return FALSE;
     if (!DoPkt(task, ACTION_INHIBIT, DOSTRUE, 0, 0, 0, 0)) return FALSE;
     if (was) {
         dl = LockDosList(LDF_VOLUMES | LDF_READ);
@@ -670,7 +698,12 @@ static BOOL ffs_inhibit_free(struct MsgPort *task)
             if (dl == was) held = TRUE;
         UnLockDosList(LDF_VOLUMES | LDF_READ);
     }
-    if (held) DoPkt(task, ACTION_INHIBIT, DOSFALSE, 0, 0, 0, 0);
+    if (held) {
+        BOOL locked;
+        DoPkt(task, ACTION_INHIBIT, DOSFALSE, 0, 0, 0, 0);
+        /* FFS mounts the volume again on its own time; up to 5 s. */
+        for (i = 0; i < 50 && !volume_of(task, &locked); i++) Delay(5);
+    }
     return (BOOL)!held;
 }
 
