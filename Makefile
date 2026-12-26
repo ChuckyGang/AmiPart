@@ -51,7 +51,9 @@ else ifeq ($(TOOLCHAIN),bebbo)
   STRIP    := $(AMIGA)/bin/m68k-amigaos-strip
   SDKDIR   := $(AMIGA)/m68k-amigaos/ndk-include
 
-  TC_CCFLAGS     := -noixemul
+  # -fbbb=-: the late optimizer of gcc 6.5.0b goes on using an address register
+  # after (aN)+ as if it had not moved; LISTDEV then shows blank driver names.
+  TC_CCFLAGS     := -noixemul -fbbb=-
   TC_LDFLAGS     := -noixemul -Wl,--gc-sections,-Map=$(program).map
   TC_SUPPORT_OBJ :=
   NEED_ELF2HUNK  := 0
