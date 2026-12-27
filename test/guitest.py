@@ -15,6 +15,7 @@ What is checked:
   - the map zoom controls change the view and leave the table alone
   - Filesystems > Add defaults to the built-in pfs3aio; a file named by
     the user is used instead, whatever its version
+  - Edit asks for a reboot only when the running system needs one
   - a new PFS3 partition gets a block size the formatter can write
   - every menu entry can be opened without the program failing
 
@@ -350,6 +351,44 @@ def main():
                 if rc != 0:
                     bad.append("%d/%d rc=%d %s" % (m, i, rc, out[-200:]))
         check("all %d menu entries open" % sum(MENUS.values()), not bad, "; ".join(bad))
+        # ---- Edit: a reboot is asked for only when the running system needs it
+        # Bootable, Automount and Boot Priority are only read at boot.
+        def edit_dh0(steps, reboot, opener=("lvrow 1 0", "gadid 4")):
+            """Edit DH0 of a fresh image, OK, Write.  True when the reboot
+            question came (or stayed away) as expected; INFO -> DH0; its flags.
+            (On the host the question is a note: "Partition table written".)"""
+            t = os.path.join(d, "t.hdf")
+            shutil.copy(base, t)
+            rc, out = gui(d, open_image("t.hdf") + list(opener)
+                          + ["expect Edit Partition"] + steps + ["gadid 8", "expect t.hdf",
+                          "gadid 7", "expect Write partition table", "gadid 1"]
+                          + (["expect Partition table written", "gadid 1"] if reboot else [])
+                          + ["expect t.hdf", "gadid 8", "expect Select Device"])
+            line = [l for l in cli(t, "INFO").stdout.splitlines() if " 0: " in l]
+            return rc == 0, (line or [""])[0], flags(t), out
+
+        def flags(img):
+            """pb_Flags of the first partition (1 = bootable, 2 = no mount)"""
+            data = open(img, "rb").read(1 << 20)
+            at = data.index(b"PART\0\0")
+            return int.from_bytes(data[at + 20:at + 24], "big")
+
+        plain = [l for l in cli(base, "INFO").stdout.splitlines() if " 0: " in l][0]
+        ok, line, fl, out = edit_dh0(["gadid 6"], False)
+        check("edit: Bootable off, no reboot asked for", ok and fl == 0, out[-900:])
+        ok, line, fl, out = edit_dh0(["gadid 6"], False, ("lvrow 1 0", "lvrow 1 0"))
+        check("edit by double-click: the same", ok and fl == 0, out[-900:])
+        ok, line, fl, out = edit_dh0(["set 5 3", "gadid 12"], False)
+        check("edit: Boot Priority and Automount, no reboot asked for",
+              ok and line != plain and fl == 3, out[-900:])
+        ok, line, fl, out = edit_dh0([], False)
+        check("edit: OK without a change, no reboot asked for",
+              ok and line == plain and fl == 1, out[-900:])
+        ok, line, fl, out = edit_dh0(["set 1 BOOT", "gadid 6"], True)
+        check("edit: new name, reboot asked for", ok and "BOOT" in line, out[-900:])
+        ok, line, fl, out = edit_dh0(["gadid 11"], True)
+        check("edit: Sync SCSI, reboot asked for", ok and fl == 9, out[-900:])
+
         # ---- new PFS3 partition over 512 MB: block size 512 ------------------
         # The block size recommended by partition size is meant for FFS; the
         # internal PFS3 formatter writes 512-byte blocks only.  5 clicks on

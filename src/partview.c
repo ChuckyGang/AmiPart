@@ -3055,6 +3055,56 @@ static int offer_resize_after_edit(struct Window *win, struct BlockDev *bd,
     return g;
 }
 
+/* Edit changed a partition that is on the disk: does the running system
+   need a reboot for it?  Bootable, Automount and Boot Priority are only
+   read at boot, so nothing is out of date until then.  The rest is what a
+   mounted partition was set up with. */
+static BOOL pv_edit_needs_reboot(const struct PartInfo *a, const struct PartInfo *b)
+{
+    const ULONG boot_only = 1UL | 2UL;    /* PBFF_BOOTABLE | PBFF_NOMOUNT */
+
+    return (BOOL)(strcmp(a->drive_name, b->drive_name) != 0 ||
+                  a->low_cyl           != b->low_cyl           ||
+                  a->high_cyl          != b->high_cyl          ||
+                  a->heads             != b->heads             ||
+                  a->sectors           != b->sectors           ||
+                  a->block_size        != b->block_size        ||
+                  a->sectors_per_block != b->sectors_per_block ||
+                  a->dos_type          != b->dos_type          ||
+                  a->reserved_blks     != b->reserved_blks     ||
+                  a->interleave        != b->interleave        ||
+                  a->max_transfer      != b->max_transfer      ||
+                  a->mask              != b->mask              ||
+                  a->num_buffer        != b->num_buffer        ||
+                  a->buf_mem_type      != b->buf_mem_type      ||
+                  a->boot_blocks       != b->boot_blocks       ||
+                  a->baud              != b->baud              ||
+                  a->control           != b->control           ||
+                  a->dev_flags         != b->dev_flags         ||
+                  (a->flags & ~boot_only) != (b->flags & ~boot_only));
+}
+
+/* OK in the Edit dialog (button or double-click); old = before the edit. */
+static void pv_part_edited(struct Window *win, struct BlockDev *bd,
+                           struct RDBInfo *rdb, struct PartInfo *pi,
+                           const struct PartInfo *old, struct Gadget *glist,
+                           BOOL *dirty, BOOL *needs_reboot)
+{
+    int g = offer_resize_after_edit(win, bd, rdb, pi, old->low_cyl, old->high_cyl);
+
+    *dirty = TRUE;
+    if (pi->is_new) {
+        /* not written yet, so not mounted: mounts live only if it will be
+           formatted */
+        if (!pi->want_format) *needs_reboot = TRUE;
+    } else if (g != GROW_REMOUNTED && g != GROW_ABORTED &&
+               pv_edit_needs_reboot(old, pi)) {
+        /* a clean FFS grow remounts live */
+        *needs_reboot = TRUE;
+    }
+    if (g != GROW_NONE) refresh_all_gadgets(win, glist);
+}
+
 /* Opening a disk: warn when the RDB, an RDB partition or an MBR partition
    reaches past the end of the device.  Blocks there can't be read or
    written, so such a partition fails in odd ways.  Typical causes: a layout
@@ -4164,23 +4214,11 @@ BOOL partview_run(const char *devname, ULONG unit)
                                     refresh_listview(win, lv_gad, rdb, sel);
                                     dbl_part = -1;
                                     {
-                                        ULONG old_hi = rdb->parts[sel].high_cyl;
-                                        ULONG old_lo = rdb->parts[sel].low_cyl;
+                                        struct PartInfo old = rdb->parts[sel];
                                         if (partition_dialog(&rdb->parts[sel],
                                                              GS(MSG_PV_DLG_EDIT_PART), rdb, FALSE, bd)) {
-                                            {
-                                            int g = offer_resize_after_edit(win, bd, rdb, &rdb->parts[sel],
-                                                    old_lo, old_hi);
-                                            dirty        = TRUE;
-                                            /* Clean FFS grow remounts live; else reboot. */
-                                            /* a partition not written yet is not mounted: no reboot */
-                                            if (g != GROW_REMOUNTED && g != GROW_ABORTED &&
-                                                !rdb->parts[sel].is_new) needs_reboot = TRUE;
-                                            /* still new: mounts live only if it will be formatted */
-                                            if (rdb->parts[sel].is_new && !rdb->parts[sel].want_format)
-                                                needs_reboot = TRUE;
-                                            if (g != GROW_NONE) refresh_all_gadgets(win, glist);
-                                            }
+                                            pv_part_edited(win, bd, rdb, &rdb->parts[sel], &old,
+                                                           glist, &dirty, &needs_reboot);
                                             refresh_listview(win, lv_gad, rdb, sel);
                                             draw_static(win, devname, unit, rdb, (bd ? bd->disk_brand : ""),
                                                         ix, iy, iw, bx, by, bw, bh,
@@ -4769,22 +4807,11 @@ BOOL partview_run(const char *devname, ULONG unit)
                                                ev_sec, ev_mic)) {
                             dbl_list_sel = -1;
                             if (sel < (WORD)rdb->num_parts && !part_is_mbr[sel]) {
-                                ULONG old_hi = rdb->parts[sel].high_cyl;
-                                ULONG old_lo = rdb->parts[sel].low_cyl;
+                                struct PartInfo old = rdb->parts[sel];
                                 if (partition_dialog(&rdb->parts[sel],
                                                      GS(MSG_PV_DLG_EDIT_PART), rdb, FALSE, bd)) {
-                                    {
-                                    int g = offer_resize_after_edit(win, bd, rdb, &rdb->parts[sel],
-                                                    old_lo, old_hi);
-                                    dirty        = TRUE;
-                                    /* a partition not written yet is not mounted: no reboot */
-                                    if (g != GROW_REMOUNTED && g != GROW_ABORTED &&
-                                        !rdb->parts[sel].is_new) needs_reboot = TRUE;
-                                    /* still new: mounts live only if it will be formatted */
-                                    if (rdb->parts[sel].is_new && !rdb->parts[sel].want_format)
-                                        needs_reboot = TRUE;
-                                    if (g != GROW_NONE) refresh_all_gadgets(win, glist);
-                                    }
+                                    pv_part_edited(win, bd, rdb, &rdb->parts[sel], &old,
+                                                   glist, &dirty, &needs_reboot);
                                     refresh_listview(win, lv_gad, rdb, sel);
                                     draw_static(win, devname, unit, rdb, (bd ? bd->disk_brand : ""),
                                                 ix, iy, iw, bx, by, bw, bh,
@@ -5135,23 +5162,11 @@ BOOL partview_run(const char *devname, ULONG unit)
 
                     case GID_EDIT:
                         if (sel >= 0 && sel < (WORD)rdb->num_parts) {
-                            ULONG old_hi = rdb->parts[sel].high_cyl;
-                            ULONG old_lo = rdb->parts[sel].low_cyl;
+                            struct PartInfo old = rdb->parts[sel];
                             if (partition_dialog(&rdb->parts[sel],
                                                  GS(MSG_PV_DLG_EDIT_PART), rdb, FALSE, bd)) {
-                                {
-                                int g = offer_resize_after_edit(win, bd, rdb, &rdb->parts[sel],
-                                                    old_lo, old_hi);
-                                dirty        = TRUE;
-                                /* Clean FFS grow remounts live; else reboot. */
-                                /* a partition not written yet is not mounted: no reboot */
-                                if (g != GROW_REMOUNTED && g != GROW_ABORTED &&
-                                    !rdb->parts[sel].is_new) needs_reboot = TRUE;
-                                /* still new: mounts live only if it will be formatted */
-                                if (rdb->parts[sel].is_new && !rdb->parts[sel].want_format)
-                                    needs_reboot = TRUE;
-                                            if (g != GROW_NONE) refresh_all_gadgets(win, glist);
-                                }
+                                pv_part_edited(win, bd, rdb, &rdb->parts[sel], &old,
+                                               glist, &dirty, &needs_reboot);
                                 refresh_listview(win, lv_gad, rdb, sel);
                                 draw_static(win, devname, unit, rdb, (bd ? bd->disk_brand : ""),
                                             ix, iy, iw, bx, by, bw, bh,
