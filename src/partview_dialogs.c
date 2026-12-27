@@ -404,21 +404,39 @@ static void pd_range_read(struct PDRange *r, UWORD gid,
     }
 }
 
-/* At OK: take any field edited without Return/Tab, in Start, End, Size order. */
+/* Take any field edited without Return/Tab, in Start, End, Size order.
+   Which ones were edited is looked up first: taking one changes the text the
+   others should show, and an old Size would then undo a new End. */
 static void pd_range_sync(struct PDRange *r, const struct RDBInfo *rdb,
                           const struct PartInfo *pi, ULONG *lo, ULONG *hi)
 {
     static const UWORD gids[3] = { PDLG_STARTCYL, PDLG_ENDCYL, PDLG_SIZEMB };
+    BOOL  edited[3];
     UWORD k;
     for (k = 0; k < 3; k++) {
         struct Gadget *g = (k == 0) ? r->start : (k == 1) ? r->end : r->size;
         const char *shown = (k == 0) ? r->start_s : (k == 1) ? r->end_s : r->size_s;
-        if (strcmp((const char *)((struct StringInfo *)g->SpecialInfo)->Buffer,
-                   shown) != 0) {
-            pd_range_read(r, gids[k], rdb, pi, lo, hi);
-            pd_range_text(r, *lo, *hi);
-        }
+        edited[k] = (BOOL)(strcmp((const char *)
+            ((struct StringInfo *)g->SpecialInfo)->Buffer, shown) != 0);
     }
+    for (k = 0; k < 3; k++)
+        if (edited[k]) pd_range_read(r, gids[k], rdb, pi, lo, hi);
+    pd_range_text(r, *lo, *hi);
+}
+
+/* The Block Size a new partition of this type and range gets by itself:
+   index for the cycle gadget, which is set too. */
+static UWORD pd_auto_blocksize(struct Gadget *gad, struct Window *win,
+                               const struct PDRange *r, ULONG dos_type,
+                               ULONG lo, ULONG hi)
+{
+    struct TagItem st[] = { { GTCY_Active, 0 }, { TAG_DONE, 0 } };
+    ULONG cyls = (hi >= lo) ? hi - lo + 1 : 1;
+    UWORD i    = blocksize_index(recommend_block_size(dos_type,
+                                                      (UQUAD)cyls * r->bpc));
+    st[0].ti_Data = (ULONG)i;
+    GT_SetGadgetAttrsA(gad, win, NULL, st);
+    return i;
 }
 
 
@@ -801,7 +819,7 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
        raised (PFS3 can't lower it).  Blank and ghosted when not available. */
     if (re_new) is_new = TRUE;
     /* Until the user picks a Block Size, a new partition gets the one
-       recommended for the chosen filesystem (PFS3: 512 at any size). */
+       recommended for the chosen filesystem and size (PFS3: always 512). */
     if (is_new && rng.bpc > 0)
         bsz_auto = (BOOL)(blocksize_values[cur_bsz] ==
             recommend_block_size(dlg_fs_dostypes[cur_fs],
@@ -1179,13 +1197,11 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                             GT_SetGadgetAttrsA(fnsize_gad, win, NULL, st);
                         }
                         if (bsz_auto) {
-                            struct TagItem st[] = { { GTCY_Active, 0 },
-                                                    { TAG_DONE, 0 } };
-                            cur_bsz = blocksize_index(recommend_block_size(
-                                dlg_fs_dostypes[cur_fs],
-                                (UQUAD)(cur_hi - cur_lo + 1) * rng.bpc));
-                            st[0].ti_Data = (ULONG)cur_bsz;
-                            GT_SetGadgetAttrsA(bsz_gad, win, NULL, st);
+                            /* a size typed without Return counts too */
+                            pd_range_sync(&rng, rdb, pi, &cur_lo, &cur_hi);
+                            pd_range_show(&rng, win, cur_lo, cur_hi);
+                            cur_bsz = pd_auto_blocksize(bsz_gad, win, &rng,
+                                dlg_fs_dostypes[cur_fs], cur_lo, cur_hi);
                         }
                         /* a PC type is never formatted here */
                         if (volname_gad) {
@@ -1204,6 +1220,9 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                     case PDLG_SIZEMB:
                         pd_range_read(&rng, gad->GadgetID, rdb, pi, &cur_lo, &cur_hi);
                         pd_range_show(&rng, win, cur_lo, cur_hi);
+                        if (bsz_auto)
+                            cur_bsz = pd_auto_blocksize(bsz_gad, win, &rng,
+                                dlg_fs_dostypes[cur_fs], cur_lo, cur_hi);
                         break;
                     case PDLG_BLOCKSIZE:
                         cur_bsz  = (UWORD)code;
@@ -1213,6 +1232,13 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                         partition_advanced_dialog(pi);
                         break;
                     case PDLG_OK: {
+                        /* Start / End / Size: take unsubmitted edits first,
+                           the Block Size may follow them. */
+                        pd_range_sync(&rng, rdb, pi, &cur_lo, &cur_hi);
+                        pd_range_show(&rng, win, cur_lo, cur_hi);
+                        if (bsz_auto)
+                            cur_bsz = pd_auto_blocksize(bsz_gad, win, &rng,
+                                dlg_fs_dostypes[cur_fs], cur_lo, cur_hi);
                         ULONG old_dos_type   = pi->dos_type;
                         ULONG old_dev_bsz    = pi->block_size > 0 ? pi->block_size : 512;
                         ULONG old_spb        = pi->sectors_per_block > 0
@@ -1293,11 +1319,8 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                                 break;   /* stay in the dialog */
                             }
                         }
-                        /* Start / End: take unsubmitted edits, then the range
-                           must lie in the usable cylinders, clear of the
-                           other partitions. */
-                        pd_range_sync(&rng, rdb, pi, &cur_lo, &cur_hi);
-                        pd_range_show(&rng, win, cur_lo, cur_hi);
+                        /* The range must lie in the usable cylinders, clear
+                           of the other partitions. */
                         {
                             struct EasyStruct es;
                             const struct PartInfo *hit = NULL;

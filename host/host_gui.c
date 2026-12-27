@@ -1104,7 +1104,7 @@ static BOOL hg_script_step(void)
         script_click(hg_top->w.LeftEdge + g->g.LeftEdge + 12,
                      hg_top->w.TopEdge + g->g.TopEdge + 2 + row * HG_LV_ROWH + HG_LV_ROWH / 2);
     }
-    else if (!strcmp(line, "set")) {              /* set <gadget id> <text>: fill a string gadget */
+    else if (!strcmp(line, "set") || !strcmp(line, "fill")) {   /* set <gadget id> <text>: fill a string gadget */
         struct HGad *g; char *v = strchr(a, ' ');
         if (v) *v++ = '\0'; else v = a + strlen(a);
         g = script_find_gad(NULL, atoi(a));
@@ -1113,7 +1113,8 @@ static BOOL hg_script_step(void)
         g->si.Buffer[g->maxchars] = '\0';
         g->si.NumChars = g->si.BufferPos = (WORD)strlen((char *)g->si.Buffer);
         hgad_draw(g);
-        if (g->win) hw_post(g->win, IDCMP_GADGETUP, 0, 0, &g->g);   /* as if Return was pressed */
+        if (g->win && line[0] == 's')             /* as if Return was pressed; fill: typed only */
+            hw_post(g->win, IDCMP_GADGETUP, 0, 0, &g->g);
     }
     else if (!strcmp(line, "inactive")) {         /* the window loses the input focus */
         if (hg_top) hw_post(hg_top, IDCMP_INACTIVEWINDOW, 0, 0, &hg_top->w);

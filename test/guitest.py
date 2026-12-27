@@ -439,6 +439,26 @@ def main():
                           "gadid 8", "expect p.hdf"])
         check("PFS3 with a Block Size picked by hand: refused at OK, not after Write",
               rc == 0 and bsz(out) == ["4096", "4096"], out[-900:])
+
+        # The size changes: so does the recommended Block Size, also when the
+        # new number is only typed (no Return) before the next click.
+        def field(out, gid):
+            return [l.split("id=%d " % gid)[1] for l in out.splitlines() if "id=%d " % gid in l]
+        rc, out = pfs_add(["set 3 1024", "dump", "set 3 300", "dump", "set 3 2900", "dump"])
+        check("Block Size follows the size of a new partition",
+              rc == 0 and bsz(out) == ["1024", "512", "2048"], out[-900:])
+        rc, out = pfs_add(["fill 3 1024", "gadid 4", "dump"] + to_pfs[1:] + ["dump"])
+        check("size typed without Return, then another filesystem: both count",
+              rc == 0 and bsz(out)[-1:] == ["512"] and "1024" in field(out, 3)[0], out[-900:])
+        rc, out = pfs_add(["gadid 13", "set 3 1024", "dump"])
+        check("a Block Size picked by hand stays when the size changes",
+              rc == 0 and bsz(out) == ["4096"], out[-900:])
+        for name, steps in (("size", ["fill 3 1024"]), ("end", ["fill 19 1000"])):
+            rc, out = pfs_add(steps + ["gadid 8", "expect p.hdf", "lvrow 1 0", "gadid 4",
+                                       "expect Edit Partition", "dump"])
+            check("%s typed without Return, then OK: taken, with its Block Size" % name,
+                  rc == 0 and bsz(out) == ["1024" if name == "size" else "512"] and
+                  ("1024" if name == "size" else "1000") in field(out, 3 if name == "size" else 19)[0], out[-1200:])
         os.remove(p)
 
         # ---- GPT disk: a protective MBR entry is not an oversized partition --
