@@ -688,9 +688,15 @@ static BOOL ffs_inhibit_free(struct MsgPort *task)
        dol_Task, so nobody can tell whether there are locks on it. */
     if (type == 0 || type == 0x42555359UL /* 'BUSY' */) return FALSE;
     was = volume_of(task, &held);
+    /* A DOS disk without a volume: FFS is still mounting it, or it is of a kind
+       this FFS cannot read.  When none has come after 5 s nobody can have a lock
+       on it. */
+    if ((type & 0xFFFFFF00UL) == 0x444F5300UL)
+        for (i = 0; i < 50 && !was; i++) {
+            Delay(5);
+            was = volume_of(task, &held);
+        }
     if (held) return FALSE;
-    /* A DOS disk without a volume: FFS is still mounting it. */
-    if (!was && (type & 0xFFFFFF00UL) == 0x444F5300UL) return FALSE;
     if (!DoPkt(task, ACTION_INHIBIT, DOSTRUE, 0, 0, 0, 0)) return FALSE;
     if (was) {
         dl = LockDosList(LDF_VOLUMES | LDF_READ);
