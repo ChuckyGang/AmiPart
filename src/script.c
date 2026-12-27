@@ -825,6 +825,7 @@ static LONG do_init(ULONG ln, char **tok, UWORD ntok)
     if (ci_eq(tok[1], "NEW")) {
         ULONG cyls, heads, sects;
         char  szbuf[20];
+        BOOL  pc_loss;
 
         /* The whole table is replaced: DOS devices mounted from this disk
            keep the old layout.  Same refusal (and FORCE) as CLEARRDB. */
@@ -836,6 +837,13 @@ static LONG do_init(ULONG ln, char **tok, UWORD ntok)
               if (!s_st->force) { sc_err(ln, GS(MSG_CLI_DST_MOUNTED_REFUSED)); return RETURN_ERROR; }
           } }
 
+        pc_loss = MBR_LossWarning(s_st->bd, s_msg, sizeof(s_msg));
+        if (pc_loss) sc_puts(s_msg);
+        if (pc_loss && !s_st->rdb.valid && !s_st->dryrun &&
+            !sc_ask_yn(GS(MSG_CLI_INIT_Q_NEW))) {
+            sc_puts(GS(MSG_SCR_ABORTED));
+            return RETURN_ERROR;
+        }
         if (s_st->rdb.valid) {
             DP_SNPRINTF(s_msg, GS(MSG_SCR_INIT_EXISTING_RDB_FMT),
                     ln, (ULONG)s_st->rdb.cylinders,
@@ -3222,10 +3230,21 @@ static LONG do_addmbr(ULONG ln, char **tok, UWORD ntok)
 
     if (!s_st->bd)
         { sc_err(ln, GS(MSG_SCR_NO_DEV_OPEN)); return RETURN_ERROR; }
-    if (!s_st->rdb_ready || !s_st->rdb.valid)
+    if (!s_st->rdb_ready)
         { sc_err(ln, GS(MSG_SCR_NO_RDB_INIT)); return RETURN_ERROR; }
     if (!s_st->s_mbr.valid)
         { sc_err(ln, GS(MSG_SCR_ADDMBR_NO_MBR)); return RETURN_ERROR; }
+    if (!s_st->rdb.valid) {
+        /* a plain PC disk: cylinders are the device's, as INFO shows them */
+        const char *why = MBR_NoRDBRefusal(s_st->bd, &s_st->s_mbr);
+        ULONG c = 0, h = 0, s = 0;
+        if (why) { sc_err(ln, why); return RETURN_ERROR; }
+        if (BlockDev_GetGeometry(s_st->bd, &c, &h, &s)) {
+            s_st->rdb.heads   = h;
+            s_st->rdb.sectors = s;
+            s_st->rdb.hi_cyl  = MBR_LastCyl(h, s, s_st->bd->total_bytes / 512);
+        }
+    }
     if (s_st->rdb.heads == 0 || s_st->rdb.sectors == 0)
         { sc_err(ln, GS(MSG_SCR_ADDMBR_GEO_ZERO)); return RETURN_ERROR; }
 
@@ -3464,6 +3483,8 @@ static LONG do_mbrshare(ULONG ln, char **tok, UWORD ntok, BOOL on)
     v = kwarg(tok, ntok, "TYPE");
     if (v && v[0]) {
         type = MBR_ParseType(v);
+        /* Emu68: a whole disk with its own RDB, never one Amiga partition */
+        if (type == MBRT_EMU68) type = MBRT_EMPTY;
         if (type == MBRT_EMPTY)
             { sc_err(ln, GS(MSG_MBRSHARE_BAD_TYPE)); return RETURN_ERROR; }
         if (!MBR_MirrorTypeOK(type, pi->dos_type)) {

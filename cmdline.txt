@@ -532,8 +532,13 @@ MBRUNSHARE NAME=<drive>
 ADDMBR MBRTYPE=<t> STARTCYL=<cyl> ENDCYL=<cyl|+size> [ACTIVE]
 DELMBR NAME=<MBR1..MBR4>
   Add or remove a PC partition on a combined MBR+RDB disk (INIT=NEWMBR
-  first).  Types: FAT32 FAT32LBA FAT16 LINUX LINUXSWAP.  Block 0 is
-  written at once, after a Y/N question (FORCE answers Y).
+  first) or on a plain PC disk that has an MBR but no RDB; the cylinders
+  are then the device's own, as INFO shows them.  Types: FAT32 FAT32LBA
+  FAT16 LINUX LINUXSWAP EMU68.  EMU68 (or 0x76) is a "virtual drive":
+  Emu68 and some disk drivers treat it as a whole Amiga disk, which gets
+  an RDB of its own.  Block 0 is written at once, after a Y/N question
+  (FORCE answers Y).  ADDMBR refuses a GPT disk, and a disk whose RDB is
+  damaged.
   PC partitions and Amiga partitions never share blocks: ADDPART skips PC
   partitions for LOW=START / LOW=NEXT, stops HIGH before the next one (an
   error with ENFORCESIZE) and refuses a LOW that lies on one; GROW stops
@@ -683,7 +688,8 @@ INFO
 
 INIT NEW
   Create a fresh RDB on the opened device, auto-detecting geometry.
-  Overwrites any existing RDB (warns unless FORCE is set).  Refuses a disk
+  Overwrites any existing RDB (warns unless FORCE is set), and warns when
+  the disk has PC partitions (MBR or GPT) or a FAT filesystem.  Refuses a disk
   with mounted partitions unless FORCE is set, like CLEARRDB (also with
   MBR).
 
@@ -721,8 +727,9 @@ MBRUNSHARE NAME=<drive>
 
 ADDMBR TYPE=<t> START=<cyl> END=<cyl|+size> [ACTIVE]
 DELMBR NAME=<MBR1..MBR4>
-  Add or remove a PC partition on an MBR+RDB disk.  Types: FAT32 FAT32LBA
-  FAT16 LINUX LINUXSWAP.  On a disk that already has its MBR these write
+  Add or remove a PC partition on an MBR+RDB disk, or on a PC disk with an
+  MBR and no RDB.  Types: FAT32 FAT32LBA FAT16 LINUX LINUXSWAP EMU68 (see
+  ADDMBR on the command line).  On a disk that already has its MBR these write
   block 0 at once, after a Y/N question (FORCE answers Y); after INIT NEW
   MBR they wait for WRITE.  ADDPART and GROW keep clear of PC partitions
   as on the command line.

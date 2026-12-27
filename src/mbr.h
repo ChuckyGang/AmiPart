@@ -74,7 +74,7 @@ BOOL MBR_WriteEmpty(struct BlockDev *bd);
 void MBR_TypeName  (UBYTE type, char *buf);
 
 /* Parse a partition type name string (case-insensitive: FAT32, FAT32LBA,
-   FAT16, LINUX, LINUXSWAP).  Returns MBRT_EMPTY (0x00) if not recognised. */
+   FAT16, LINUX, LINUXSWAP, EMU68 or 0x76).  Returns MBRT_EMPTY (0x00) if not recognised. */
 UBYTE MBR_ParseType(const char *name);
 
 /* TRUE if cylinders lo..hi for an MBR partition would collide with the RDB
@@ -88,6 +88,17 @@ BOOL  MBR_RangeConflicts(ULONG lo, ULONG hi, const struct RDBInfo *rdb,
 /* TRUE if the table has a GPT protective entry (type 0xEE): the real
  * partition table is the GPT in blocks 1-33, which AmiPart does not read. */
 BOOL  MBR_HasGPT(const struct MBRInfo *mbr);
+
+/* May the PC partition table of a disk WITHOUT a valid RDB be edited?
+ * NULL = yes, else the reason why not (localized, no newline at the end):
+ * a GPT disk, or an RDB that is there but could not be read - its
+ * partitions are unknown, so a new entry could land on them. */
+const char *MBR_NoRDBRefusal(struct BlockDev *bd, const struct MBRInfo *mbr);
+
+/* A new RDB is about to replace what is on block 0.  TRUE, with a warning in
+ * buf (localized, ends with a newline), when that is a PC partition table
+ * with entries, a GPT or a FAT boot sector - read from the disk. */
+BOOL  MBR_LossWarning(struct BlockDev *bd, char *buf, ULONG buflen);
 
 /* TRUE if an MBR partition ending at cylinder hi (heads x sectors geometry)
  * would run past the end of the device - disk_blocks 512-byte blocks, 0 =

@@ -30,19 +30,21 @@ extern struct GfxBase       *GfxBase;
 /* ------------------------------------------------------------------ */
 
 static const char *const s_cycle_labels[] = {
-    "FAT32", "FAT32 LBA", "FAT16", "Linux", "Linux Swap", NULL
+    "FAT32", "FAT32 LBA", "FAT16", "Linux", "Linux Swap", "Emu68", NULL
 };
 static const UBYTE s_cycle_types[] = {
-    MBRT_FAT32, MBRT_FAT32LBA, MBRT_FAT16, MBRT_LINUX, MBRT_LINSWAP
+    MBRT_FAT32, MBRT_FAT32LBA, MBRT_FAT16, MBRT_LINUX, MBRT_LINSWAP,
+    MBRT_EMU68
 };
-#define MBR_CYCLE_COUNT 5
+#define MBR_CYCLE_COUNT 6
 
+/* MBR_CYCLE_COUNT for a type that is not in the list */
 static WORD type_to_idx(UBYTE type)
 {
     WORD i;
     for (i = 0; i < MBR_CYCLE_COUNT; i++)
         if (s_cycle_types[i] == type) return i;
-    return 0;
+    return MBR_CYCLE_COUNT;
 }
 
 /* ------------------------------------------------------------------ */
@@ -366,16 +368,41 @@ static BOOL mbr_edit_dialog(struct Window *parent, struct BlockDev *bd,
     char   start_buf[16], end_buf[20];
     BOOL   is_add = (own_slot >= MBR_MAX_PARTS);
 
-    ULONG heads   = (rdb && rdb->valid && rdb->heads   > 0) ? rdb->heads   : 0;
-    ULONG sectors = (rdb && rdb->valid && rdb->sectors > 0) ? rdb->sectors : 0;
+    /* without an RDB: the device's own geometry (fill_geometry_if_no_rdb) */
+    ULONG heads   = rdb ? rdb->heads   : 0;
+    ULONG sectors = rdb ? rdb->sectors : 0;
 
+    /* the list, plus the entry's own type when it is not in it: Edit must
+       not turn a type it does not know into another one */
+    const char *labels[MBR_CYCLE_COUNT + 2];
+    UBYTE types[MBR_CYCLE_COUNT + 1];
+    char  own_type[12];
     WORD  cur_type_idx;
     ULONG init_lo, init_hi;
+
+    for (cur_type_idx = 0; cur_type_idx < MBR_CYCLE_COUNT; cur_type_idx++) {
+        labels[cur_type_idx] = s_cycle_labels[cur_type_idx];
+        types[cur_type_idx]  = s_cycle_types[cur_type_idx];
+    }
+    labels[MBR_CYCLE_COUNT]     = NULL;
+    labels[MBR_CYCLE_COUNT + 1] = NULL;
+    types[MBR_CYCLE_COUNT]      = 0;
 
     if (is_add) {
         cur_type_idx = 0;
         init_lo = (rdb && rdb->valid) ? rdb->lo_cyl : 1;
         init_hi = (rdb && rdb->valid) ? rdb->hi_cyl : init_lo;
+        if (rdb && !rdb->valid && heads && sectors) {
+            /* PC disk without an RDB: from the last PC partition to the end */
+            UWORD k;
+            for (k = 0; k < MBR_MAX_PARTS; k++) {
+                ULONG phi;
+                if (!mbr->parts[k].present) continue;
+                MBR_PartCyls(&mbr->parts[k], (UQUAD)heads * sectors, NULL, &phi, NULL);
+                if (phi >= init_lo) init_lo = phi + 1;
+            }
+            init_hi = MBR_LastCyl(heads, sectors, bd ? bd->total_bytes / 512 : 0);
+        }
         /* Default start: after last RDB partition */
         if (rdb && rdb->valid && rdb->num_parts > 0) {
             ULONG last_hi = 0;
@@ -390,6 +417,11 @@ static BOOL mbr_edit_dialog(struct Window *parent, struct BlockDev *bd,
     } else {
         struct MBRPart *p = &mbr->parts[own_slot];
         cur_type_idx = (WORD)type_to_idx(p->type);
+        if (cur_type_idx == MBR_CYCLE_COUNT) {
+            MBR_TypeName(p->type, own_type);
+            labels[MBR_CYCLE_COUNT] = own_type;
+            types[MBR_CYCLE_COUNT]  = p->type;
+        }
         init_lo = (heads && sectors) ?
             MBR_LBAToCyl(p->lba_start, heads, sectors) : 0;
         init_hi = (heads && sectors) ?
@@ -479,7 +511,7 @@ static BOOL mbr_edit_dialog(struct Window *parent, struct BlockDev *bd,
         ng.ng_Flags      = PLACETEXT_LEFT;
         {
             struct TagItem ct[] = {
-                { GTCY_Labels, (IPTR)s_cycle_labels     },
+                { GTCY_Labels, (IPTR)labels             },
                 { GTCY_Active, (ULONG)cur_type_idx       },
                 { TAG_DONE, 0 }
             };
@@ -673,7 +705,7 @@ static BOOL mbr_edit_dialog(struct Window *parent, struct BlockDev *bd,
                         continue;
                     }
 
-                    result->type      = s_cycle_types[cur_type_idx];
+                    result->type      = types[cur_type_idx];
                     result->active    = (BOOL)((active_gad->Flags & GFLG_SELECTED) != 0);
                     result->present   = TRUE;
                     result->lba_start = MBR_CylToLBA(lo_cyl, heads, sectors);
@@ -739,6 +771,19 @@ void offer_add_mbr_part(struct Window *win, struct BlockDev *bd,
         es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
         EasyRequest(win, &es, NULL);
         return;
+    }
+
+    if (rdb && !rdb->valid) {
+        const char *why = MBR_NoRDBRefusal(bd, mbr);
+        if (why) {
+            es.es_StructSize   = sizeof(es);
+            es.es_Flags        = 0;
+            es.es_Title        = (UBYTE *)AMIPART_VERTITLE;
+            es.es_TextFormat   = (UBYTE *)"%s";
+            es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+            EasyRequest(win, &es, NULL, (IPTR)why);
+            return;
+        }
     }
 
     memset(&result, 0, sizeof(result));
@@ -898,6 +943,19 @@ void offer_edit_mbr_part(struct Window *win, struct BlockDev *bd,
     if (!mbr || !mbr->valid || slot >= MBR_MAX_PARTS) return;
     if (!mbr->parts[slot].present) return;
 
+    if (rdb && !rdb->valid) {
+        const char *why = MBR_NoRDBRefusal(bd, mbr);
+        if (why) {
+            es.es_StructSize   = sizeof(es);
+            es.es_Flags        = 0;
+            es.es_Title        = (UBYTE *)AMIPART_VERTITLE;
+            es.es_TextFormat   = (UBYTE *)"%s";
+            es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+            EasyRequest(win, &es, NULL, (IPTR)why);
+            return;
+        }
+    }
+
     backup = mbr->parts[slot];
     memset(&result, 0, sizeof(result));
 
@@ -910,8 +968,8 @@ void offer_edit_mbr_part(struct Window *win, struct BlockDev *bd,
        size, and the filesystem inside would no longer be where the entry
        says.  If the range was not edited, keep the exact original values. */
     {
-        ULONG hh = (rdb && rdb->valid && rdb->heads   > 0) ? rdb->heads   : 1;
-        ULONG ss = (rdb && rdb->valid && rdb->sectors > 0) ? rdb->sectors : 1;
+        ULONG hh = (rdb && rdb->heads   > 0) ? rdb->heads   : 1;
+        ULONG ss = (rdb && rdb->sectors > 0) ? rdb->sectors : 1;
         ULONG old_end = backup.lba_start + (backup.lba_size ? backup.lba_size - 1 : 0);
         ULONG new_end = result.lba_start + (result.lba_size ? result.lba_size - 1 : 0);
         if (MBR_LBAToCyl(result.lba_start, hh, ss) == MBR_LBAToCyl(backup.lba_start, hh, ss) &&

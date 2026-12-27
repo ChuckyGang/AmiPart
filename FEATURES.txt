@@ -36,7 +36,11 @@ disk image files and raw disks.
  MBR PARTITIONS
 --------------------------------------------------------------------------------
  * Add up to 4 MBR (PC-style) partitions on a combined MBR+RDB disk.
- * Supported types: FAT32, FAT32 LBA, FAT16, Linux, Linux Swap.
+ * Supported types: FAT32, FAT32 LBA, FAT16, Linux, Linux Swap, Emu68 (0x76,
+   a "virtual drive" with an RDB of its own).  An entry of any other type keeps
+   its type when it is edited.
+ * Works on a PC disk without an RDB too (Add MBR Partition, ADDMBR).  GPT disks
+   and disks with a damaged RDB are refused.
  * Each slot is labelled MBR1..MBR4; the type appears in the filesystem column.
  * The boot-active flag is shown as '*' in the boot-priority column.
  * MBR partitions are shown in the partition list and disk map (hatched bars)
@@ -332,7 +336,7 @@ disk image files and raw disks.
    - INIT NEW MBR: empty MBR at block 0, RDB at block 1 (both written by
      WRITE, like every other INIT).
    - ADDMBR TYPE=<t> START=<cyl> END=<cyl|+size> [ACTIVE]: adds an MBR
-     partition (types: FAT32 FAT32LBA FAT16 LINUX LINUXSWAP).  Writes
+     partition (types: FAT32 FAT32LBA FAT16 LINUX LINUXSWAP EMU68).  Writes
      immediately; no WRITE needed.  +size notation (e.g. END=+8G) converts
      a byte-size to an end cylinder relative to START.
    - DELMBR NAME=<MBR1..MBR4>: clears an MBR slot and writes immediately.
@@ -342,7 +346,7 @@ disk image files and raw disks.
  * CLI commands: INIT=NEWMBR, ADDMBR, DELMBR, MBRSHARE, MBRUNSHARE.
    - INIT=NEWMBR DEV=<dev>:<unit>: same as script INIT NEW MBR.
    - ADDMBR MBRTYPE=<t> STARTCYL=<cyl> ENDCYL=<cyl|+size> [ACTIVE]: adds
-     an MBR partition (device must already have an MBR from INIT=NEWMBR).
+     an MBR partition (the disk must have an MBR; an RDB is not needed).
    - DELMBR NAME=<MBR1..MBR4>: removes an MBR partition.
    - MBRSHARE NAME=<drive> [MBRTYPE=<t>] / MBRUNSHARE NAME=<drive>: as in
      scripts, written at once.  ADDPART ... MBRSHARE for a new partition.

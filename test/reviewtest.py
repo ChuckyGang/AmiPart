@@ -1014,6 +1014,104 @@ def group_pcparts(d):
         ents, sig = mbr_entries(t)
         check("CLI DELMBR with FORCE removes the entry", rc == 0 and ents[1][0] == 0, out[-300:])
 
+    # ---- issue #23: PC disks without an RDB, Emu68 type 0x76 -----------
+    def case_9():
+        fat = (0x0C, 2048, 100000)              # cylinders 2-101
+        def pc_disk(*entries):
+            if os.path.exists(t):
+                os.remove(t)
+            cli(d, "t.hdf", "CREATE SIZE=200M")
+            for i, (ptype, lba, size) in enumerate(entries):
+                set_mbr_entry(t, i, lba, size, ptype)
+
+        for typ in ("0x76", "emu68"):
+            pc_disk(fat)
+            before = data(t)
+            rc, out = cli(d, "t.hdf", "ADDMBR MBRTYPE=%s STARTCYL=102 ENDCYL=END FORCE" % typ)
+            check("no RDB: CLI ADDMBR %s" % typ,
+                  rc == 0 and mbr_entries(t)[0][:2] == [fat, (0x76, 102 * PCYL, 304 * PCYL)]
+                  and data(t)[:446] == before[:446] and data(t)[512:] == before[512:],
+                  out[-300:] + str(mbr_entries(t)))
+        pc_disk(fat)
+        before = data(t)
+        rc, out = cli(d, "t.hdf", "ADDMBR MBRTYPE=EMU68 STARTCYL=101 ENDCYL=200 FORCE")
+        check("no RDB: ADDMBR on the last cylinder of a PC partition is refused",
+              rc != 0 and data(t) == before, out[-300:])
+        rc, out = cli(d, "t.hdf", "ADDMBR MBRTYPE=EMU68 STARTCYL=102 ENDCYL=5000 FORCE")
+        check("no RDB: ADDMBR past the end is refused", rc != 0 and data(t) == before, out[-300:])
+        rc, out = script(d, ["OPEN FILE:t.hdf 0", "ADDMBR TYPE=EMU68 START=110 END=+50M"])
+        check("no RDB: script ADDMBR EMU68",
+              rc == 0 and mbr_entries(t)[0][1][:2] == (0x76, 110 * PCYL), out[-300:])
+        pc_disk((0xEE, 1, 2000))                # GPT entry that leaves room after it
+        before = data(t)
+        rc, out = cli(d, "t.hdf", "ADDMBR MBRTYPE=EMU68 STARTCYL=102 ENDCYL=200 FORCE")
+        rc2, out2 = script(d, ["OPEN FILE:t.hdf 0", "ADDMBR TYPE=EMU68 START=102 END=200"])
+        check("GPT disk: ADDMBR is refused", rc != 0 and rc2 != 0 and "GPT" in out
+              and "GPT" in out2 and data(t) == before, out[-300:] + out2[-300:])
+        new_disk()
+        with open(t, "r+b") as f:               # RDSK at block 1, checksum broken
+            f.seek(512 + 200)
+            f.write(b"XXXX")
+        before = data(t)
+        rc, out = cli(d, "t.hdf", "ADDMBR MBRTYPE=EMU68 STARTCYL=102 ENDCYL=200 FORCE")
+        check("damaged RDB: ADDMBR is refused",
+              rc != 0 and "damaged RDB" in out and data(t) == before, out[-300:])
+        new_disk()
+        cli(d, "t.hdf", "ADDPART NAME=DH0 LOW=2 HIGH=50 TYPE=DOS3 FORCE")
+        before = data(t)
+        rc, out = cli(d, "t.hdf", "MBRSHARE NAME=DH0 MBRTYPE=EMU68 FORCE")
+        rc2, out2 = script(d, ["OPEN FILE:t.hdf 0", "MBRSHARE NAME=DH0 TYPE=EMU68", "WRITE"])
+        check("MBRSHARE: an Amiga partition can't be listed as Emu68 disk",
+              rc != 0 and rc2 != 0 and data(t) == before, out[-300:] + out2[-300:])
+
+        # INIT says what is lost, and nothing is written when not answered
+        for what, setup, word in (
+                ("MBR", lambda: pc_disk(fat), "PC partition table (MBR) with\n1 partition"),
+                ("GPT", lambda: pc_disk((0xEE, 1, 0xFFFFFFFF)), "GPT partition table"),
+                ("empty disk", lambda: pc_disk(), None)):
+            for mode, line in (("NEW", "INIT NEW"), ("NEWMBR", "INIT NEW MBR")):
+                setup()
+                before = data(t)
+                rc, out = cli(d, "t.hdf", "INIT=" + mode)
+                rc2, out2 = script(d, ["OPEN FILE:t.hdf 0", line], extra="")
+                ok = ((word in out and word in out2 and rc2 != 0) if word else
+                      ("WARNING" not in out and "WARNING: this disk" not in out2 and rc2 == 0))
+                check("INIT %s on %s: %s" % (mode, what, "warns" if word else "no warning"),
+                      ok and data(t) == before, out[-300:] + out2[-300:])
+                rc, out = cli(d, "t.hdf", "INIT=" + mode + " FORCE")
+                check("INIT %s on %s: FORCE goes on" % (mode, what),
+                      rc == 0 and find_block(t, b"RDSK")[0] == (mode == "NEWMBR"), out[-300:])
+
+        # GUI Edit keeps a type (tick Active, OK); MBR rows follow the RDB's
+        for rdb in (True, False):
+            for ptype in (0x76, 0x07, 0x83):
+                if rdb:
+                    new_disk()
+                else:
+                    pc_disk()
+                set_mbr_entry(t, 0, 100000, 50000, ptype)
+                rc, out = gui(d, gui_open("t.hdf") + ["lvrow 1 0", "gadid 4",
+                              "expect Edit MBR", "gadid 2", "gadid 5", "expect t.hdf", "dump"])
+                check("GUI Edit of a type 0x%02X entry keeps the type (%s)"
+                      % (ptype, "RDB" if rdb else "no RDB"),
+                      rc == 0 and mbr_entries(t)[0][0] == (ptype, 100000, 50000)
+                      and data(t)[446] == 0x80, out[-600:] + str(mbr_entries(t)))
+        # GUI Add on a PC disk: type Emu68 is entry 5, range is preset
+        pc_disk(fat)
+        rc, out = gui(d, gui_open("t.hdf") + ["menu 1 18", "expect Add MBR"] + ["gadid 1"] * 5 +
+                     ["gadid 5", "expect t.hdf", "dump"])
+        check("GUI Add MBR partition without an RDB: Emu68 in the free space",
+              rc == 0 and mbr_entries(t)[0][1] == (0x76, 102 * PCYL, 304 * PCYL)
+              and "Emu68" in out, out[-900:] + str(mbr_entries(t)))
+        pc_disk((0xEE, 1, 2000))
+        before = data(t)
+        rc, out = gui(d, gui_open("t.hdf")[:-1] + ["expect GPT partition table", "gadid 1",
+                      "expect t.hdf", "menu 1 18", "expect GPT partition table", "gadid 1",
+                      "lvrow 1 0", "gadid 4", "expect GPT partition table", "gadid 1",
+                      "expect t.hdf"])
+        check("GUI on a GPT disk: Add MBR and Edit are refused",
+              rc == 0 and data(t) == before, out[-600:])
+
     for fn, title in (
             (case_1, 'ADDPART and PC partitions (CLI)'),
             (case_2, 'ADDPART and PC partitions (script)'),
@@ -1023,6 +1121,7 @@ def group_pcparts(d):
             (case_6, 'RDB blocks and PC partitions'),
             (case_7, 'script engine state'),
             (case_8, 'MBR read, ADDMBR / DELMBR confirmation'),
+            (case_9, 'PC disks without an RDB, Emu68 type 0x76'),
     ):
         attempt(title, fn)
 

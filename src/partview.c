@@ -647,8 +647,9 @@ static void build_part_list(struct RDBInfo *rdb, WORD sel)
 
     /* MBR partitions (if MBR is valid) */
     if (s_mbr && s_mbr->valid) {
-        ULONG heads   = (rdb && rdb->valid && rdb->heads   > 0) ? rdb->heads   : 1;
-        ULONG sectors = (rdb && rdb->valid && rdb->sectors > 0) ? rdb->sectors : 1;
+        /* no RDB: the device's own (fill_geometry_if_no_rdb) */
+        ULONG heads   = (rdb && rdb->heads   > 0) ? rdb->heads   : 1;
+        ULONG sectors = (rdb && rdb->sectors > 0) ? rdb->sectors : 1;
         for (i = 0; i < MBR_MAX_PARTS && n < MAX_LIST_ENTRIES; i++) {
             const struct MBRPart *mp = &s_mbr->parts[i];
             char tn[12], sz[16], boot[4];

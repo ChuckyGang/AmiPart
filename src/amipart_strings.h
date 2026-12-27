@@ -1762,8 +1762,13 @@
 #define MSG_MBR_RESIZE_GADGETS       1756
 #define MSG_PV_GPT_TITLE             1757
 #define MSG_PV_GPT_BODY              1758
+#define MSG_MBR_NORDB_GPT            1759
+#define MSG_MBR_NORDB_BAD_RDB        1760
+#define MSG_INIT_LOSS_GPT            1761
+#define MSG_INIT_LOSS_FAT            1762
+#define MSG_INIT_LOSS_MBR_FMT        1763
 
-#define MSG_COUNT 1759
+#define MSG_COUNT 1764
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -2880,10 +2885,10 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1102 MSG_MBR_DEL_TITLE */ "Delete MBR Partition",
     /* 1103 MSG_WRITE */ "Write",
     /* 1104 MSG_MBR_INIT_CHK */ "Add MBR at block 0",
-    /* 1105 MSG_SCR_ADDMBR_USAGE */ "ADDMBR: usage: ADDMBR TYPE=<type> START=<cyl> END=<cyl|+size> [ACTIVE]\n  Valid types: FAT32 FAT32LBA FAT16 LINUX LINUXSWAP",
+    /* 1105 MSG_SCR_ADDMBR_USAGE */ "ADDMBR: usage: ADDMBR TYPE=<type> START=<cyl> END=<cyl|+size> [ACTIVE]\n  Valid types: FAT32 FAT32LBA FAT16 LINUX LINUXSWAP EMU68",
     /* 1106 MSG_SCR_ADDMBR_NO_MBR */ "ADDMBR: no MBR on this disk. Use INIT NEW MBR first.",
     /* 1107 MSG_SCR_ADDMBR_FULL */ "ADDMBR: MBR already has 4 partitions (maximum).",
-    /* 1108 MSG_SCR_ADDMBR_BAD_TYPE */ "ADDMBR: unknown partition type. Valid: FAT32 FAT32LBA FAT16 LINUX LINUXSWAP",
+    /* 1108 MSG_SCR_ADDMBR_BAD_TYPE */ "ADDMBR: unknown partition type. Valid: FAT32 FAT32LBA FAT16 LINUX LINUXSWAP EMU68",
     /* 1109 MSG_SCR_ADDMBR_BAD_START */ "ADDMBR: START value invalid.",
     /* 1110 MSG_SCR_ADDMBR_BAD_END */ "ADDMBR: END value invalid or size too small for 1 cylinder.",
     /* 1111 MSG_SCR_ADDMBR_OVERLAP */ "ADDMBR: cylinder range overlaps an existing partition.",
@@ -2901,12 +2906,12 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1123 MSG_SCR_INFO_MBR_ROW_FMT */ "  %-5s  cyls %4lu-%4lu  %-12s  %s\n",
     /* 1124 MSG_SCR_INIT_MBR_WRITTEN */ "  MBR written at block 0 (RDB at block 1).\n",
     /* 1125 MSG_SCR_INIT_MBR_DRYRUN */ "DRYRUN: would write MBR at block 0 and place RDB at block 1.\n",
-    /* 1126 MSG_CLI_ADDMBR_NEED_TYPE */ "ADDMBR requires MBRTYPE=<type>.\n  Valid types: FAT32 FAT32LBA FAT16 LINUX LINUXSWAP\n",
+    /* 1126 MSG_CLI_ADDMBR_NEED_TYPE */ "ADDMBR requires MBRTYPE=<type>.\n  Valid types: FAT32 FAT32LBA FAT16 LINUX LINUXSWAP EMU68\n",
     /* 1127 MSG_CLI_ADDMBR_NEED_START */ "ADDMBR requires STARTCYL=<cylinder>.\n",
     /* 1128 MSG_CLI_ADDMBR_NEED_END */ "ADDMBR requires ENDCYL=<cylinder|+size>.\n",
     /* 1129 MSG_CLI_ADDMBR_NO_MBR */ "ADDMBR: disk has no MBR. Use INIT=NEWMBR to initialise MBR+RDB.\n",
     /* 1130 MSG_CLI_ADDMBR_FULL */ "ADDMBR: MBR already has 4 partitions (maximum).\n",
-    /* 1131 MSG_CLI_ADDMBR_BAD_TYPE */ "ADDMBR: unknown partition type. Valid: FAT32 FAT32LBA FAT16 LINUX LINUXSWAP\n",
+    /* 1131 MSG_CLI_ADDMBR_BAD_TYPE */ "ADDMBR: unknown partition type. Valid: FAT32 FAT32LBA FAT16 LINUX LINUXSWAP EMU68\n",
     /* 1132 MSG_CLI_ADDMBR_BAD_START */ "ADDMBR: STARTCYL value invalid.\n",
     /* 1133 MSG_CLI_ADDMBR_BAD_END */ "ADDMBR: ENDCYL value invalid or size too small for 1 cylinder.\n",
     /* 1134 MSG_CLI_ADDMBR_OVERLAP */ "ADDMBR: cylinder range overlaps an existing partition.\n",
@@ -3534,5 +3539,10 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1756 MSG_MBR_RESIZE_GADGETS */ "Resize|Cancel",
     /* 1757 MSG_PV_GPT_TITLE */ "GPT Disk",
     /* 1758 MSG_PV_GPT_BODY */ "This disk has a GPT partition table (from a PC or NAS).\nAmiPart can't show or change its partitions.\n\nTo use it as an Amiga disk, first run\nAdvanced > Clear RDB and MBR.\nEverything on the disk will then be lost.",
+    /* 1759 MSG_MBR_NORDB_GPT */ "This disk has a GPT partition table (from a PC or NAS).\nAmiPart can't add or change partitions in it.",
+    /* 1760 MSG_MBR_NORDB_BAD_RDB */ "There may be a damaged RDB on this disk: blocks 0-15 hold one\nthat is not valid, or could not be read.\nIts partitions are unknown, so the PC partition table\ncan't be changed safely.",
+    /* 1761 MSG_INIT_LOSS_GPT */ "WARNING: this disk has a GPT partition table (from a PC or NAS).\nAll its partitions will be lost.\n",
+    /* 1762 MSG_INIT_LOSS_FAT */ "WARNING: this disk has a FAT filesystem (from a PC or camera).\nEverything on it will be lost.\n",
+    /* 1763 MSG_INIT_LOSS_MBR_FMT */ "WARNING: this disk has a PC partition table (MBR) with\n%u partition(s). They will all be lost.\n",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

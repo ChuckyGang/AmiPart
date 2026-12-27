@@ -3407,7 +3407,7 @@ Add MBR at block 0
 ;
 
 MSG_SCR_ADDMBR_USAGE
-ADDMBR: usage: ADDMBR TYPE=<type> START=<cyl> END=<cyl|+size> [ACTIVE]\n  Valid types: FAT32 FAT32LBA FAT16 LINUX LINUXSWAP
+ADDMBR: usage: ADDMBR TYPE=<type> START=<cyl> END=<cyl|+size> [ACTIVE]\n  Valid types: FAT32 FAT32LBA FAT16 LINUX LINUXSWAP EMU68
 ;
 MSG_SCR_ADDMBR_NO_MBR
 ADDMBR: no MBR on this disk. Use INIT NEW MBR first.
@@ -3416,7 +3416,7 @@ MSG_SCR_ADDMBR_FULL
 ADDMBR: MBR already has 4 partitions (maximum).
 ;
 MSG_SCR_ADDMBR_BAD_TYPE
-ADDMBR: unknown partition type. Valid: FAT32 FAT32LBA FAT16 LINUX LINUXSWAP
+ADDMBR: unknown partition type. Valid: FAT32 FAT32LBA FAT16 LINUX LINUXSWAP EMU68
 ;
 MSG_SCR_ADDMBR_BAD_START
 ADDMBR: START value invalid.
@@ -3470,7 +3470,7 @@ MSG_SCR_INIT_MBR_DRYRUN
 DRYRUN: would write MBR at block 0 and place RDB at block 1.\n
 ;
 MSG_CLI_ADDMBR_NEED_TYPE
-ADDMBR requires MBRTYPE=<type>.\n  Valid types: FAT32 FAT32LBA FAT16 LINUX LINUXSWAP\n
+ADDMBR requires MBRTYPE=<type>.\n  Valid types: FAT32 FAT32LBA FAT16 LINUX LINUXSWAP EMU68\n
 ;
 MSG_CLI_ADDMBR_NEED_START
 ADDMBR requires STARTCYL=<cylinder>.\n
@@ -3485,7 +3485,7 @@ MSG_CLI_ADDMBR_FULL
 ADDMBR: MBR already has 4 partitions (maximum).\n
 ;
 MSG_CLI_ADDMBR_BAD_TYPE
-ADDMBR: unknown partition type. Valid: FAT32 FAT32LBA FAT16 LINUX LINUXSWAP\n
+ADDMBR: unknown partition type. Valid: FAT32 FAT32LBA FAT16 LINUX LINUXSWAP EMU68\n
 ;
 MSG_CLI_ADDMBR_BAD_START
 ADDMBR: STARTCYL value invalid.\n
@@ -5431,4 +5431,19 @@ GPT Disk
 ;
 MSG_PV_GPT_BODY
 This disk has a GPT partition table (from a PC or NAS).\nAmiPart can't show or change its partitions.\n\nTo use it as an Amiga disk, first run\nAdvanced > Clear RDB and MBR.\nEverything on the disk will then be lost.
+;
+MSG_MBR_NORDB_GPT
+This disk has a GPT partition table (from a PC or NAS).\nAmiPart can't add or change partitions in it.
+;
+MSG_MBR_NORDB_BAD_RDB
+There may be a damaged RDB on this disk: blocks 0-15 hold one\nthat is not valid, or could not be read.\nIts partitions are unknown, so the PC partition table\ncan't be changed safely.
+;
+MSG_INIT_LOSS_GPT
+WARNING: this disk has a GPT partition table (from a PC or NAS).\nAll its partitions will be lost.\n
+;
+MSG_INIT_LOSS_FAT
+WARNING: this disk has a FAT filesystem (from a PC or camera).\nEverything on it will be lost.\n
+;
+MSG_INIT_LOSS_MBR_FMT
+WARNING: this disk has a PC partition table (MBR) with\n%u partition(s). They will all be lost.\n
 ;

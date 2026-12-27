@@ -3032,6 +3032,8 @@ static LONG cmd_mbrshare(const char *devname, ULONG unit, BOOL force,
     if (nlen > 0 && name[nlen - 1] == ':') name[--nlen] = '\0';
     if (on && type_s && type_s[0]) {
         type = MBR_ParseType(type_s);
+        /* Emu68: a whole disk with its own RDB, never one Amiga partition */
+        if (type == MBRT_EMU68) type = MBRT_EMPTY;
         if (type == MBRT_EMPTY) {
             cli_puts(GS(MSG_MBRSHARE_BAD_TYPE)); cli_puts("\n");
             return RETURN_WARN;
@@ -3234,6 +3236,8 @@ static LONG cmd_init_new(struct BlockDev *bd, BOOL force)
         cli_puts(outbuf);
     }
 
+    if (MBR_LossWarning(bd, outbuf, sizeof(outbuf)))
+        cli_puts(outbuf);
     if (!ask_yn(question, force))
         return RC_DECLINED;
 
@@ -3366,6 +3370,8 @@ static LONG cmd_init_newmbr(struct BlockDev *bd, BOOL force)
         cli_puts(outbuf);
     }
 
+    if (MBR_LossWarning(bd, outbuf, sizeof(outbuf)))
+        cli_puts(outbuf);
     if (!ask_yn(question, force))
         return RC_DECLINED;
 
@@ -3843,21 +3849,32 @@ static LONG cmd_addmbr(const char *devname, ULONG unit, BOOL force,
     if (!bd) return RETURN_ERROR;
 
     memset(s_rdb, 0, sizeof(*s_rdb));
-    if (!cli_read_rdb(bd, s_rdb) || !s_rdb->valid) {
-        cli_puts(GS(MSG_CLI_NO_RDB_FOUND));
-        BlockDev_Close(bd);
-        return RETURN_ERROR;
-    }
-    if (s_rdb->heads == 0 || s_rdb->sectors == 0) {
-        cli_puts(GS(MSG_CLI_ADDMBR_GEO_ZERO));
-        RDB_FreeCode(s_rdb);
-        BlockDev_Close(bd);
-        return RETURN_ERROR;
-    }
+    cli_read_rdb(bd, s_rdb);
 
     memset(&mbr, 0, sizeof(mbr));
     if (!MBR_Read(bd, &mbr) || !mbr.valid) {
         cli_puts(GS(MSG_CLI_ADDMBR_NO_MBR));
+        RDB_FreeCode(s_rdb);
+        BlockDev_Close(bd);
+        return RETURN_ERROR;
+    }
+    if (!s_rdb->valid) {
+        /* a plain PC disk: cylinders are the device's, as INFO shows them */
+        const char *why = MBR_NoRDBRefusal(bd, &mbr);
+        ULONG c = 0, h = 0, s = 0;
+        if (why) {
+            cli_puts(why); cli_puts("\n");
+            BlockDev_Close(bd);
+            return RETURN_ERROR;
+        }
+        if (BlockDev_GetGeometry(bd, &c, &h, &s)) {
+            s_rdb->heads   = h;
+            s_rdb->sectors = s;
+            s_rdb->hi_cyl  = MBR_LastCyl(h, s, bd->total_bytes / 512);
+        }
+    }
+    if (s_rdb->heads == 0 || s_rdb->sectors == 0) {
+        cli_puts(GS(MSG_CLI_ADDMBR_GEO_ZERO));
         RDB_FreeCode(s_rdb);
         BlockDev_Close(bd);
         return RETURN_ERROR;

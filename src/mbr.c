@@ -8,6 +8,7 @@
 #include "clib.h"
 #include "rdb.h"
 #include "mbr.h"
+#include "locale_support.h"
 
 extern struct ExecBase *SysBase;
 
@@ -21,11 +22,12 @@ static const struct { UBYTE type; const char *name; } s_types[] = {
     { MBRT_FAT16,    "FAT16"      },
     { MBRT_LINUX,    "Linux"      },
     { MBRT_LINSWAP,  "Linux Swap" },
+    { MBRT_EMU68,    "Emu68"      },
 };
 #define S_NTYPES ((UWORD)(sizeof(s_types) / sizeof(s_types[0])))
 
 /* Parse a type name to its byte code (case-insensitive).
-   Accepted: FAT32, FAT32LBA, FAT16, LINUX, LINUXSWAP.
+   Accepted: FAT32, FAT32LBA, FAT16, LINUX, LINUXSWAP, EMU68 (or 0x76).
    Returns MBRT_EMPTY (0) if name is not recognised. */
 UBYTE MBR_ParseType(const char *name)
 {
@@ -35,6 +37,8 @@ UBYTE MBR_ParseType(const char *name)
         { "FAT16",     MBRT_FAT16    },
         { "LINUX",     MBRT_LINUX    },
         { "LINUXSWAP", MBRT_LINSWAP  },
+        { "EMU68",     MBRT_EMU68    },
+        { "0X76",      MBRT_EMU68    },
     };
     UWORD t;
     for (t = 0; t < sizeof(tbl)/sizeof(tbl[0]); t++) {
@@ -766,6 +770,42 @@ static BOOL mbr_cyls_overlap(ULONG a_lo, ULONG a_hi, ULONG b_lo, ULONG b_hi)
     return (BOOL)(a_lo <= b_hi && b_lo <= a_hi);
 }
 
+const char *MBR_NoRDBRefusal(struct BlockDev *bd, const struct MBRInfo *mbr)
+{
+    const char *why = NULL;
+    UBYTE *buf;
+    ULONG  blk;
+
+    if (MBR_HasGPT(mbr)) return GS(MSG_MBR_NORDB_GPT);
+    buf = (UBYTE *)AllocVec(512, MEMF_PUBLIC | MEMF_CLEAR);
+    if (!buf) return GS(MSG_MBR_NORDB_BAD_RDB);
+    /* RDB_Read skips a block it cannot read and an RDSK with a wrong
+       checksum.  Either way there may be Amiga partitions on this disk. */
+    for (blk = 0; blk < RDB_SCAN_LIMIT && !why; blk++)
+        if (!BlockDev_ReadBlock(bd, blk, buf) ||
+            (buf[0] == 'R' && buf[1] == 'D' && buf[2] == 'S' && buf[3] == 'K'))
+            why = GS(MSG_MBR_NORDB_BAD_RDB);
+    FreeVec(buf);
+    return why;
+}
+
+BOOL MBR_LossWarning(struct BlockDev *bd, char *buf, ULONG buflen)
+{
+    struct MBRInfo mbr;
+
+    memset(&mbr, 0, sizeof(mbr));
+    if (!MBR_Read(bd, &mbr)) return FALSE;
+    if (MBR_HasGPT(&mbr))
+        snprintf(buf, buflen, "%s", GS(MSG_INIT_LOSS_GPT));
+    else if (mbr.superfloppy)
+        snprintf(buf, buflen, "%s", GS(MSG_INIT_LOSS_FAT));
+    else if (MBR_Count(&mbr) > 0)
+        snprintf(buf, buflen, GS(MSG_INIT_LOSS_MBR_FMT), (unsigned)MBR_Count(&mbr));
+    else
+        return FALSE;
+    return TRUE;
+}
+
 BOOL MBR_RangePastEnd(ULONG hi, ULONG heads, ULONG sectors, UQUAD disk_blocks)
 {
     UQUAD end;   /* first block after the partition */
@@ -823,8 +863,9 @@ BOOL MBR_RangeConflicts(ULONG lo, ULONG hi, const struct RDBInfo *rdb,
 
     /* other MBR slots */
     if (mbr && mbr->valid) {
-        ULONG heads   = (rdb && rdb->valid && rdb->heads   > 0) ? rdb->heads   : 1;
-        ULONG sectors = (rdb && rdb->valid && rdb->sectors > 0) ? rdb->sectors : 1;
+        /* without an RDB these are the device's own, when the caller set them */
+        ULONG heads   = (rdb && rdb->heads   > 0) ? rdb->heads   : 1;
+        ULONG sectors = (rdb && rdb->sectors > 0) ? rdb->sectors : 1;
         for (i = 0; i < MBR_MAX_PARTS; i++) {
             ULONG olo, ohi;
             if (i == (UWORD)own_slot) continue;
