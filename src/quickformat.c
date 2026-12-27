@@ -242,6 +242,13 @@ static BOOL mount_partition(struct BlockDev *bd, const struct RDBInfo *rdb,
 
     /* Attach the resolved handler (seglist etc.) - MakeDosNode leaves it blank. */
     apply_patch(node, &fp);
+    /* The ROM's own FFS has FileSysEntries that name no segment.  The boot code
+       fills it in for the partitions it finds; do the same here, as not every
+       dos.library does so when the handler is started. */
+    if (!node->dn_SegList && !node->dn_Handler &&
+        (pi->dos_type & 0xFFFFFF00UL) == 0x444F5300UL)
+        node->dn_SegList = ((struct RootNode *)
+            ((struct DosLibrary *)DOSBase)->dl_Root)->rn_FileHandlerSegment;
     /* Non-BCPL handlers (FFS etc.) need dn_GlobalVec = -1.  If the FileSysEntry
        didn't patch it, default it so CreateProc doesn't treat the handler as a
        BCPL segment and fail to start it. */
@@ -637,6 +644,75 @@ static struct DosList *match_partition(struct DosList *head,
     return NULL;
 }
 
+/* The volume a handler has in the DOS list now, NULL if none. */
+static struct DosList *volume_of(struct MsgPort *task, BOOL *locked)
+{
+    struct DosList *dl, *vol = NULL;
+
+    *locked = FALSE;
+    dl = LockDosList(LDF_VOLUMES | LDF_READ);
+    while ((dl = NextDosEntry(dl, LDF_VOLUMES)) != NULL)
+        if (dl->dol_Task == task) {
+            vol = dl;
+            if (dl->dol_misc.dol_volume.dol_LockList) *locked = TRUE;
+        }
+    UnLockDosList(LDF_VOLUMES | LDF_READ);
+    return vol;
+}
+
+/* id_DiskType as the handler reports it, 0 if it does not answer. */
+static ULONG disk_type_of(struct MsgPort *task)
+{
+    ULONG buf[(sizeof(struct InfoData) + 3) / 4 + 1];
+    struct InfoData *id = (struct InfoData *)(((ULONG)buf + 3) & ~3UL);
+
+    memset(buf, 0, sizeof(buf));
+    if (!DoPkt(task, ACTION_DISK_INFO, MKBADDR(id), 0, 0, 0, 0)) return 0;
+    return (ULONG)id->id_DiskType;
+}
+
+/* Inhibit an FFS handler and tell whether its volume is free.  FFS keeps its
+ * locks and open files to itself while the disk is in the drive; only when it
+ * lets go of the volume does it show them: a volume nobody holds leaves the DOS
+ * list, one with locks stays there without a handler.
+ * TRUE: free, and the handler stays inhibited.  FALSE: held, not to be told, or
+ * it refuses to be inhibited; it works on as before. */
+static BOOL ffs_inhibit_free(struct MsgPort *task)
+{
+    struct DosList *dl, *was;
+    BOOL  held;
+    ULONG type = disk_type_of(task);
+    int   i;
+
+    /* Inhibited already, e.g. after a NOUNMOUNT grow: its volume entry has no
+       dol_Task, so nobody can tell whether there are locks on it. */
+    if (type == 0 || type == 0x42555359UL /* 'BUSY' */) return FALSE;
+    was = volume_of(task, &held);
+    /* A DOS disk without a volume: FFS is still mounting it, or it is of a kind
+       this FFS cannot read.  When none has come after 5 s nobody can have a lock
+       on it. */
+    if ((type & 0xFFFFFF00UL) == 0x444F5300UL)
+        for (i = 0; i < 50 && !was; i++) {
+            Delay(5);
+            was = volume_of(task, &held);
+        }
+    if (held) return FALSE;
+    if (!DoPkt(task, ACTION_INHIBIT, DOSTRUE, 0, 0, 0, 0)) return FALSE;
+    if (was) {
+        dl = LockDosList(LDF_VOLUMES | LDF_READ);
+        while ((dl = NextDosEntry(dl, LDF_VOLUMES)) != NULL)
+            if (dl == was) held = TRUE;
+        UnLockDosList(LDF_VOLUMES | LDF_READ);
+    }
+    if (held) {
+        BOOL locked;
+        DoPkt(task, ACTION_INHIBIT, DOSFALSE, 0, 0, 0, 0);
+        /* FFS mounts the volume again on its own time; up to 5 s. */
+        for (i = 0; i < 50 && !volume_of(task, &locked); i++) Delay(5);
+    }
+    return (BOOL)!held;
+}
+
 /* UnmountPartition - take *our* partition offline before an offline grow.
  *
  * Unlike UnmountDevice (name-only), this matches the on-disk RDB name *on our
@@ -692,7 +768,25 @@ BOOL UnmountPartition(struct BlockDev *bd, const char *name,
         int  tries;
         BOOL died = FALSE;
         for (tries = 0; tries < 8; tries++) {
+            /* Inhibited by somebody else, e.g. after a NOUNMOUNT grow: the
+               handler has lost sight of the locks on its volume, and the FFS of
+               3.2 and pfs3aio would end in spite of them.  Whoever holds one
+               waits for ever then. */
+            if (disk_type_of(task) == 0x42555359UL /* 'BUSY' */) {
+                if (tries == 0 && progress) progress(ud, GS(MSG_QF_WAIT_SETTLE));
+                Delay(25);
+                continue;
+            }
             if (DoPkt(task, ACTION_DIE, 0, 0, 0, 0, 0)) { died = TRUE; break; }
+            /* The FFS of Kickstart 2.0 to 3.1 does not know the packet at all.
+               When nobody holds the volume, leave the handler inhibited: it has
+               let go of the disk and neither reads nor writes it.  Its process
+               stays, idle, until the next reset.  A volume written to a moment
+               ago is held by FFS itself for a few seconds, hence the retries. */
+            if (IoErr() == ERROR_ACTION_NOT_KNOWN && ffs_inhibit_free(task)) {
+                died = TRUE;
+                break;
+            }
             if (tries == 0 && progress) progress(ud, GS(MSG_QF_WAIT_SETTLE));
             Delay(25);          /* ~0.5s on PAL; up to ~4s total before giving up */
         }
