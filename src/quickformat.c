@@ -768,6 +768,15 @@ BOOL UnmountPartition(struct BlockDev *bd, const char *name,
         int  tries;
         BOOL died = FALSE;
         for (tries = 0; tries < 8; tries++) {
+            /* Inhibited by somebody else, e.g. after a NOUNMOUNT grow: the
+               handler has lost sight of the locks on its volume, and the FFS of
+               3.2 and pfs3aio would end in spite of them.  Whoever holds one
+               waits for ever then. */
+            if (disk_type_of(task) == 0x42555359UL /* 'BUSY' */) {
+                if (tries == 0 && progress) progress(ud, GS(MSG_QF_WAIT_SETTLE));
+                Delay(25);
+                continue;
+            }
             if (DoPkt(task, ACTION_DIE, 0, 0, 0, 0, 0)) { died = TRUE; break; }
             /* The FFS of Kickstart 2.0 to 3.1 does not know the packet at all.
                When nobody holds the volume, leave the handler inhibited: it has
