@@ -164,7 +164,8 @@ disk image files and raw disks.
    RDB (the FSHD/LSEG code added with ADDFS - exactly what the ROM does at
    boot) or from the FSHD's handler path (e.g. L:pfs3aio), and registered in
    FileSystem.resource for the rest of the session.
- * Recommends a block size based on the partition size.
+ * Recommends a block size based on the partition size and filesystem
+   (PFS3: always 512).
  * Symbolic cylinder values: LOW=START / NEXT, HIGH=END / +<size>.
  * Most flags are available even if the device does not technically support
    them (Bootable, Automount, DirectSCSI, SyncSCSI, ...).

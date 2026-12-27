@@ -47,6 +47,10 @@ ULONG parse_dostype(const char *s);
    DosList device (avoids colliding with e.g. the boot DH0).  buf >= 8 bytes. */
 void  next_drive_name(const struct RDBInfo *rdb, char *buf);
 
+/* Block size in bytes to suggest for a new partition: by filesystem and
+   size (blocks = device blocks of 512 bytes). */
+ULONG recommend_block_size(ULONG dos_type, UQUAD blocks);
+
 void  partition_advanced_dialog(struct PartInfo *pi);
 /* bd (may be NULL) is the disk being edited: used to read / raise the
    PFS3 max. filename size of the partition while it is mounted. */

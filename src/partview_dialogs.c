@@ -667,6 +667,8 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
     struct PartInfo saved_pi     = *pi;
     UWORD           cur_fs       = 1;   /* default FFS */
     UWORD           cur_bsz      = 0;   /* default 512 */
+    struct Gadget  *bsz_gad      = NULL;
+    BOOL            bsz_auto     = FALSE; /* new: Block Size follows the filesystem */
     /* Extra rows shown only when adding a new partition. */
     UWORD           dlg_rows     = (is_new || pi->is_new)
                                           ? (PDLG_ROWS + PDLG_NEW_EXTRA_ROWS)
@@ -798,6 +800,12 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
        or - editing - the mounted volume's current value, which can be
        raised (PFS3 can't lower it).  Blank and ghosted when not available. */
     if (re_new) is_new = TRUE;
+    /* Until the user picks a Block Size, a new partition gets the one
+       recommended for the chosen filesystem (PFS3: 512 at any size). */
+    if (is_new && rng.bpc > 0)
+        bsz_auto = (BOOL)(blocksize_values[cur_bsz] ==
+            recommend_block_size(dlg_fs_dostypes[cur_fs],
+                                 (UQUAD)(cur_hi - cur_lo + 1) * rng.bpc));
     strncpy(orig_name, pi->drive_name, sizeof(orig_name) - 1);
     orig_name[sizeof(orig_name) - 1] = '\0';
     fn_str[0] = '\0';
@@ -965,7 +973,8 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
             { struct TagItem bs[]={{GTCY_Labels,(IPTR)blocksize_labels},
                                    {GTCY_Active,(ULONG)cur_bsz},{TAG_DONE,0}};
               prev=CreateGadgetA(CYCLE_KIND,prev,&ng,bs);
-              if (!prev) goto cleanup; }
+              if (!prev) goto cleanup;
+              bsz_gad=prev; }
 
             /* Max. name length (PFS3 only; see fn_str above) */
             ng.ng_LeftEdge=col2_x; ng.ng_TopEdge=ROW_Y(row);
@@ -1169,6 +1178,15 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                             st[0].ti_Data = (ULONG)!FN_ENABLED(cur_fs);
                             GT_SetGadgetAttrsA(fnsize_gad, win, NULL, st);
                         }
+                        if (bsz_auto) {
+                            struct TagItem st[] = { { GTCY_Active, 0 },
+                                                    { TAG_DONE, 0 } };
+                            cur_bsz = blocksize_index(recommend_block_size(
+                                dlg_fs_dostypes[cur_fs],
+                                (UQUAD)(cur_hi - cur_lo + 1) * rng.bpc));
+                            st[0].ti_Data = (ULONG)cur_bsz;
+                            GT_SetGadgetAttrsA(bsz_gad, win, NULL, st);
+                        }
                         /* a PC type is never formatted here */
                         if (volname_gad) {
                             struct TagItem st[] = { { GA_Disabled, 0 },
@@ -1187,7 +1205,10 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                         pd_range_read(&rng, gad->GadgetID, rdb, pi, &cur_lo, &cur_hi);
                         pd_range_show(&rng, win, cur_lo, cur_hi);
                         break;
-                    case PDLG_BLOCKSIZE: cur_bsz = (UWORD)code; break;
+                    case PDLG_BLOCKSIZE:
+                        cur_bsz  = (UWORD)code;
+                        bsz_auto = FALSE;   /* picked by hand: keep it */
+                        break;
                     case PDLG_ADVANCED:
                         partition_advanced_dialog(pi);
                         break;
@@ -1338,6 +1359,22 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                                     break;
                                 }
                             }
+                        }
+                        /* The internal PFS3 formatter writes 512-byte blocks
+                           only: say so now, not after the table is written. */
+                        if (is_new && new_fs_bsz != 512 &&
+                            PFS_IsSupportedType(new_dos_type) &&
+                            !(noformat_gad->Flags & GFLG_SELECTED) &&
+                            !(osformat_gad->Flags & GFLG_SELECTED) &&
+                            ((struct StringInfo *)volname_gad->SpecialInfo)->Buffer[0]) {
+                            struct EasyStruct es;
+                            es.es_StructSize   = sizeof(es);
+                            es.es_Flags        = 0;
+                            es.es_Title        = (UBYTE *)AMIPART_VERTITLE;
+                            es.es_TextFormat   = (UBYTE *)GS(MSG_DLG_PFS_BLOCKSIZE);
+                            es.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+                            EasyRequest(win, &es, NULL, TAG_DONE);
+                            break;   /* stay in the dialog */
                         }
                         /* A moved start leaves the filesystem behind: its
                            data becomes unreadable.  Move keeps the data. */

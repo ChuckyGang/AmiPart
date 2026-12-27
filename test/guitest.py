@@ -15,6 +15,7 @@ What is checked:
   - the map zoom controls change the view and leave the table alone
   - Filesystems > Add defaults to the built-in pfs3aio; a file named by
     the user is used instead, whatever its version
+  - a new PFS3 partition gets a block size the formatter can write
   - every menu entry can be opened without the program failing
 
 Build first:  make -C host amipart gui
@@ -349,6 +350,58 @@ def main():
                 if rc != 0:
                     bad.append("%d/%d rc=%d %s" % (m, i, rc, out[-200:]))
         check("all %d menu entries open" % sum(MENUS.values()), not bad, "; ".join(bad))
+        # ---- new PFS3 partition over 512 MB: block size 512 ------------------
+        # The block size recommended by partition size is meant for FFS; the
+        # internal PFS3 formatter writes 512-byte blocks only.  5 clicks on
+        # the filesystem cycle: FFS -> PFS\3 (the added driver, last entry).
+        p = os.path.join(d, "p.hdf")
+
+        def pfs_add(steps):
+            if os.path.exists(p):
+                os.remove(p)
+            cli(p, "CREATE SIZE=3G")
+            cli(p, "INIT NEW FORCE")
+            return gui(d, open_image("p.hdf") + [
+                "gadid 6", "expect FileSystem Drivers", "gadid 3",
+                "expect Add FileSystem Driver", "gadid 4", "gadid 6",
+                "gadid 3", "expect Add Partition"] + steps)
+
+        def bsz(out):
+            """Block Size shown in each dump of the partition dialog"""
+            return [l.split('active="')[1].split('"')[0]
+                    for l in out.splitlines() if "id=13 cycle" in l]
+
+        def pfs_root():
+            """First block of the partition holds a PFS3 boot block"""
+            r = cli(p, "INFO").stdout
+            line = [l for l in r.splitlines() if "DH0" in l]
+            return r, len(line) == 1 and "PFS" in line[0]
+
+        to_pfs = ["gadid 4"] * 5
+        write = ["gadid 7", "expect Write partition table", "gadid 1"]
+        rc, out = pfs_add(["dump"] + to_pfs + ["dump", "gadid 8", "expect p.hdf"] + write
+                          + ["expect formatted as", "gadid 1"])
+        info, listed = pfs_root()
+        check("new PFS3 partition of 3 GB: Block Size goes to 512 and it is formatted",
+              rc == 0 and bsz(out) == ["2048", "512"] and listed, out[-900:] + info[-300:])
+        rc, out = pfs_add(to_pfs + ["dump", "gadid 4", "gadid 4", "dump"])  # on to OFS, FFS
+        check("back from PFS3 to FFS: the recommended Block Size returns",
+              rc == 0 and bsz(out) == ["512", "2048"], out[-900:])
+        # Edit before Write: still follows the filesystem
+        rc, out = pfs_add(to_pfs + ["gadid 8", "expect p.hdf", "lvrow 1 0", "gadid 4",
+                                    "expect Edit Partition", "dump",
+                                    "gadid 4", "gadid 4", "dump"])
+        check("PFS3 partition edited before Write: Block Size follows a change to FFS",
+              rc == 0 and bsz(out) == ["512", "2048"], out[-900:])
+        # A size picked by hand is kept; OK refuses it while it would fail
+        rc, out = pfs_add(["gadid 13"] + to_pfs + ["dump", "gadid 8",
+                          "expect needs Block Size 512", "gadid 1",
+                          "expect Add Partition", "gadid 15", "dump",    # do not format
+                          "gadid 8", "expect p.hdf"])
+        check("PFS3 with a Block Size picked by hand: refused at OK, not after Write",
+              rc == 0 and bsz(out) == ["4096", "4096"], out[-900:])
+        os.remove(p)
+
         # ---- GPT disk: a protective MBR entry is not an oversized partition --
         g = os.path.join(d, "g.hdf")
 

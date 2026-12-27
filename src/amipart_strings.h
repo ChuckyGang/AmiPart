@@ -1767,8 +1767,9 @@
 #define MSG_INIT_LOSS_GPT            1761
 #define MSG_INIT_LOSS_FAT            1762
 #define MSG_INIT_LOSS_MBR_FMT        1763
+#define MSG_DLG_PFS_BLOCKSIZE        1764
 
-#define MSG_COUNT 1764
+#define MSG_COUNT 1765
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3544,5 +3545,6 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1761 MSG_INIT_LOSS_GPT */ "WARNING: this disk has a GPT partition table (from a PC or NAS).\nAll its partitions will be lost.\n",
     /* 1762 MSG_INIT_LOSS_FAT */ "WARNING: this disk has a FAT filesystem (from a PC or camera).\nEverything on it will be lost.\n",
     /* 1763 MSG_INIT_LOSS_MBR_FMT */ "WARNING: this disk has a PC partition table (MBR) with\n%u partition(s). They will all be lost.\n",
+    /* 1764 MSG_DLG_PFS_BLOCKSIZE */ "PFS3 needs Block Size 512 when AmiPart formats it.\n\nSet Block Size to 512, or tick \"OS format\" if your\nPFS3 version supports larger blocks.",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

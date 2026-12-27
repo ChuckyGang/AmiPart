@@ -5447,3 +5447,6 @@ WARNING: this disk has a FAT filesystem (from a PC or camera).\nEverything on it
 MSG_INIT_LOSS_MBR_FMT
 WARNING: this disk has a PC partition table (MBR) with\n%u partition(s). They will all be lost.\n
 ;
+MSG_DLG_PFS_BLOCKSIZE
+PFS3 needs Block Size 512 when AmiPart formats it.\n\nSet Block Size to 512, or tick "OS format" if your\nPFS3 version supports larger blocks.
+;

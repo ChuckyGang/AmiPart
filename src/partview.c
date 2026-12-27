@@ -1835,15 +1835,29 @@ void next_drive_name(const struct RDBInfo *rdb, char *buf)
     strncpy(buf, "DH0", 31);   /* fallback, shouldn't happen */
 }
 
-/* Recommend block_size / sectors_per_block / max_transfer / mask for a
- * brand-new partition. Logical FFS block size grows with partition size
- * (conservative FFS buckets); MaxTransfer/Mask default to safe IDE values
- * (0x1FE00 = 255 sectors, 0x7FFFFFFE).
+/* Recommended filesystem block size for a new partition of this many
+ * device blocks (512 bytes each).  PFS3 is always 512: pfs3aio 19.2 and
+ * the internal formatter write nothing else.  For the others it grows with
+ * the partition size (conservative FFS buckets):
  *   <=512 MB -> 512   (spb=1)
  *   <=2 GB   -> 1024  (spb=2)
  *   <=4 GB   -> 2048  (spb=4)
- *   > 4 GB   -> 4096  (spb=8)
- * The dialog displays block_size * sectors_per_block as the FFS block size. */
+ *   > 4 GB   -> 4096  (spb=8) */
+ULONG recommend_block_size(ULONG dos_type, UQUAD blocks)
+{
+    UQUAD bytes = blocks * 512ULL;
+
+    if (PFS_IsSupportedType(dos_type))                  return 512;
+    if (bytes <= (UQUAD)512 * 1024 * 1024)              return 512;
+    if (bytes <= (UQUAD)2   * 1024 * 1024 * 1024)       return 1024;
+    if (bytes <= (UQUAD)4   * 1024 * 1024 * 1024)       return 2048;
+    return 4096;
+}
+
+/* Recommend block_size / sectors_per_block / max_transfer / mask for a
+ * brand-new partition (pi->dos_type already set).  MaxTransfer/Mask default
+ * to safe IDE values (0x1FE00 = 255 sectors, 0x7FFFFFFE).
+ * The dialog displays block_size * sectors_per_block as the block size. */
 static void recommend_new_part_defaults(const struct RDBInfo *rdb,
                                         ULONG low_cyl, ULONG high_cyl,
                                         struct PartInfo *pi)
@@ -1851,16 +1865,10 @@ static void recommend_new_part_defaults(const struct RDBInfo *rdb,
     ULONG heads   = rdb->heads   > 0 ? rdb->heads   : 1;
     ULONG sectors = rdb->sectors > 0 ? rdb->sectors : 1;
     ULONG cyls    = (high_cyl >= low_cyl) ? (high_cyl - low_cyl + 1) : 1;
-    UQUAD bytes   = (UQUAD)cyls * heads * sectors * 512ULL;
-    ULONG spb;
-
-    if      (bytes <= (UQUAD)512 * 1024 * 1024)         spb = 1;
-    else if (bytes <= (UQUAD)2   * 1024 * 1024 * 1024)  spb = 2;
-    else if (bytes <= (UQUAD)4   * 1024 * 1024 * 1024)  spb = 4;
-    else                                                spb = 8;
 
     pi->block_size        = 512;
-    pi->sectors_per_block = spb;
+    pi->sectors_per_block = recommend_block_size(pi->dos_type,
+                                (UQUAD)cyls * heads * sectors) / 512;
     pi->max_transfer      = 0x0001FE00UL;
     pi->mask              = 0x7FFFFFFEUL;
 }
