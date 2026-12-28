@@ -8,6 +8,8 @@ A native AmigaOS 2.x hard disk partition editor with full RDB (Rigid Disk Block)
 
 **[Latest release](https://github.com/ChuckyGang/AmiPart)** — including the executable, an autoboot ADF, a native Linux CLI binary, and the experimental Linux GUI binary. Click **Releases** on that page, then **Assets**, to see the downloadable files.
 
+**Latest build** — the newest code, rebuilt on every change and less tested than a release. It is on the same **Releases** page, under **Latest build**.
+
 ## Linux CLI
 
 AmiPart also builds as a **native Linux command-line tool** from the same

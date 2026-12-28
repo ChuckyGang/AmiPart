@@ -416,3 +416,98 @@ jobs:
             "linux-out/amipart#amipart-linux-x86_64" \
             "linux-gui-out/amipart-gui#amipart-gui-linux-x86_64" \
             "support/pfs3aio/LICENSE#pfs3aio-LICENSE.txt"
+
+  # "Latest build": one rolling pre-release, replaced on every push to main
+  # or the beta branch, always under the tag "latest" and with the same file
+  # names, so links to it keep working.  The finished version (v1.0 ...) stays
+  # the one GitHub marks as "Latest".
+  latest:
+    needs: [build, build-linux]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: latest-build
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0        # all branches, for the check below
+
+      # A fix on main must not replace the beta with an older version: main
+      # only publishes when no dev-* branch has work that is not in main yet.
+      # A re-run of an old build does not replace a newer one either.
+      - name: Is this the newest code?
+        id: newest
+        run: |
+          GO=yes
+          if [ "$(git rev-parse "origin/$GITHUB_REF_NAME")" != "$GITHUB_SHA" ]; then
+            echo "$GITHUB_REF_NAME has moved on - not published."
+            GO=no
+          elif [ "$GITHUB_REF_NAME" = main ]; then
+            AHEAD=$(git branch -r --list 'origin/dev-*' --no-merged "$GITHUB_SHA")
+            if [ -n "$AHEAD" ]; then
+              echo "Newer work in:$AHEAD - not published."
+              GO=no
+            fi
+          fi
+          echo "GO=$GO" >> "$GITHUB_OUTPUT"
+
+      - name: Download built binaries
+        if: steps.newest.outputs.GO == 'yes'
+        uses: actions/download-artifact@v4
+        with:
+          path: in
+
+      - name: Collect the files
+        if: steps.newest.outputs.GO == 'yes'
+        run: |
+          mkdir rel
+          python3 support/gencat.py ct catalogs/AmiPart.cd AmiPart.ct yourlanguage
+          python3 support/make_lha.py rel/AmiPart.lha \
+            "AmiPart:in/AmiPart/AmiPart" \
+            "AmiPart.info:in/AmiPart/AmiPart.info" \
+            "README.md:README.md" \
+            "cmdline.txt:cmdline.txt" \
+            "FEATURES.txt:FEATURES.txt" \
+            "pfs3aio-LICENSE.txt:support/pfs3aio/LICENSE" \
+            "Catalogs/AmiPart.cd:catalogs/AmiPart.cd" \
+            "Catalogs/AmiPart.ct:AmiPart.ct" \
+            "Catalogs/README.txt:catalogs/README.txt" \
+            "support/gencat.py:support/gencat.py"
+          cp in/AmiPart/AmiPart.adf rel/AmiPart-autoboot.adf
+          cp in/amipart-linux-x86_64/amipart rel/amipart-linux-x86_64
+          cp in/amipart-gui-linux-x86_64/amipart-gui rel/amipart-gui-linux-x86_64
+          cp support/pfs3aio/LICENSE rel/pfs3aio-LICENSE.txt
+          ls -l rel
+
+      - name: Replace the "latest" release
+        if: steps.newest.outputs.GO == 'yes'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          LABEL=$(sed -n 's/^#define AMIPART_VERLABEL *"\(.*\)".*/\1/p' src/version.h)
+          test -n "$LABEL"
+          cat > notes.md <<EOF
+          The newest AmiPart, version $LABEL, built automatically from commit \`$GITHUB_SHA\` ($GITHUB_REF_NAME). It is replaced on every change and has had less testing than a finished release: keep a backup of your disk.
+
+          - \`AmiPart.lha\`: the Amiga program
+          - \`AmiPart-autoboot.adf\`: a floppy that boots and starts AmiPart
+          - \`amipart-linux-x86_64\`: Linux command line version
+          - \`amipart-gui-linux-x86_64\`: experimental Linux GUI; needs the SDL2 runtime (\`sudo apt install libsdl2-2.0-0\`)
+
+          Make the Linux downloads executable with \`chmod +x\` first.
+
+          All builds contain pfs3aio 3.1 by Toni Wilen as the default filesystem
+          driver. This product includes software developed by Michiel Pelt; its
+          licence is attached as \`pfs3aio-LICENSE.txt\`.
+          EOF
+          gh release delete latest --yes --cleanup-tag 2>/dev/null || true
+          gh release create latest \
+            --target "$GITHUB_SHA" \
+            --title "Latest build: AmiPart $LABEL ($(date -u +%Y%m%d))" \
+            --notes-file notes.md \
+            --prerelease \
+            rel/*
