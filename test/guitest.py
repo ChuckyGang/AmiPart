@@ -461,6 +461,76 @@ def main():
                   ("1024" if name == "size" else "1000") in field(out, 3 if name == "size" else 19)[0], out[-1200:])
         os.remove(p)
 
+        # ---- Quick Setup: unpartitioned disk, one click, no questions --------
+        # The button is only there for a disk without a table.  Kickstart
+        # 3.1 and older (the Linux default): first partition under 2 GB;
+        # newer (AMIPART_KICKSTART): the whole disk.
+        rc, out = gui(d, open_image("t.hdf") + ["dump"])
+        check("quick setup: no button on a partitioned disk",
+              rc == 0 and "Quick Setup" not in out, out[-600:])
+        for ks, want in (("40", "1-4161"), ("47", "1-6240")):
+            q = os.path.join(d, "q.hdf")
+            if os.path.exists(q):
+                os.remove(q)
+            cli(q, "CREATE SIZE=3G")
+            rc, out = gui(d, open_image("q.hdf") + [
+                "gadid 17", "expect formatted as", "gadid 1",   # straight to the report
+                "expect Partition table written", "gadid 1", "dump"],
+                extra_env={"AMIPART_KICKSTART": ks})
+            r = cli(q, "INFO")
+            line = [l for l in r.stdout.splitlines() if "DH0" in l]
+            check("quick setup, Kickstart V%s: one bootable DH0, cyls %s" % (ks, want),
+                  rc == 0 and len(line) == 1 and want in line[0].replace(" ", "")
+                  and "Partitions : 1" in r.stdout
+                  and "Quick Setup" not in out.split("Partition table written")[-1],
+                  out[-600:] + r.stdout)
+            os.remove(q)
+
+        # ---- boot partition past what Kickstart 3.1 and older boot from ------
+        # 1008 blocks/cylinder: 4 GiB ends inside cylinder 8322, 7.87 GiB is
+        # exactly 16383 cylinders.
+        b = os.path.join(d, "b.hdf")
+        for typ, hi, boot, ks, warn in (
+                ("DOS3", 8322, "BOOTABLE", "40", True),
+                ("DOS3", 8321, "BOOTABLE", "40", False),
+                ("SFS0", 8322, "BOOTABLE", "40", True),
+                ("DOS3", 9000, "", "40", False),
+                ("DOS3", 9000, "BOOTABLE", "47", False),
+                ("PFS3", 16382, "BOOTABLE", "40", False),
+                ("PFS3", 16383, "BOOTABLE", "40", True)):
+            if os.path.exists(b):
+                os.remove(b)
+            os.environ["AMIPART_KICKSTART"] = ks
+            cli(b, "CREATE SIZE=10G")
+            cli(b, "INIT NEW FORCE")
+            r = cli(b, "ADDPART NAME=DH0 LOW=2 HIGH=%d TYPE=%s %s FORCE" % (hi, typ, boot))
+            c = cli(b, "CHECK")
+            check("boot limit: %s to cyl %d %s V%s: %s" % (typ, hi, boot, ks,
+                  "warning" if warn else "no warning"),
+                  r.returncode == 0 and c.returncode == 0
+                  and ("WARNING: DH0 is bootable" in r.stdout) == warn
+                  and ("WARN: bootable past" in c.stdout) == warn, r.stdout + c.stdout)
+        os.environ.pop("AMIPART_KICKSTART", None)
+        # GUI Add on an empty table: the whole 10 GB, FFS, bootable.  Go Back
+        # returns to the dialog, Use Anyway accepts; a new Kickstart: no word.
+        for ks, steps in (
+                ("40", ["gadid 8", "expect Kickstart 3.1 and older", "gadid 2",
+                        "expect Add Partition",                      # Go Back: still there
+                        "gadid 8", "expect Kickstart 3.1 and older", "gadid 1"]),
+                ("47", ["gadid 8"])):
+            os.remove(b)
+            cli(b, "CREATE SIZE=10G")
+            cli(b, "INIT NEW FORCE")
+            rc, out = gui(d, open_image("b.hdf") + ["gadid 3", "expect Add Partition"]
+                          + steps + ["expect b.hdf",
+                          # Edit without a change that matters: not asked again
+                          "lvrow 1 0", "gadid 4", "expect Edit Partition", "gadid 8",
+                          "expect b.hdf", "dump"],
+                          extra_env={"AMIPART_KICKSTART": ks})
+            check("boot limit: GUI Add of 10 GB FFS, Kickstart V%s" % ks,
+                  rc == 0 and "DH0" in out, out[-900:])
+        os.remove(b)
+
         # ---- GPT disk: a protective MBR entry is not an oversized partition --
         g = os.path.join(d, "g.hdf")
 

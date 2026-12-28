@@ -1399,6 +1399,24 @@ BOOL partition_dialog(struct PartInfo *pi, const char *title,
                             EasyRequest(win, &es, NULL, TAG_DONE);
                             break;   /* stay in the dialog */
                         }
+                        /* Bootable, but too far out for Kickstart 3.1 and
+                           older: checked with the values in the dialog. */
+                        if (!dlg_fs_mbrtype[cur_fs]) {
+                            ULONG k_lo = pi->low_cyl,  k_hi = pi->high_cyl;
+                            ULONG k_dt = pi->dos_type, k_fl = pi->flags;
+                            BOOL  was  = (BOOL)((!is_new || re_new) &&
+                                                RDB_BootLimit(rdb, pi));
+                            BOOL  go;
+                            pi->low_cyl  = cur_lo;  pi->high_cyl = cur_hi;
+                            pi->dos_type = new_dos_type;
+                            pi->flags    = (boot_gad->Flags & GFLG_SELECTED)
+                                           ? (k_fl | 1UL) : (k_fl & ~1UL);
+                            go = pv_boot_limit_ok(win, rdb, pi, (const char *)
+                                ((struct StringInfo *)name_gad->SpecialInfo)->Buffer, was);
+                            pi->low_cyl  = k_lo;  pi->high_cyl = k_hi;
+                            pi->dos_type = k_dt;  pi->flags    = k_fl;
+                            if (!go) break;   /* stay in the dialog */
+                        }
                         /* A moved start leaves the filesystem behind: its
                            data becomes unreadable.  Move keeps the data. */
                         if (!is_new && cur_lo != pi->low_cyl) {

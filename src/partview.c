@@ -109,6 +109,7 @@ extern struct WBStartup     *AmiPart_WBStartup;
 #define GID_ZOOMIN    14
 #define GID_ZOOMFIT   15
 #define GID_ZOOMSEL   16
+#define GID_QUICK     17
 
 #ifndef NM_WHEEL_UP
 #define NM_WHEEL_UP   0x7A   /* NewMouse wheel rawkey codes */
@@ -1873,6 +1874,48 @@ static void recommend_new_part_defaults(const struct RDBInfo *rdb,
     pi->mask              = 0x7FFFFFFEUL;
 }
 
+/* Quick Setup (1.1): one click on a disk without any partition table gives
+   an RDB, one bootable partition and a formatted volume.
+   pv_quick_wanted: is this such a disk?  Only then is the button there.
+   A FAT "superfloppy" has no table either but holds a filesystem: not
+   offered.  A PC table without any entry counts as unpartitioned. */
+static BOOL s_quick_shown;      /* the button row has the Quick Setup button */
+static BOOL s_write_noconfirm;  /* pv_do_write: skip the Write / Cancel requester */
+
+static BOOL pv_quick_wanted(const struct BlockDev *bd, const struct RDBInfo *rdb)
+{
+    UWORD k;
+    if (!bd || !rdb || rdb->valid) return FALSE;
+    if (rdb->cylinders == 0 || rdb->heads == 0 || rdb->sectors == 0) return FALSE;
+    if (s_mbr) {
+        if (s_mbr->superfloppy) return FALSE;
+        if (s_mbr->valid)
+            for (k = 0; k < MBR_MAX_PARTS; k++)
+                if (s_mbr->parts[k].present) return FALSE;
+    }
+    return TRUE;
+}
+
+/* A partition is about to become pi: ask when it is bootable but too far out
+   for Kickstart 3.1 and older.  was_past: it already was before this change -
+   not asked again.  FALSE = the user wants to go back. */
+BOOL pv_boot_limit_ok(struct Window *win, const struct RDBInfo *rdb,
+                      const struct PartInfo *pi, const char *name, BOOL was_past)
+{
+    static char body[320];
+    struct EasyStruct es;
+    const char *lim = RDB_BootLimit(rdb, pi);
+
+    if (!lim || was_past) return TRUE;
+    DP_SNPRINTF(body, GS(MSG_BOOTLIM_BODY_FMT), name, lim);
+    es.es_StructSize   = sizeof(es);
+    es.es_Flags        = 0;
+    es.es_Title        = (UBYTE *)GS(MSG_BOOTLIM_TITLE);
+    es.es_TextFormat   = (UBYTE *)"%s";      /* names may contain '%' */
+    es.es_GadgetFormat = (UBYTE *)GS(MSG_BOOTLIM_GADGETS);
+    return (BOOL)(EasyRequest(win, &es, NULL, (IPTR)body) == 1);
+}
+
 static void find_free_range(const struct RDBInfo *rdb, ULONG *lo, ULONG *hi)
 {
     /* Sort partition ranges by low_cyl (insertion sort - n is small),
@@ -2070,7 +2113,8 @@ static BOOL build_gadgets(APTR vi,
                            struct Gadget **out_lastdisk_gad,
                            struct Gadget **out_lastlun_gad,
                            struct Gadget **out_zoom_gad,
-                           struct PartLayout *lay)
+                           struct PartLayout *lay,
+                           BOOL quick)
 {
     struct Gadget  *gctx = NULL, *glist = NULL, *lv = NULL, *prev;
     struct Gadget  *ldisk = NULL, *llun = NULL, *zsc = NULL;
@@ -2088,7 +2132,10 @@ static BOOL build_gadgets(APTR vi,
     UWORD btn_y   = win_h - bor_b - pad - btn_h;
     UWORD lv_top;
     UWORD lv_h;
-    UWORD bw[8];                  /* measured button widths (issue #14/4) */
+    UWORD bw[9];                  /* measured button widths (issue #14/4) */
+    /* Quick Setup is entry 0 and only there for an unpartitioned disk */
+    UWORD b0   = quick ? 0 : 1;   /* first entry of the tables in use */
+    UWORD nbtn = quick ? 9 : 8;
     BOOL  have_bw = FALSE;
     UWORD cbw_disk = (UWORD)(font_h * 2 + 82);   /* checkbox + label widths, */
     UWORD cbw_lun  = (UWORD)(font_h * 2 + 82);   /* measured below when possible */
@@ -2102,11 +2149,14 @@ static BOOL build_gadgets(APTR vi,
     WORD  zoom_y;
     BOOL  row_fit = FALSE;
     UWORD row_slack = 0, row_x = 0;
-    static const LONG btn_ids[8] = { MSG_PV_BTN_INITRDB, MSG_PV_BTN_ADD,
+    static const LONG btn_ids[9] = { MSG_PV_BTN_QUICK,
+        MSG_PV_BTN_INITRDB, MSG_PV_BTN_ADD,
         MSG_PV_BTN_EDIT, MSG_PV_BTN_DELETE, MSG_PV_BTN_MOVE,
         MSG_PV_BTN_FILESYS, MSG_PV_BTN_WRITE, MSG_PV_BTN_BACK };
-    static const UWORD btn_gids[8] = { GID_INITRDB, GID_ADD, GID_EDIT,
+    static const UWORD btn_gids[9] = { GID_QUICK, GID_INITRDB, GID_ADD, GID_EDIT,
         GID_DELETE, GID_MOVE, GID_FILESYS, GID_WRITE, GID_BACK };
+
+    s_quick_shown = quick;
 
     lay->ix = (WORD)(bor_l + pad);
     lay->iy = (WORD)(bor_t + pad);
@@ -2202,7 +2252,7 @@ static BOOL build_gadgets(APTR vi,
             lv_cols[LVCOL_BOOT].x = cx;  lv_cols[LVCOL_BOOT].w = bootw;
             {   /* button labels: text + a char each side + bevel */
                 UWORD k;
-                for (k = 0; k < 8; k++) {
+                for (k = 0; k < 9; k++) {
                     const char *t = GS(btn_ids[k]);
                     bw[k] = (UWORD)(TextLength(&rp, t, (ULONG)strlen(t))
                                     + tf->tf_XSize * 2 + 6);
@@ -2239,11 +2289,11 @@ static BOOL build_gadgets(APTR vi,
     lv_hook.h_SubEntry = NULL;
     lv_hook.h_Data     = NULL;
 
-    /* When the eight labels do not fit one row at this width, use two rows
-       of four instead of squeezing the text (bare 640-px ADF boot). */
+    /* When the labels do not fit one row at this width, use two rows
+       instead of squeezing the text (bare 640-px ADF boot). */
     if (have_bw) {
-        UWORD avail = (UWORD)(inner_w - pad * 2 - pad * 7), sum = 0, k;
-        for (k = 0; k < 8; k++) sum += bw[k];
+        UWORD avail = (UWORD)(inner_w - pad * 2 - pad * (nbtn - 1)), sum = 0, k;
+        for (k = 0; k < nbtn; k++) sum += bw[b0 + k];
         if (sum > avail) {
             btn_rows = 2;
             btn_y = (UWORD)(win_h - bor_b - pad - btn_h * 2 - pad);
@@ -2279,31 +2329,34 @@ static BOOL build_gadgets(APTR vi,
     }
     prev = lv;
 
-    /* Button row: each button as wide as its label when all eight fit,
-       with the slack shared out; equal eighths only as the fallback. */
+    /* Button row: each button as wide as its label when all of them fit,
+       with the slack shared out; equal shares only as the fallback.  Two
+       rows: 4 + 4, or 5 + 4 with Quick Setup. */
     {
-        UWORD per_row = (btn_rows == 2) ? 4 : 8;
-        UWORD avail   = (UWORD)(inner_w - pad * 2 - pad * (per_row - 1));
-        UWORD equal   = avail / per_row;
+        UWORD per_row = (btn_rows == 2) ? (UWORD)((nbtn + 1) / 2) : nbtn;
+        UWORD avail   = 0, equal = 0;
         UWORD k;
         ng.ng_Height = btn_h;
-        for (k = 0; k < 8; k++) {
+        for (k = 0; k < nbtn; k++) {
             UWORD col = k % per_row, rowi = k / per_row;
             UWORD w;
             if (col == 0) {
                 /* start of a row: measured widths + shared slack if they fit */
+                UWORD cnt = (UWORD)((nbtn - k < per_row) ? nbtn - k : per_row);
                 UWORD sum = 0, j;
-                if (have_bw) for (j = 0; j < per_row; j++) sum += bw[k + j];
+                avail = (UWORD)(inner_w - pad * 2 - pad * (cnt - 1));
+                equal = avail / cnt;
+                if (have_bw) for (j = 0; j < cnt; j++) sum += bw[b0 + k + j];
                 row_fit   = (BOOL)(have_bw && sum <= avail);
-                row_slack = row_fit ? (UWORD)((avail - sum) / per_row) : 0;
+                row_slack = row_fit ? (UWORD)((avail - sum) / cnt) : 0;
                 row_x     = (UWORD)(bor_l + pad);
             }
-            w = row_fit ? (UWORD)(bw[k] + row_slack) : equal;
+            w = row_fit ? (UWORD)(bw[b0 + k] + row_slack) : equal;
             ng.ng_LeftEdge   = (WORD)row_x;
             ng.ng_TopEdge    = (WORD)(btn_y + rowi * (btn_h + pad));
             ng.ng_Width      = w;
-            ng.ng_GadgetText = GS(btn_ids[k]);
-            ng.ng_GadgetID   = btn_gids[k];
+            ng.ng_GadgetText = GS(btn_ids[b0 + k]);
+            ng.ng_GadgetID   = btn_gids[b0 + k];
             prev = CreateGadgetA(BUTTON_KIND, prev, &ng, bt);
             if (!prev) { FreeGadgets(glist); return FALSE; }
             row_x += w + pad;
@@ -2869,7 +2922,7 @@ static BOOL pv_do_write(struct Window *win, struct BlockDev *bd,
             es.es_GadgetFormat = (UBYTE *)GS(MSG_PV_WRITE_CANCEL);
             if (EasyRequest(win, &es, NULL) != 1) return FALSE;
         }
-    } else if (ask || !keeps) {
+    } else if ((ask || !keeps) && !s_write_noconfirm) {
         /* Only warn about data loss when the new table really differs
            from the one on the disk in a way that can cost data - not for
            a Last Disk / Last LUN toggle, a rename, a new partition in
@@ -3459,6 +3512,7 @@ BOOL partview_run(const char *devname, ULONG unit)
     BOOL              dirty        = FALSE;  /* unsaved changes pending */
     BOOL              needs_reboot = FALSE;  /* partition layout changed */
     BOOL              exit_req     = FALSE;
+    BOOL              nomem        = FALSE;  /* could not open: say so at cleanup */
     WORD              i;
     static struct MBRInfo mbr_store;        /* MBR data for this session */
 
@@ -3586,10 +3640,13 @@ BOOL partview_run(const char *devname, ULONG unit)
     }
 
     rdb = (struct RDBInfo *)AllocVec(sizeof(*rdb), MEMF_PUBLIC | MEMF_CLEAR);
-    if (!rdb) goto cleanup;
+    if (!rdb) { nomem = TRUE; goto cleanup; }
 
     if (bd) {
         RDB_Read(bd, rdb);
+        /* Short of memory the table in memory is incomplete (filesystem
+           code missing): do not open it at all (rdb.h read_nomem). */
+        if (rdb->read_nomem) { nomem = TRUE; goto cleanup; }
         /* Damaged chain: entries behind the bad block are missing and a
            Write would drop them.  Say so BEFORE anything can be changed;
            "Continue" acknowledges that writes are allowed (rdb.h). */
@@ -3648,10 +3705,10 @@ BOOL partview_run(const char *devname, ULONG unit)
 
     /* ---- Lock screen ---- */
     scr = LockPubScreen(NULL);
-    if (!scr) goto cleanup;
+    if (!scr) { nomem = TRUE; goto cleanup; }
 
     vi = GetVisualInfoA(scr, NULL);
-    if (!vi) goto cleanup;
+    if (!vi) { nomem = TRUE; goto cleanup; }
 
     alloc_pens(scr);
 
@@ -3760,7 +3817,7 @@ BOOL partview_run(const char *devname, ULONG unit)
     }
 
     UnlockPubScreen(NULL, scr); scr = NULL;
-    if (!win) goto cleanup;
+    if (!win) { nomem = TRUE; goto cleanup; }
     RDB_SetWriteProgressHook(write_progress_title, win);
 
     /* ---- Build gadgets from the window's actual border sizes ---- */
@@ -3774,8 +3831,8 @@ BOOL partview_run(const char *devname, ULONG unit)
                            (UWORD)win->BorderRight, (UWORD)win->BorderBottom,
                            fh, win->WScreen->Font, rdb->flags,
                            &glist, &lv_gad, &lastdisk_gad, &lastlun_gad,
-                           &zoom_gad, &lay))
-            goto cleanup;
+                           &zoom_gad, &lay, pv_quick_wanted(bd, rdb)))
+            { nomem = TRUE; goto cleanup; }
 
         ix = lay.ix; iy = lay.iy; iw = lay.iw;
         bx = lay.bx; by = lay.by; bw = lay.bw; bh = lay.bh;
@@ -3848,6 +3905,7 @@ BOOL partview_run(const char *devname, ULONG unit)
                 pv_other_edits_pending = dirty;   /* state before this action */
                 pv_rdb_result = PV_RDB_NONE;
 
+            redispatch:
                 switch (iclass) {
 
                 case IDCMP_MENUPICK: {
@@ -4417,6 +4475,21 @@ BOOL partview_run(const char *devname, ULONG unit)
                                 if (!visually_changed) {
                                     rdb->parts[confirmed_part].low_cyl  = drag_orig_lo;
                                     rdb->parts[confirmed_part].high_cyl = drag_orig_hi;
+                                }
+                            }
+
+                            /* Dragged past what old Kickstarts boot from? */
+                            if (visually_changed) {
+                                struct PartInfo *dp = &rdb->parts[confirmed_part];
+                                ULONG d_lo = dp->low_cyl, d_hi = dp->high_cyl;
+                                BOOL  was;
+                                dp->low_cyl = drag_orig_lo; dp->high_cyl = drag_orig_hi;
+                                was = (BOOL)(RDB_BootLimit(rdb, dp) != NULL);
+                                dp->low_cyl = d_lo; dp->high_cyl = d_hi;
+                                if (!pv_boot_limit_ok(win, rdb, dp, dp->drive_name, was)) {
+                                    dp->low_cyl  = drag_orig_lo;
+                                    dp->high_cyl = drag_orig_hi;
+                                    visually_changed = FALSE;
                                 }
                             }
 
@@ -5067,6 +5140,79 @@ BOOL partview_run(const char *devname, ULONG unit)
                         break;
                     }
 
+                    case GID_QUICK: {
+                        /* No questions: table, one bootable partition, write,
+                           format.  Only DOS devices still mounted from this
+                           disk are asked about (they keep the old layout). */
+                        struct PartInfo new_pi;
+                        ULONG qc = 0, qh = 0, qs = 0, lo, hi;
+
+                        if (!pv_quick_wanted(bd, rdb)) break;
+                        BlockDev_GetGeometry(bd, &qc, &qh, &qs);
+                        if (qc == 0) qc = rdb->cylinders;
+                        if (qh == 0) qh = rdb->heads;
+                        if (qs == 0) qs = rdb->sectors;
+                        if (!init_mounted_ok(win, bd)) break;
+
+                        RDB_InitFresh(rdb, qc, qh, qs);
+                        /* the RDB goes to block 0: an empty PC table there
+                           is replaced, not kept beside it */
+                        memset(&mbr_store, 0, sizeof(mbr_store));
+                        s_mbr = NULL;
+                        pv_show_flag_boxes(win, rdb, lastdisk_gad, lastlun_gad);
+
+                        find_free_range(rdb, &lo, &hi);
+                        if (lo <= hi) {
+                            if (RDB_OldKickstart()) {
+                                /* just under 2 GB: safe for the ROM
+                                   filesystem and scsi.device */
+                                ULONG bsz  = (rdb->blk_size > 0) ? rdb->blk_size : 512;
+                                ULONG bpc  = rdb->heads * rdb->sectors;
+                                ULONG maxc = (bpc > 0)
+                                    ? (ULONG)((0x80000000UL / bsz - 1) / bpc) : 0;
+                                if (maxc == 0) maxc = 1;
+                                if (hi - lo + 1 > maxc) hi = lo + maxc - 1;
+                            }
+                            memset(&new_pi, 0, sizeof(new_pi));
+                            new_pi.is_new = 1;
+                            next_drive_name(rdb, new_pi.drive_name);
+                            new_pi.dos_type      = 0x444F5301UL;   /* FFS */
+                            new_pi.low_cyl       = lo;
+                            new_pi.high_cyl      = hi;
+                            new_pi.heads         = rdb->heads;
+                            new_pi.sectors       = rdb->sectors;
+                            new_pi.boot_pri      = 0;
+                            new_pi.flags         = 1UL;            /* PBFF_BOOTABLE */
+                            new_pi.reserved_blks = 2;
+                            recommend_new_part_defaults(rdb, lo, hi, &new_pi);
+                            new_pi.num_buffer    = 30;
+                            /* same default label as the Add dialog */
+                            {
+                                char vn[80];
+                                DP_SNPRINTF(vn, "%s - %s", new_pi.drive_name,
+                                            GS(MSG_DLG_VOLNAME_DEFAULT));
+                                strncpy(new_pi.volume_name, vn,
+                                        sizeof(new_pi.volume_name) - 1);
+                            }
+                            new_pi.want_format   = 1;
+                            rdb->parts[rdb->num_parts++] = new_pi;
+                            sel = 0;
+                        }
+                        dirty = TRUE;
+                        refresh_listview(win, lv_gad, rdb, sel);
+                        draw_static(win, devname, unit, rdb, (bd ? bd->disk_brand : ""),
+                                    ix, iy, iw, bx, by, bw, bh,
+                                    hx, hy, hw, sel, lastdisk_gad, lastlun_gad);
+                        s_write_noconfirm = TRUE;
+                        pv_do_write(win, bd, rdb, FALSE, &dirty, &needs_reboot);
+                        s_write_noconfirm = FALSE;
+                        refresh_listview(win, lv_gad, rdb, sel);
+                        draw_static(win, devname, unit, rdb, (bd ? bd->disk_brand : ""),
+                                    ix, iy, iw, bx, by, bw, bh,
+                                    hx, hy, hw, sel, lastdisk_gad, lastlun_gad);
+                        break;
+                    }
+
                     case GID_ADD: {
                         struct PartInfo new_pi;
                         ULONG lo, hi;
@@ -5364,7 +5510,8 @@ BOOL partview_run(const char *devname, ULONG unit)
                                       (UWORD)win->BorderRight, (UWORD)win->BorderBottom,
                                       fh, win->WScreen->Font, rdb->flags,
                                       &new_glist, &new_lv, &new_ldisk, &new_llun,
-                                      &new_zoom, &new_lay)) {
+                                      &new_zoom, &new_lay,
+                                      pv_quick_wanted(bd, rdb))) {
                         glist  = new_glist;
                         lv_gad = new_lv;
                         lastdisk_gad = new_ldisk;
@@ -5429,6 +5576,15 @@ BOOL partview_run(const char *devname, ULONG unit)
                 } else if (pv_rdb_result == PV_RDB_FAILED) {
                     dirty = TRUE;  s_fs_ahead = TRUE;
                 }
+                /* The disk got its first table, or lost its last one (Init,
+                   Add, Quick Setup, Undo, Clear, a restore ...): the Quick
+                   Setup button goes or comes.  The button row is laid out
+                   again the same way as after a window resize. */
+                if (running && iclass != IDCMP_NEWSIZE &&
+                    pv_quick_wanted(bd, rdb) != s_quick_shown) {
+                    iclass = IDCMP_NEWSIZE;
+                    goto redispatch;
+                }
             }
             /* Keep the pan scroller in step with zoom/pan and disk changes. */
             sync_zoom_scroller(win, zoom_gad, rdb, bx, bw, FALSE);
@@ -5463,5 +5619,21 @@ cleanup:
     if (rdb)  { RDB_FreeCode(rdb); FreeVec(rdb); }
     if (bd)   BlockDev_Close(bd);
     vrdb_end();   /* list-dialog buffer, normally already released */
+    /* The editor could not be opened for lack of memory.  Said only now,
+       with everything above freed, so the requester itself has room. */
+    if (nomem) {
+        struct EasyStruct nes;
+        static char nmsg[300];
+        char ndn[PV_TITLE_DEV_MAX + 1];
+        DP_SNPRINTF(nmsg, GS(MSG_PV_NOMEM_OPEN_FMT),
+                    pv_title_devname(devname, ndn, sizeof(ndn)),
+                    (unsigned long)unit);
+        nes.es_StructSize   = sizeof(nes);
+        nes.es_Flags        = 0;
+        nes.es_Title        = (UBYTE *)AMIPART_VERTITLE;
+        nes.es_TextFormat   = (UBYTE *)"%s";
+        nes.es_GadgetFormat = (UBYTE *)GS(MSG_OK);
+        EasyRequest(NULL, &nes, NULL, (IPTR)nmsg);
+    }
     return exit_req;
 }

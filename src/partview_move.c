@@ -523,6 +523,7 @@ BOOL offer_move_partition(struct Window *win,
                     ULONG new_hi_tmp;
 
                     BOOL  cyl_ok = FALSE;
+                    BOOL  go_back = FALSE;   /* boot limit warning: stay here */
 
                     /* Read target cylinder from string gadget: digits only
                        (spaces around them allowed), and it must fit 32 bits.
@@ -597,6 +598,13 @@ BOOL offer_move_partition(struct Window *win,
                             RDB_WriteFailText(bd, rdb, can_err, sizeof(can_err));
                             if (!can_err[0])
                                 strcpy(can_err, GS(MSG_RDBW_UNKNOWN));
+                        } else {
+                            BOOL was;
+                            pi->low_cyl = keep_lo; pi->high_cyl = keep_hi;
+                            was = (BOOL)(RDB_BootLimit(rdb, pi) != NULL);
+                            pi->low_cyl = new_lo;  pi->high_cyl = new_hi_tmp;
+                            go_back = (BOOL)!pv_boot_limit_ok(dlg, rdb, pi,
+                                                        pi->drive_name, was);
                         }
                         pi->low_cyl  = keep_lo;
                         pi->high_cyl = keep_hi;
@@ -611,6 +619,7 @@ BOOL offer_move_partition(struct Window *win,
                         EasyRequest(dlg, &es, NULL, (IPTR)can_err);
                         break;
                     }
+                    if (go_back) break;
 
                     do_move = TRUE;
                     running = FALSE;

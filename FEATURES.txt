@@ -399,6 +399,11 @@ disk image files and raw disks.
    device blocks.
  * Disks larger than 4 GB (TD64 / NSD / SCSI-direct, chosen per driver),
    with a fallback for drivers that reject 64-bit writes.
+ * On Kickstart 3.1 and older a warning is given for a bootable partition
+   that is not completely inside the first 4 GiB (FFS/OFS, SFS) or
+   7.87 GiB (PFS3) of the disk: in Add, Edit, Move, map drags, ADDPART,
+   GROW and the RDB check.  The Linux version always warns, as it cannot
+   know which Kickstart the disk is for.
  * Tables that carry drive-init code, or a damaged block chain, are
    reported at open and are only written after an explicit acknowledge.
  * Known network and other non-disk device drivers are hidden from the

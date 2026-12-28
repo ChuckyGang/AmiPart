@@ -1768,8 +1768,16 @@
 #define MSG_INIT_LOSS_FAT            1762
 #define MSG_INIT_LOSS_MBR_FMT        1763
 #define MSG_DLG_PFS_BLOCKSIZE        1764
+#define MSG_PV_BTN_QUICK             1765
+#define MSG_PV_NOMEM_OPEN_FMT        1766
+#define MSG_CLI_RDB_NOMEM            1767
+#define MSG_BOOTLIM_TITLE            1768
+#define MSG_BOOTLIM_BODY_FMT         1769
+#define MSG_BOOTLIM_GADGETS          1770
+#define MSG_BOOTLIM_CLI_FMT          1771
+#define MSG_RDBC_WARN_BOOTLIM_FMT    1772
 
-#define MSG_COUNT 1765
+#define MSG_COUNT 1773
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3546,5 +3554,13 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1762 MSG_INIT_LOSS_FAT */ "WARNING: this disk has a FAT filesystem (from a PC or camera).\nEverything on it will be lost.\n",
     /* 1763 MSG_INIT_LOSS_MBR_FMT */ "WARNING: this disk has a PC partition table (MBR) with\n%u partition(s). They will all be lost.\n",
     /* 1764 MSG_DLG_PFS_BLOCKSIZE */ "PFS3 needs Block Size 512 when AmiPart formats it.\n\nSet Block Size to 512, or tick \"OS format\" if your\nPFS3 version supports larger blocks.",
+    /* 1765 MSG_PV_BTN_QUICK */ "Quick Setup",
+    /* 1766 MSG_PV_NOMEM_OPEN_FMT */ "Not enough free memory to open\n%s unit %lu.\n\nNothing on the disk has been changed.\nClose other programs or windows and try again.",
+    /* 1767 MSG_CLI_RDB_NOMEM */ "Not enough free memory to read the RDB of this disk completely.\nNothing has been changed. Close other programs and try again.\n",
+    /* 1768 MSG_BOOTLIM_TITLE */ "Boot Partition",
+    /* 1769 MSG_BOOTLIM_BODY_FMT */ "%s is bootable, but does not lie completely\ninside the first %s of the disk.\n\nKickstart 3.1 and older may not be able to boot\nfrom it with this filesystem.",
+    /* 1770 MSG_BOOTLIM_GADGETS */ "Use Anyway|Go Back",
+    /* 1771 MSG_BOOTLIM_CLI_FMT */ "WARNING: %s is bootable, but does not lie completely\ninside the first %s of the disk. Kickstart 3.1 and\nolder may not be able to boot from it.\n",
+    /* 1772 MSG_RDBC_WARN_BOOTLIM_FMT */ "    WARN: bootable past %s: may not boot on Kickstart 3.1 or older",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

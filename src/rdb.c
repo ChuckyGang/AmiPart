@@ -22,6 +22,9 @@
 #include <exec/errors.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
+#ifdef AMIPART_HOST
+#include <stdlib.h>      /* getenv: AMIPART_KICKSTART, see RDB_OldKickstart() */
+#endif
 
 #include "clib.h"
 #include "rdb.h"
@@ -1573,8 +1576,10 @@ BOOL RDB_Read(struct BlockDev *bd, struct RDBInfo *rdb)
         rdb->chain_trunc_reason = (why_); } } while (0)
 
     buf = (UBYTE *)AllocVec(512, MEMF_PUBLIC | MEMF_CLEAR);
-    if (!buf)
+    if (!buf) {
+        rdb->read_nomem = TRUE;    /* not "no RDB": it was never looked for */
         return FALSE;
+    }
 
     /* Scan first RDB_SCAN_LIMIT blocks for RDSK signature */
     for (blk = 0; blk < RDB_SCAN_LIMIT; blk++) {
@@ -1802,6 +1807,8 @@ BOOL RDB_Read(struct BlockDev *bd, struct RDBInfo *rdb)
         if (num_lseg > 0) {
             ULONG alloc_sz = num_lseg * 492UL;  /* upper bound - last block may be partial */
             fi->code = (UBYTE *)AllocVec(alloc_sz, MEMF_PUBLIC | MEMF_CLEAR);
+            if (!fi->code)
+                rdb->read_nomem = TRUE;
             if (fi->code) {
                 ULONG lseg_seen2[CHAIN_SEEN_MAX]; UWORD lseg_seen2_n = 0;
                 ULONG offset = 0;
@@ -1850,13 +1857,14 @@ BOOL RDB_Read(struct BlockDev *bd, struct RDBInfo *rdb)
         }
 
         /* The FSHD names code blocks, but they could not all be loaded (a
-           damaged LSEG block, a chain over the size limit, no memory).  A
-           write would lay the handler out again from what IS in memory -
-           shortened, or as "no code" - with fresh checksums.  Flag it like
-           any other broken chain so the write is refused until the user has
-           been told. */
+           damaged LSEG block, a chain over the size limit).  A write would
+           lay the handler out again from what IS in memory - shortened, or
+           as "no code" - with fresh checksums.  Flag it like any other
+           broken chain so the write is refused until the user has been told.
+           No memory for the code is not damage and is not reported as such:
+           read_nomem (set above) refuses the write on its own. */
         if (fi->seg_list_blk != RDB_END_MARK && fi->seg_list_blk != 0 &&
-            (lseg_damaged || !fi->code))
+            (lseg_damaged || (!fi->code && !rdb->read_nomem)))
             RDB_TRUNC(fi->seg_list_blk, lseg_damaged ? lseg_damaged : RDB_TRUNC_READ);
 
         rdb->num_fs++;
@@ -1883,7 +1891,8 @@ BOOL RDB_Read(struct BlockDev *bd, struct RDBInfo *rdb)
         if (m) {
             if (MBR_Read(bd, m)) MBR_LinkMirrors(m, rdb);
             FreeVec(m);
-        }
+        } else
+            rdb->read_nomem = TRUE;   /* mirrors unknown: a write could not keep them in step */
     }
 
     FreeVec(buf);
@@ -1992,6 +2001,33 @@ UQUAD RDB_PartEndBlock(const struct RDBInfo *rdb, const struct PartInfo *pi)
 UQUAD RDB_PartStartBlock(const struct RDBInfo *rdb, const struct PartInfo *pi)
 {
     return mul_sat(RDB_PartCylBlocks(rdb, pi), pi->low_cyl);
+}
+
+BOOL RDB_OldKickstart(void)
+{
+#ifdef AMIPART_HOST
+    /* AMIPART_KICKSTART=<exec version> stands in for the Amiga (tests) */
+    const char *e = getenv("AMIPART_KICKSTART");
+    return (BOOL)(!e || atoi(e) <= 40);
+#else
+    return (BOOL)(((struct Library *)SysBase)->lib_Version <= 40);
+#endif
+}
+
+const char *RDB_BootLimit(const struct RDBInfo *rdb, const struct PartInfo *pi)
+{
+    UQUAD end;
+    if (!(pi->flags & 1UL) || !RDB_OldKickstart()) return NULL;   /* PBFF_BOOTABLE */
+    end = RDB_PartEndBlock(rdb, pi);          /* first block after it */
+    switch (pi->dos_type & 0xFFFFFF00UL) {
+    case 0x444F5300UL:      /* DOS\x */
+    case 0x53465300UL:      /* SFS\x */
+        return end > 8388608ULL ? "4 GiB" : NULL;        /* 4294967296 bytes */
+    case 0x50465300UL:      /* PFS\x */
+    case 0x50445300UL:      /* PDS\x */
+        return end > 16514064ULL ? "7.87 GiB" : NULL;    /* 8455200768 bytes */
+    }
+    return NULL;
 }
 
 void RDB_PartRdbCyls(const struct RDBInfo *rdb, const struct PartInfo *pi,
@@ -2226,6 +2262,14 @@ ULONG RDB_IntegrityCheck(struct BlockDev *bd, const struct RDBInfo *rdb,
         }
         if (!any)
             IC_OUT(GS(MSG_RDBC_OVERLAP_PASS));
+    }
+
+    /* Boot partitions old Kickstarts may not start from: not an error */
+    for (i = 0; i < rdb->num_parts; i++) {
+        const char *lim = RDB_BootLimit(rdb, &rdb->parts[i]);
+        if (!lim) continue;
+        IC_LINE("  %s:", rdb->parts[i].drive_name);
+        IC_LINE(GS(MSG_RDBC_WARN_BOOTLIM_FMT), lim);
     }
 
     /* The RDB's own blocks must end before the first partition - whatever
@@ -2639,6 +2683,13 @@ static BOOL write_validate(struct BlockDev *bd, const struct RDBInfo *rdb)
        it would silently drop the entries we could not read.  The caller has
        to warn the user and set allow_truncated_write explicitly. */
     bd->last_write_refused_trunc = FALSE;
+    /* A table read short of memory lacks filesystem code that is on the
+       disk: never write it back, acknowledged or not (rdb.h read_nomem). */
+    if (rdb->read_nomem) {
+        bd->last_write_fail = RDBW_NOMEM;
+        bd->last_io_err = 0;
+        return FALSE;
+    }
     if (rdb->chain_truncated && !rdb->allow_truncated_write) {
         bd->last_write_refused_trunc = TRUE;
         bd->last_write_fail = RDBW_TRUNC;

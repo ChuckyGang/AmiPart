@@ -5450,3 +5450,27 @@ WARNING: this disk has a PC partition table (MBR) with\n%u partition(s). They wi
 MSG_DLG_PFS_BLOCKSIZE
 PFS3 needs Block Size 512 when AmiPart formats it.\n\nSet Block Size to 512, or tick "OS format" if your\nPFS3 version supports larger blocks.
 ;
+MSG_PV_BTN_QUICK
+Quick Setup
+;
+MSG_PV_NOMEM_OPEN_FMT
+Not enough free memory to open\n%s unit %lu.\n\nNothing on the disk has been changed.\nClose other programs or windows and try again.
+;
+MSG_CLI_RDB_NOMEM
+Not enough free memory to read the RDB of this disk completely.\nNothing has been changed. Close other programs and try again.\n
+;
+MSG_BOOTLIM_TITLE
+Boot Partition
+;
+MSG_BOOTLIM_BODY_FMT
+%s is bootable, but does not lie completely\ninside the first %s of the disk.\n\nKickstart 3.1 and older may not be able to boot\nfrom it with this filesystem.
+;
+MSG_BOOTLIM_GADGETS
+Use Anyway|Go Back
+;
+MSG_BOOTLIM_CLI_FMT
+WARNING: %s is bootable, but does not lie completely\ninside the first %s of the disk. Kickstart 3.1 and\nolder may not be able to boot from it.\n
+;
+MSG_RDBC_WARN_BOOTLIM_FMT
+    WARN: bootable past %s: may not boot on Kickstart 3.1 or older
+;

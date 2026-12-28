@@ -509,6 +509,11 @@ static BOOL cli_read_rdb(struct BlockDev *bd, struct RDBInfo *rdb)
                                     ? 0 : bd->rdb_block_bytes_bad));
         cli_puts(outbuf);
     }
+    if (rdb->read_nomem) {
+        /* short of memory: an incomplete table is not worked on (rdb.h) */
+        cli_puts(GS(MSG_CLI_RDB_NOMEM));
+        return FALSE;
+    }
     if (ok && rdb->valid && rdb->chain_truncated) {
         if (rdb->chain_trunc_reason == RDB_TRUNC_DRIVEINIT)
             DP_SNPRINTF(outbuf, GS(MSG_CLI_DRIVEINIT_WARN_FMT),
@@ -557,6 +562,22 @@ static BOOL cli_write_rdb(struct BlockDev *bd, struct RDBInfo *rdb)
         cli_puts(lost);
     }
     return ok;
+}
+
+/* Warn when pi, ending at new_hi, is a boot partition Kickstart 3.1 and older
+   may not start from (rdb.h RDB_BootLimit) - unless it already was one. */
+static void cli_boot_limit(const struct RDBInfo *rdb, struct PartInfo *pi,
+                           ULONG new_hi, BOOL is_new)
+{
+    ULONG old_hi = pi->high_cyl;
+    BOOL  was = (BOOL)(!is_new && RDB_BootLimit(rdb, pi));
+    const char *lim;
+    pi->high_cyl = new_hi;
+    lim = RDB_BootLimit(rdb, pi);
+    pi->high_cyl = old_hi;
+    if (!lim || was) return;
+    DP_SNPRINTF(outbuf, GS(MSG_BOOTLIM_CLI_FMT), pi->drive_name, lim);
+    cli_puts(outbuf);
 }
 
 /* GROW / SHRINK change the filesystem first and write the table after.
@@ -1694,6 +1715,7 @@ static LONG cmd_addpart(const char *devname, ULONG unit, BOOL force,
                 name, low, high, dtbuf, szbuf);
         cli_puts(outbuf);
     }
+    cli_boot_limit(s_rdb, pi, high, TRUE);
 
     DP_SNPRINTF(outbuf, GS(MSG_CLI_WRITE_RDB_PROMPT),
             (unsigned)s_rdb->num_parts, (unsigned)s_rdb->num_fs);
@@ -1875,6 +1897,7 @@ static LONG cmd_grow(const char *devname, ULONG unit, BOOL force,
         RDB_FreeCode(s_rdb); BlockDev_Close(bd); return RETURN_ERROR;
     }
 
+    cli_boot_limit(s_rdb, pi, new_hi, FALSE);
     cli_puts(GS(MSG_RESIZE_NO_WARRANTY)); cli_puts("\n");
     DP_SNPRINTF(outbuf, GS(MSG_SCR_GROW_ASK), pi->drive_name);
     if (!ask_yn(outbuf, force)) {

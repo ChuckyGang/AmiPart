@@ -625,6 +625,11 @@ static BOOL sc_read_rdb(struct BlockDev *bd, struct RDBInfo *rdb)
                                     ? 0 : bd->rdb_block_bytes_bad));
         sc_puts(s_msg);
     }
+    if (rdb->read_nomem) {
+        /* short of memory: an incomplete table is not worked on (rdb.h) */
+        sc_puts(GS(MSG_CLI_RDB_NOMEM));
+        return FALSE;
+    }
     if (ok && rdb->valid && rdb->chain_truncated) {
         if (rdb->chain_trunc_reason == RDB_TRUNC_DRIVEINIT)
             DP_SNPRINTF(s_msg, GS(MSG_CLI_DRIVEINIT_WARN_FMT),
@@ -638,6 +643,21 @@ static BOOL sc_read_rdb(struct BlockDev *bd, struct RDBInfo *rdb)
     }
     return ok;
 }
+/* Warn when pi, ending at new_hi, is a boot partition Kickstart 3.1 and older
+   may not start from (rdb.h RDB_BootLimit) - unless it already was one. */
+static void sc_boot_limit(struct PartInfo *pi, ULONG new_hi, BOOL is_new)
+{
+    ULONG old_hi = pi->high_cyl;
+    BOOL  was = (BOOL)(!is_new && RDB_BootLimit(&s_st->rdb, pi));
+    const char *lim;
+    pi->high_cyl = new_hi;
+    lim = RDB_BootLimit(&s_st->rdb, pi);
+    pi->high_cyl = old_hi;
+    if (!lim || was) return;
+    DP_SNPRINTF(s_msg, GS(MSG_BOOTLIM_CLI_FMT), pi->drive_name, lim);
+    sc_puts(s_msg);
+}
+
 /* GROW / SHRINK change the filesystem first and write the table after.
    Apply RDB_Write's own rules to the NEW table before anything is touched,
    so one that would be refused (overlap, range, metadata room, damaged
@@ -1214,6 +1234,7 @@ static LONG do_addpart(ULONG ln, char **tok, UWORD ntok)
                 name, low, high, dtbuf, szbuf);
     }
     sc_puts(s_msg);
+    sc_boot_limit(pi, high, TRUE);
     return RETURN_OK;
 }
 
@@ -2291,6 +2312,7 @@ static LONG do_grow(ULONG ln, char **tok, UWORD ntok)
     sc_puts(s_msg);
 
     if (!sc_resize_precheck(pi, new_hi)) return RETURN_ERROR;
+    sc_boot_limit(pi, new_hi, FALSE);
 
     if (s_st->dryrun) {
         sc_puts(GS(MSG_SCR_GROW_DRYRUN));

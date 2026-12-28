@@ -284,6 +284,11 @@ struct RDBInfo {
     ULONG chain_trunc_block;
     UBYTE chain_trunc_reason;      /* RDB_TRUNC_* */
     BOOL  allow_truncated_write;
+    /* RDB_Read ran out of memory (the filesystem code in the LSEG blocks, or
+       its block buffer), so what is in memory is not the whole table on the
+       disk.  Not damage, and nothing to acknowledge: RDB_Write refuses such
+       a table outright (RDBW_NOMEM), and the GUI does not open it at all. */
+    BOOL  read_nomem;
     /* "Init with an MBR at block 0" has been chosen but not written yet.
        RDB_Write puts the empty MBR on block 0 together with the new table and
        clears this - nothing on the disk changes before the user's Write. */
@@ -461,6 +466,15 @@ WORD  RDB_FindOverlap(const struct RDBInfo *rdb, UQUAD start, UQUAD end,
    or past the RDB's last usable cylinder.  Below lo = no room at all. */
 ULONG RDB_PartMaxHighCyl(const struct RDBInfo *rdb, const struct PartInfo *pi,
                          ULONG lo);
+/* TRUE on Kickstart 3.1 (V40) and older.  The Linux build cannot know where
+   the disk will be used and answers TRUE, the careful answer. */
+BOOL  RDB_OldKickstart(void);
+/* Kickstart 3.1 and older may not boot from a partition that is not
+   completely inside the first 4 GiB (FFS/OFS, SFS) or 7.87 GiB (PFS3) of the
+   disk.  Returns that limit as text ("4 GiB") when bootable partition pi
+   breaks it and this is such a Kickstart, else NULL.  A warning only:
+   nothing is refused because of it. */
+const char *RDB_BootLimit(const struct RDBInfo *rdb, const struct PartInfo *pi);
 /* Would RDB_Write(bd, rdb) be refused before it writes anything (partition
    outside the usable area, overlap, metadata overflow, damaged chain...)?
    Writes nothing; reads block 0 when the RDSK is at block 1+ (PC partition

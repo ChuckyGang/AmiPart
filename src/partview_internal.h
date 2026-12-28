@@ -35,6 +35,12 @@ void FriendlyDosType(ULONG dostype, char *buf);
 struct MBRInfo;
 const struct MBRInfo *pv_mbr(void);
 
+/* Warn that Kickstart 3.1 and older may not boot from pi (RDB_BootLimit).
+   was_past: this was so before the change being made too - say nothing.
+   FALSE = the user chose to go back. */
+BOOL  pv_boot_limit_ok(struct Window *win, const struct RDBInfo *rdb,
+                       const struct PartInfo *pi, const char *name, BOOL was_past);
+
 /* ------------------------------------------------------------------ */
 /* partview_dialogs.c                                                   */
 /* ------------------------------------------------------------------ */
