@@ -22,7 +22,7 @@
 #include <exec/errors.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
-#ifdef AMIPART_HOST
+#ifdef AMIGA_COMPAT_H
 #include <stdlib.h>      /* getenv: AMIPART_KICKSTART, see RDB_OldKickstart() */
 #endif
 
@@ -2005,7 +2005,7 @@ UQUAD RDB_PartStartBlock(const struct RDBInfo *rdb, const struct PartInfo *pi)
 
 BOOL RDB_OldKickstart(void)
 {
-#ifdef AMIPART_HOST
+#ifdef AMIGA_COMPAT_H   /* any Linux build, test/host (no AMIPART_HOST) too */
     /* AMIPART_KICKSTART=<exec version> stands in for the Amiga (tests) */
     const char *e = getenv("AMIPART_KICKSTART");
     return (BOOL)(!e || atoi(e) <= 40);
