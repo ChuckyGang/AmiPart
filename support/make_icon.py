@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """
-Make the program's Workbench icon: a GlowIcon in colour, with a 4-colour
-picture for systems that do not know GlowIcons.
+Make the program's Workbench icon: a GlowIcon in colour, and the plain
+4-colour icon that systems without GlowIcons show.
 
   make_icon.py <output.info> [--image <name>] [--stack <bytes>]
                [--project <default tool>] [--tooltypes <tooltype>...]
 
-The pictures are support/<name>.png and support/<name>_sel.png (selected);
-the name is "icon" unless --image says otherwise.  With --project it is a
+The GlowIcon is support/<name>.png and support/<name>_sel.png (selected);
+the name is "icon" unless --image says otherwise.  The plain icon is
+support/<name>_old.png, or else icon_old.png; selected it has black and white
+swapped.  With --project it is a
 project icon that starts the default tool.
 """
 import argparse, os, struct
@@ -55,19 +57,32 @@ def string(s):
     return struct.pack('>I', len(b)) + b
 
 
-def build(normal, selected, tool=None, tooltypes=(), stack=8192):
-    w, h = normal.size
+def swapped(im):
+    """Black for white and white for black."""
+    swap = {WB[1]: WB[2], WB[2]: WB[1]}
+    out = im.copy()
+    px = out.load()
+    for y in range(im.height):
+        for x in range(im.width):
+            p = px[x, y]
+            px[x, y] = swap.get(p[:3], p[:3]) + p[3:]
+    return out
+
+
+def build(normal, selected, old, tool=None, tooltypes=(), stack=8192):
+    w, h = old.size
     out = struct.pack('>HH', 0xE310, 1)
     out += struct.pack('>IhhHHHHHIIIIIHI', 0, 0, 0, w, h, 6, 3, 1, 1, 1, 0, 0, 0, 0, 1)    # struct Gadget; the last 1: OS 2+
     out += bytes([4 if tool else 3, 0])                                                 # WBPROJECT or WBTOOL
     out += struct.pack('>IIIIIII', bool(tool), bool(tooltypes), 0x80000000, 0x80000000, 0, 0, stack)
     assert len(out) == 78
-    out += planar(normal) + planar(selected)
+    out += planar(old) + planar(swapped(old))
     if tool:
         out += string(tool)
     if tooltypes:
         out += struct.pack('>I', (len(tooltypes) + 1) * 4) + b''.join(string(t) for t in tooltypes)
     (a, pa), (b, pb) = imag(normal), imag(selected)
+    w, h = normal.size
     face = struct.pack('>BBBBH', w - 1, h - 1, 0, 0x11, max(pa, pb) - 1)
     return out + chunk(b'FORM', b'ICON' + chunk(b'FACE', face) + chunk(b'IMAG', a) + chunk(b'IMAG', b))
 
@@ -80,8 +95,9 @@ if __name__ == '__main__':
     p.add_argument('--project')
     p.add_argument('--tooltypes', nargs='*', default=[])
     o = p.parse_args()
-    pics = [Image.open(os.path.join(HERE, o.image + s + '.png')).convert('RGBA') for s in ('', '_sel')]
-    data = build(pics[0], pics[1], o.project, o.tooltypes, o.stack)
+    old = o.image + '_old' if os.path.exists(os.path.join(HERE, o.image + '_old.png')) else 'icon_old'
+    pics = [Image.open(os.path.join(HERE, n + '.png')).convert('RGBA') for n in (o.image, o.image + '_sel', old)]
+    data = build(*pics, o.project, o.tooltypes, o.stack)
     os.makedirs(os.path.dirname(os.path.abspath(o.output)), exist_ok=True)
     with open(o.output, 'wb') as f:
         f.write(data)
