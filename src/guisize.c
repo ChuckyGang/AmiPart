@@ -67,6 +67,13 @@ UWORD GUI_MaxLabelW(struct Screen *scr, const LONG *ids, UWORD n)
     return (UWORD)(best + GUI_CharW(scr));
 }
 
+UWORD GUI_FitLen(struct RastPort *rp, const char *s, WORD room)
+{
+    UWORD n = (UWORD)strlen(s);
+    while (n > 0 && (LONG)TextLength(rp, (CONST_STRPTR)s, (ULONG)n) > (LONG)room) n--;
+    return n;
+}
+
 UWORD GUI_FitW(struct Screen *scr, UWORD want)
 {
     if (scr && want > scr->Width) return (UWORD)scr->Width;

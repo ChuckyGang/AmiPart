@@ -22,6 +22,9 @@ UWORD GUI_BtnW(struct Screen *scr, const char *label);
 UWORD GUI_MaxBtnW(struct Screen *scr, const LONG *ids, UWORD n);
 /* Widest PLACETEXT_LEFT label (catalog ids) plus one char of gap. */
 UWORD GUI_MaxLabelW(struct Screen *scr, const LONG *ids, UWORD n);
+/* How many characters of s fit into room pixels in rp's font. A listview's
+   draw hook has to cut its text itself: beyond the row lies the scroller. */
+UWORD GUI_FitLen(struct RastPort *rp, const char *s, WORD room);
 /* Clamp a wanted window width to the screen. */
 UWORD GUI_FitW(struct Screen *scr, UWORD want);
 /* Clamp a wanted window height to the screen. */

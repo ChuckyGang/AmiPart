@@ -227,7 +227,7 @@ static ULONG namelist_lv_render(void)
     RectFill(rp, b->MinX, b->MinY, b->MaxX, b->MaxY);
 
     name = node->ln_Name ? node->ln_Name : "";
-    len  = (UWORD)strlen(name);
+    len  = GUI_FitLen(rp, name, (WORD)(b->MaxX - b->MinX - 1));
 
     SetAPen(rp, (LONG)fg_pen);
     SetDrMd(rp, JAM1);
@@ -848,10 +848,19 @@ WORD DiskSelect_PickUnit(const char *devname, struct UnitList *ul)
         UWORD bor_t   = (UWORD)scr->WBorTop + font_h + 1;
         UWORD bor_r   = (UWORD)scr->WBorRight;
         UWORD bor_b   = (UWORD)scr->WBorBottom;
-        UWORD win_w   = GUI_FitW(scr, 580);  /* room for the [LAST DISK] marker */
-        UWORD inner_w = win_w - bor_l - bor_r;
         UWORD pad     = 4;
+        UWORD win_w   = 580;
+        UWORD inner_w;
         UWORD btn_h   = font_h + 6;
+        /* As wide as the longest line, markers included: 30 pixels for the
+           scroller, the frames and the indent, as in the driver window. */
+        for (i = 0; i < ul->count; i++) {
+            UWORD t = (UWORD)(bor_l + pad * 2 + 30 + bor_r
+                              + GUI_TextW(scr, ul->entries[i].display));
+            if (t > win_w) win_w = t;
+        }
+        win_w   = GUI_FitW(scr, win_w);
+        inner_w = win_w - bor_l - bor_r;
         /* Size the listview to the number of units found, min 4, capped by screen. */
         UWORD lv_h;
         {
