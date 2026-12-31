@@ -206,8 +206,7 @@ void Devices_Scan(struct DevNameList *nl)
     dol = LockDosList(LDF_DEVICES | LDF_READ);
     while ((dol = NextDosEntry(dol, LDF_DEVICES)) != NULL) {
         struct FileSysStartupMsg *fssm;
-        UBYTE *bstr;
-        UBYTE  len;
+        UWORD  len;
         char   devname[64];
         BPTR   startup;
 
@@ -221,26 +220,11 @@ void Devices_Scan(struct DevNameList *nl)
         if (!fssm) continue;
         if ((ULONG)fssm->fssm_Device < 256) continue;   /* same rule for the name */
 
-        bstr = (UBYTE *)BADDR(fssm->fssm_Device);
-        len  = bstr[0];
-        /* Boot-time mounts count the terminating NUL in the length. */
-        if (len > 0 && bstr[len] == '\0') len--;
-        if (len == 0 || len >= (UBYTE)sizeof(devname)) continue;
-        memcpy(devname, bstr + 1, len);
-        devname[len] = '\0';
-
         /* Must end with ".device" and contain only printable ASCII.
            Handlers like CON:, SER:, AUX: have garbage startup data. */
-        {
-            UBYTE j;
-            BOOL  ok = TRUE;
-            for (j = 0; j < len; j++) {
-                if (devname[j] < 0x20 || devname[j] > 0x7E)
-                    { ok = FALSE; break; }
-            }
-            if (!ok || len < 8) continue;
-            if (strcmp(devname + len - 7, ".device") != 0) continue;
-        }
+        len = DevName_Copy((const UBYTE *)BADDR(fssm->fssm_Device), devname,
+                           sizeof(devname));
+        if (len < 8 || strcmp(devname + len - 7, ".device") != 0) continue;
 
         if (is_skipped(devname)) continue;
         add_name(nl, devname);
