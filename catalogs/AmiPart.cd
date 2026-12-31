@@ -5474,3 +5474,9 @@ WARNING: %s is bootable, but does not lie completely\ninside the first %s of the
 MSG_RDBC_WARN_BOOTLIM_FMT
     WARN: bootable past %s: may not boot on Kickstart 3.1 or older
 ;
+MSG_PV_QUICK_NOTBLANK_BODY
+AmiPart knows no partitions on this disk, but the\ndisk is not blank. It may hold data of another\ncomputer, a Macintosh for example.\n\nErase it and set it up for the Amiga?
+;
+MSG_PV_QUICK_NOTBLANK_GADGETS
+Erase|Cancel
+;

@@ -486,6 +486,55 @@ def main():
                   out[-600:] + r.stdout)
             os.remove(q)
 
+        # ---- Quick Setup on a disk that is not blank: asked first ------------
+        # Cancel changes nothing at all, Erase goes on as on a blank disk.
+        # Asked about: a Macintosh map, ext (block 2), btrfs (64 KB), a lone
+        # GPT header, a single odd byte in the last block looked at.  Not
+        # asked: only zeros, only 0xFF, a PC table without entries, zeros at
+        # the front with something behind the first 68 KB (after CLEARRDB).
+        def mbr(fill=b""):
+            return fill.ljust(510, b"\0") + b"\x55\xAA"
+        for what, writes, asks in (
+                ("Macintosh map", ((0, b"ER\x02\0"), (512, b"PM\0\0")), True),
+                ("ext filesystem", ((1024 + 56, b"\x53\xEF"),), True),
+                ("btrfs", ((65536 + 64, b"_BHRfS_M"),), True),
+                ("GPT header without its MBR", ((512, b"EFI PART"),), True),
+                ("one byte in block 135", ((136 * 512 - 1, b"\x01"),), True),
+                ("PC table without entries, data behind it",
+                 ((0, mbr(b"\xFA")), (512, b"boot")), True),
+                ("zeros", (), False),
+                ("0xFF", ((0, b"\xFF" * 200 * 512),), False),
+                ("PC table without entries", ((0, mbr(b"\xFA")),), False),
+                ("data behind 68 KB", ((136 * 512, b"DOS\1"),), False)):
+            q = os.path.join(d, "q.hdf")
+            if os.path.exists(q):
+                os.remove(q)
+            cli(q, "CREATE SIZE=100M")
+            with open(q, "r+b") as f:
+                for off, data in writes:
+                    f.seek(off)
+                    f.write(data)
+            with open(q, "rb") as f:
+                before = f.read()
+            done = ["expect formatted as", "gadid 1",
+                    "expect Partition table written", "gadid 1", "dump"]
+            if asks:
+                rc, out = gui(d, open_image("q.hdf") + ["gadid 17", "expect is not blank",
+                                                        "gadid 2", "expect q.hdf", "dump"])
+                with open(q, "rb") as f:
+                    kept = f.read() == before
+                check("quick setup, %s: asked, Cancel changes nothing" % what,
+                      rc == 0 and kept, out[-600:])
+                rc, out = gui(d, open_image("q.hdf") + ["gadid 17", "expect is not blank",
+                                                        "gadid 1"] + done)
+            else:
+                rc, out = gui(d, open_image("q.hdf") + ["gadid 17"] + done)
+            r = cli(q, "INFO")
+            check("quick setup, %s: %s" % (what, "Erase sets it up" if asks else "not asked"),
+                  rc == 0 and "Partitions : 1" in r.stdout and "DH0" in r.stdout,
+                  out[-600:] + r.stdout)
+            os.remove(q)
+
         # ---- boot partition past what Kickstart 3.1 and older boot from ------
         # 1008 blocks/cylinder: 4 GiB ends inside cylinder 8322, 7.87 GiB is
         # exactly 16383 cylinders.
