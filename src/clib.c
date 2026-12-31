@@ -224,3 +224,19 @@ int snprintf(char *buf, size_t size, const char *fmt, ...)
     va_end(ap);
     return n;
 }
+
+/* DevName_Copy - the exec device name out of fssm_Device, up to its NUL.  The
+   length byte in front is not to be trusted: boot-time mounts count the NUL
+   in it, and the ROM of one SCSI board is simply wrong there.  Only a name
+   without a NUL goes by its length; one too long is cut off.  Returns the length, 0 = no name. */
+unsigned short DevName_Copy(const unsigned char *bstr, char *to, unsigned short size)
+{
+    unsigned short n;
+
+    for (n = 0; n < size - 1 && bstr[1 + n] >= 0x20 && bstr[1 + n] <= 0x7E; n++)
+        to[n] = (char)bstr[1 + n];
+    if (n < size - 1 && bstr[1 + n] != '\0')     /* no NUL */
+        n = (bstr[0] <= n) ? bstr[0] : 0;
+    to[n] = '\0';
+    return n;
+}

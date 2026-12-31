@@ -466,8 +466,8 @@ BOOL UnmountDevice(const char *name, char *errbuf, ULONG errlen)
     return TRUE;
 }
 
-/* ci_dev_eq - case-insensitive compare of a C string against an exec device
- * name held in a DOS BSTR (byte 0 = length, bytes 1.. = chars). */
+/* ci_dev_eq - case-insensitive compare of a C string against a DOS name held
+ * in a BSTR (byte 0 = length, bytes 1.. = chars). */
 static BOOL ci_dev_eq(const UBYTE *bstr, const char *cstr)
 {
     UBYTE len, k;
@@ -484,6 +484,24 @@ static BOOL ci_dev_eq(const UBYTE *bstr, const char *cstr)
         if (b == '\0') return FALSE;   /* cstr ended early */
     }
     return (cstr[len] == '\0');        /* exact length match */
+}
+
+/* drv_eq - the same for the exec device name in fssm_Device, which is read up
+ * to its NUL, whatever its length byte says (DevName_Copy): these compares
+ * decide whether a drive counts as in use. */
+static BOOL drv_eq(const UBYTE *bstr, const char *cstr)
+{
+    char name[64];
+    UWORD k;
+    if (!bstr || !cstr) return FALSE;
+    if (!DevName_Copy(bstr, name, sizeof(name))) return FALSE;
+    for (k = 0; ; k++) {
+        char a = name[k], b = cstr[k];
+        if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+        if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
+        if (a != b) return FALSE;
+        if (a == '\0') return TRUE;
+    }
 }
 
 /* Device name, unit and start block (512-byte blocks) of a DOS device entry.
@@ -536,7 +554,7 @@ static struct MsgPort *pfs_port(struct BlockDev *bd, const struct RDBInfo *rdb,
         ULONG unit, n;
         UQUAD start;
         if (!nm || !de_where(dl, &devb, &unit, &start)) continue;
-        if (unit == bd->unit && start == first && ci_dev_eq(devb, bd->devname)) {
+        if (unit == bd->unit && start == first && drv_eq(devb, bd->devname)) {
             n = nm[0];
             if (n > sizeof(st->name) - 2) n = sizeof(st->name) - 2;
             memcpy(st->name, nm + 1, n);
@@ -545,10 +563,7 @@ static struct MsgPort *pfs_port(struct BlockDev *bd, const struct RDBInfo *rdb,
             ours = TRUE;
         } else if (!st->via[0] && ci_dev_eq(nm, pi->drive_name)) {
             char dn[40];
-            n = devb[0];
-            if (n > sizeof(dn) - 1) n = sizeof(dn) - 1;
-            memcpy(dn, devb + 1, n);
-            dn[n] = '\0';
+            DevName_Copy(devb, dn, sizeof(dn));
             snprintf(st->via, sizeof(st->via), GS(MSG_PFSFN_VIA_FMT), dn,
                      (unsigned long)unit, (unsigned long)start);
         }
@@ -634,7 +649,7 @@ static struct DosList *match_partition(struct DosList *head,
         if ((ULONG)fssm->fssm_Device < 256) continue;
 
         devb = (const UBYTE *)BADDR(fssm->fssm_Device);
-        if (!ci_dev_eq(devb, devname)) continue;
+        if (!drv_eq(devb, devname)) continue;
 
         nm = (const UBYTE *)BADDR(dl->dol_Name);
         if (!ci_dev_eq(nm, partname)) continue;
@@ -989,7 +1004,7 @@ UWORD MountedOnRange(struct BlockDev *bd, UQUAD first, UQUAD last,
         if (fssm->fssm_Unit != bd->unit) continue;
         if ((ULONG)fssm->fssm_Device < 256) continue;
         devb = (const UBYTE *)BADDR(fssm->fssm_Device);
-        if (!ci_dev_eq(devb, bd->devname)) continue;
+        if (!drv_eq(devb, bd->devname)) continue;
 
         env = (const ULONG *)BADDR(fssm->fssm_Environ);
         if (!env || env[DE_TABLESIZE] < DE_UPPERCYL) continue;
@@ -1123,7 +1138,7 @@ UWORD MountedPartitionsOnDevice(struct BlockDev *bd, char *names, ULONG nsz)
         if (fssm->fssm_Unit != bd->unit) continue;
         if ((ULONG)fssm->fssm_Device < 256) continue;
         devb = (const UBYTE *)BADDR(fssm->fssm_Device);
-        if (!ci_dev_eq(devb, bd->devname)) continue;
+        if (!drv_eq(devb, bd->devname)) continue;
 
         n++;
         nm = (const UBYTE *)BADDR(dl->dol_Name);

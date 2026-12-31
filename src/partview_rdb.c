@@ -1518,7 +1518,7 @@ void rdb_raw_scan(struct Window *win, struct BlockDev *bd)
             char  dev_name[64];
             char  node_name[36];
             const UBYTE *nm;
-            UBYTE dev_len, nm_len, k;
+            UBYTE nm_len, k;
 
             /* dol_Startup < 1024 is a plain integer (AUX:/SER:/PIPE:), not a BPTR */
             if ((ULONG)dl->dol_misc.dol_handler.dol_Startup < 1024) continue;
@@ -1529,10 +1529,7 @@ void rdb_raw_scan(struct Window *win, struct BlockDev *bd)
 
             dev_bstr = (const UBYTE *)BADDR(fssm->fssm_Device);
             if (!dev_bstr) continue;
-            dev_len = dev_bstr[0];
-            if (dev_len > 62) dev_len = 62;
-            for (k = 0; k < dev_len; k++) dev_name[k] = (char)dev_bstr[1+k];
-            dev_name[dev_len] = '\0';
+            DevName_Copy(dev_bstr, dev_name, sizeof(dev_name));
 
             nm = (const UBYTE *)BADDR(dl->dol_Name);
             if (nm) {

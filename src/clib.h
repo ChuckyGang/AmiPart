@@ -69,4 +69,6 @@ static inline unsigned long dp_pct(unsigned long cur, unsigned long total)
 unsigned long strtoul(const char *s, char **end, int base);
 long          strtol (const char *s, char **end, int base);
 
+unsigned short DevName_Copy(const unsigned char *bstr, char *to, unsigned short size);   /* fssm_Device -> C string */
+
 #endif /* CLIB_H */
