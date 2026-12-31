@@ -1776,8 +1776,10 @@
 #define MSG_BOOTLIM_GADGETS          1770
 #define MSG_BOOTLIM_CLI_FMT          1771
 #define MSG_RDBC_WARN_BOOTLIM_FMT    1772
+#define MSG_PV_QUICK_NOTBLANK_BODY   1773
+#define MSG_PV_QUICK_NOTBLANK_GADGETS 1774
 
-#define MSG_COUNT 1773
+#define MSG_COUNT 1775
 
 #endif /* AMIPART_STRINGS_H */
 
@@ -3562,5 +3564,7 @@ const char *const DPStringDefaults[MSG_COUNT] = {
     /* 1770 MSG_BOOTLIM_GADGETS */ "Use Anyway|Go Back",
     /* 1771 MSG_BOOTLIM_CLI_FMT */ "WARNING: %s is bootable, but does not lie completely\ninside the first %s of the disk. Kickstart 3.1 and\nolder may not be able to boot from it.\n",
     /* 1772 MSG_RDBC_WARN_BOOTLIM_FMT */ "    WARN: bootable past %s: may not boot on Kickstart 3.1 or older",
+    /* 1773 MSG_PV_QUICK_NOTBLANK_BODY */ "AmiPart knows no partitions on this disk, but the\ndisk is not blank. It may hold data of another\ncomputer, a Macintosh for example.\n\nErase it and set it up for the Amiga?",
+    /* 1774 MSG_PV_QUICK_NOTBLANK_GADGETS */ "Erase|Cancel",
 };
 #endif /* DPSTRINGS_DEFINE_TABLE */

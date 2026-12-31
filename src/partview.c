@@ -1896,6 +1896,46 @@ static BOOL pv_quick_wanted(const struct BlockDev *bd, const struct RDBInfo *rdb
     return TRUE;
 }
 
+/* Quick Setup asks nothing on a blank disk.  A disk without a table AmiPart
+   knows need not be blank, though: a Macintosh partition map, a Linux or
+   Atari disk, a filesystem written straight to the disk, a table that was
+   damaged.  The first 68 KB tell (that reaches the btrfs superblock at 64 KB);
+   blank = one byte value throughout, 0x00 or what an erased card gives. */
+#define QUICK_LOOK_BLKS 136
+
+static BOOL pv_disk_blank(struct BlockDev *bd)
+{
+    ULONG  size = bd->block_size * 8, blk, i;
+    UBYTE *buf  = (UBYTE *)AllocVec(size, MEMF_PUBLIC);
+    UBYTE  fill = 0;
+    BOOL   blank = (BOOL)(buf != NULL), have = FALSE;
+
+    for (blk = 0; blank && blk < QUICK_LOOK_BLKS; blk += 8) {
+        if (!BlockDev_ReadBlocks(bd, blk, 8, buf)) { blank = FALSE; break; }
+        /* a PC table without any entry (pv_quick_wanted) holds nothing */
+        i = (blk == 0 && s_mbr && s_mbr->valid) ? bd->block_size : 0;
+        if (!have) { fill = buf[i]; have = TRUE; }
+        for (; i < size; i++)
+            if (buf[i] != fill) { blank = FALSE; break; }
+    }
+    if (buf) FreeVec(buf);
+    return blank;
+}
+
+/* TRUE: the disk is blank, or the user wants it erased all the same. */
+static BOOL pv_quick_ok(struct Window *win, struct BlockDev *bd)
+{
+    struct EasyStruct es;
+
+    if (pv_disk_blank(bd)) return TRUE;
+    es.es_StructSize   = sizeof(es);
+    es.es_Flags        = 0;
+    es.es_Title        = (UBYTE *)GS(MSG_PV_BTN_QUICK);
+    es.es_TextFormat   = (UBYTE *)GS(MSG_PV_QUICK_NOTBLANK_BODY);
+    es.es_GadgetFormat = (UBYTE *)GS(MSG_PV_QUICK_NOTBLANK_GADGETS);
+    return (BOOL)(EasyRequest(win, &es, NULL) == 1);
+}
+
 /* A partition is about to become pi: ask when it is bootable but too far out
    for Kickstart 3.1 and older.  was_past: it already was before this change -
    not asked again.  FALSE = the user wants to go back. */
@@ -5141,13 +5181,15 @@ BOOL partview_run(const char *devname, ULONG unit)
                     }
 
                     case GID_QUICK: {
-                        /* No questions: table, one bootable partition, write,
-                           format.  Only DOS devices still mounted from this
-                           disk are asked about (they keep the old layout). */
+                        /* No questions on a blank disk: table, one bootable
+                           partition, write, format.  Asked about are only a
+                           disk that is not blank and DOS devices still mounted
+                           from this disk (they keep the old layout). */
                         struct PartInfo new_pi;
                         ULONG qc = 0, qh = 0, qs = 0, lo, hi;
 
                         if (!pv_quick_wanted(bd, rdb)) break;
+                        if (!pv_quick_ok(win, bd)) break;
                         BlockDev_GetGeometry(bd, &qc, &qh, &qs);
                         if (qc == 0) qc = rdb->cylinders;
                         if (qh == 0) qh = rdb->heads;
