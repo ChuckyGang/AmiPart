@@ -89,7 +89,7 @@ static ULONG pcp_lv_render(void)
     SetAPen(rp, (LONG)bg_pen); SetDrMd(rp, JAM2);
     RectFill(rp, b->MinX, b->MinY, b->MaxX, b->MaxY);
     name = node->ln_Name ? node->ln_Name : "";
-    len  = (UWORD)strlen(name);
+    len  = GUI_FitLen(rp, name, (WORD)(b->MaxX - b->MinX - 1));
     SetAPen(rp, (LONG)fg_pen); SetDrMd(rp, JAM1);
     Move(rp, b->MinX + 2, b->MinY + (WORD)rp->TxBaseline);
     Text(rp, name, len);
